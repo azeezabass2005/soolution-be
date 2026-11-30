@@ -52,11 +52,17 @@ describe("RMB sends", () => {
         expect(notices.at(-1)!.message).toContain("taken from your NGN wallet");
     });
 
-    it("refuses amounts under ₦500,000, refuses when NGN wallet doesn't cover it, and refunds on rejection", async () => {
+    it("refuses amounts under ₦10,000, allows amounts above ₦10,000 (even under ₦500,000), refuses when NGN wallet doesn't cover it, and refunds on rejection", async () => {
         const rich = await createUser();
         await fundWallet(rich.id, 1_000_000);
-        await expect(send(rich.id, 200)).rejects.toMatchObject({ response_code: 400, message: "Manual payments start at ₦500,000." });
+        // ¥40 × ₦220 = ₦8,800 (< ₦10,000)
+        await expect(send(rich.id, 40)).rejects.toMatchObject({ response_code: 400, message: "RMB payments start at ₦10,000." });
         expect(await walletBalance(rich.id)).toBe(1_000_000);
+
+        // ¥100 × ₦220 = ₦22,000 (≥ ₦10,000 and < ₦500,000 — allowed for RMB!)
+        const smallTx: any = await send(rich.id, 100);
+        expect(smallTx.status).toBe("awaiting_confirmation");
+        expect(await walletBalance(rich.id)).toBe(978_000);
 
         const poor = await createUser();
         await fundWallet(poor.id, 100_000);

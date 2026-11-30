@@ -88,7 +88,7 @@ import {
 import WalletService from "./wallet.service";
 import WalletTransactionService from "./wallet-transaction.service";
 import walletSendService from "./wallet-send.service";
-import { BASE_WALLET_CURRENCY, MANUAL_GHS_SEND, MANUAL_PAYOUT_CURRENCIES, MANUAL_SEND_MIN_NGN } from "../common/wallet.constants";
+import { BASE_WALLET_CURRENCY, MANUAL_GHS_SEND, MANUAL_PAYOUT_CURRENCIES, MANUAL_RMB_MIN_NGN, MANUAL_SEND_MIN_NGN } from "../common/wallet.constants";
 import PinService from "./pin.service";
 import ledgerService from "./ledger.service";
 import { pickYellowCardNetwork } from "../utils/momo-network.utils";
@@ -564,13 +564,13 @@ class TransactionService {
             );
         }
 
-        // All manual sends start at ₦500,000 equivalent
-        if (!(ngnEquivalent >= MANUAL_SEND_MIN_NGN)) {
+        // RMB manual sends start at ₦10,000 equivalent
+        if (!(ngnEquivalent >= MANUAL_RMB_MIN_NGN)) {
             throw errorResponseMessage.createError(
                 400,
-                `Manual payments start at ₦${MANUAL_SEND_MIN_NGN.toLocaleString('en-US')}.`,
+                `RMB payments start at ₦${MANUAL_RMB_MIN_NGN.toLocaleString('en-US')}.`,
                 ErrorSeverity.LOW,
-                { code: "MANUAL_MINIMUM", minNgn: MANUAL_SEND_MIN_NGN },
+                { code: "MANUAL_MINIMUM", minNgn: MANUAL_RMB_MIN_NGN },
             );
         }
 

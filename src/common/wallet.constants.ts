@@ -15,8 +15,14 @@ export const MANUAL_PAYOUT_CURRENCIES = ["RMB", "GHS", "KES", "XAF"] as const;
 /** Wallets a manual payout can be held from: the matching ones, and NGN (manual GHS sends paid in naira) */
 export const MANUAL_HOLD_CURRENCIES = [...MANUAL_PAYOUT_CURRENCIES, "NGN"] as const;
 
-/** Smallest manual send across all manual currencies (GHS, KES, XAF, RMB), in naira */
+/** Smallest manual send for instant-capable corridors (GHS, KES, XAF), in naira */
 export const MANUAL_SEND_MIN_NGN = 500_000;
+
+/** Smallest RMB (Alipay / WeChat) manual send, in naira */
+export const MANUAL_RMB_MIN_NGN = 10_000;
+
+export const manualMinNgnFor = (currency: string): number =>
+    String(currency || "").toUpperCase() === "RMB" ? MANUAL_RMB_MIN_NGN : MANUAL_SEND_MIN_NGN;
 
 /** Manual GHS sends, paid from the NGN wallet at the buffered rate with no fee */
 export const MANUAL_GHS_SEND = {
