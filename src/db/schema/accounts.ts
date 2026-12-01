@@ -199,3 +199,27 @@ export const beneficiaries = pgTable(
     },
     (t) => [index("beneficiaries_user_currency_idx").on(t.user, t.currency, t.updatedAt)]
 );
+
+/** Browsers / phones that accepted push notifications, per user */
+export const pushSubscriptions = pgTable(
+    "push_subscriptions",
+    {
+        id: id(),
+        user: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+        endpoint: text("endpoint").notNull().unique("push_subscriptions_endpoint_key"),
+        p256dh: text("p256dh").notNull(),
+        auth: text("auth").notNull(),
+        userAgent: text("user_agent"),
+        ...timestamps(),
+    },
+    (t) => [index("push_subscriptions_user_idx").on(t.user)]
+);
+
+/** The key pair push messages are signed with (made once, on first use) */
+export const pushKeys = pgTable("push_keys", {
+    id: id(),
+    kind: text("kind").$type<"singleton">().notNull().default("singleton").unique("push_keys_kind_key"),
+    publicKey: text("public_key").notNull(),
+    privateKey: text("private_key").notNull(),
+    ...timestamps(),
+});

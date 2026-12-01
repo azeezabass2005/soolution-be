@@ -40,27 +40,24 @@ class InboxService {
     private async insert(userIds: string[], audience: "user" | "admin", message: InboxMessage) {
         const ids = [...new Set(userIds.filter((id) => isUuid(id)))];
         if (!ids.length) return;
+        const title = clip(cleanTitle(message.title), 140);
+        const body = clip(plain(message.body), 500);
+        const link = toPath(message.link);
         try {
-            await exec().insert(notifications).values(ids.map((user) => ({
-                user,
-                audience,
-                type: message.type,
-                title: clip(cleanTitle(message.title), 140),
-                body: clip(plain(message.body), 500),
-                link: toPath(message.link),
-                data: message.data,
-            })));
+            await exec().insert(notifications).values(ids.map((user) => ({ user, audience, type: message.type, title, body, link, data: message.data })));
         } catch (error: any) {
             logger.warn("Couldn't store an in-app notification", { type: message.type, error: error?.message });
         }
+        // The same message to their phones / browsers, in the background
+        void import("./push.service").then(({ default: push }) => push.sendTo(ids, { title, body: clip(body, 180), link, tag: message.type })).catch(() => undefined);
     }
 
-    /** A user's own news (payment done, KYC decision, …) */
     /** The same message to many users at once (a campaign) */
     async toUsers(userIds: string[], message: InboxMessage) {
         for (let i = 0; i < userIds.length; i += 500) await this.insert(userIds.slice(i, i + 500), "user", message);
     }
 
+    /** A user's own news (payment done, KYC decision, …) */
     async toUser(userId: string | undefined | null, message: InboxMessage) {
         if (userId) await this.insert([userId], "user", message);
     }

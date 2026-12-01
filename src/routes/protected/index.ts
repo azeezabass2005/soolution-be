@@ -35,6 +35,7 @@ import notificationsController from "../../controllers/base/protected/notificati
 import adminApprovalsController from "../../controllers/base/protected/admin/approvals.controller";
 import adminAnalyticsController from "../../controllers/base/protected/admin/analytics.controller";
 import adminMarketingController from "../../controllers/base/protected/admin/marketing.controller";
+import pushController from "../../controllers/base/protected/push.controller";
 import adminReceiveHoldsController from "../../controllers/base/protected/admin/receive-holds.controller";
 import supportController from "../../controllers/base/protected/support.controller";
 import adminSupportController from "../../controllers/base/protected/admin/support.controller";
@@ -94,6 +95,7 @@ protectedRouter.use(`${path}/admin/team`, adminTeamController);
 protectedRouter.use(`${path}/admin/approvals`, adminApprovalsController);
 protectedRouter.use(`${path}/admin/analytics`, adminAnalyticsController);
 protectedRouter.use(`${path}/admin/marketing`, adminMarketingController);
+protectedRouter.use(`${path}/push`, pushController);
 protectedRouter.use(`${path}/admin/receive-holds`, adminReceiveHoldsController);
 protectedRouter.use(`${path}/admin/support`, adminSupportController);
 // Any signed-in account: accept an invitation to the admin team
