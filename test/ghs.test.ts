@@ -212,11 +212,26 @@ describe("GHS through Fincra", () => {
             const user = await createUser();
             await fundWallet(user.id, 50_000);
             const { FincraError } = await import("../src/services/fincra.service");
-            fincra.createPayout.mockRejectedValue(new FincraError("Insufficient balance", 422));
+            fincra.createPayout.mockRejectedValue(new FincraError("Invalid account number", 422));
 
             await expect(send(user.id)).rejects.toMatchObject({ response_code: 400 });
             expect(await walletBalance(user.id)).toBe(50_000);
             expect((await reconciliationService.runFullReconciliation()).status).toBe("clean");
+        });
+
+        it("keeps the payout waiting (not refunded) when Fincra's balance is too low", async () => {
+            const { default: payoutHoldsService } = await import("../src/services/payout-holds.service");
+            const user = await createUser();
+            await fundWallet(user.id, 50_000);
+            const { FincraError } = await import("../src/services/fincra.service");
+            fincra.createPayout.mockRejectedValue(new FincraError("Insufficient balance", 422));
+
+            const tx: any = await send(user.id);
+            expect(tx.status).toBe("awaiting_approval");
+            expect(await walletBalance(user.id)).toBeLessThan(50_000);
+            const waiting = await payoutHoldsService.waitingForLiquidity();
+            expect(waiting.count).toBe(1);
+            expect(waiting.holds[0].payload).toMatchObject({ waitingFor: "liquidity", provider: "fincra" });
         });
 
         it("pays a Ghana bank by Fincra's code and SWIFT code", async () => {

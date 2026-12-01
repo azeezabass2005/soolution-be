@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray } from "drizzle-orm";
+import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { payoutHolds } from "../db/schema";
 import { exec, isUuid } from "../repositories/utils";
 import userRepository from "../repositories/user.repository";
@@ -65,11 +65,15 @@ class PayoutHoldsService {
             payload: input.payload,
         }).returning();
         const what = input.kind === "withdrawal" ? "withdrawal" : `${input.currency} send`;
-        const message = `${input.reference}: ${formatNgn(input.amountNgn)} ${what}${input.recipient ? ` to ${input.recipient}` : ""} is over the approval limit. The money is held from the customer's wallet until you approve or reject it.`;
+        const waiting = input.payload?.waitingFor === "liquidity";
+        const provider = input.payload?.provider === "fincra" ? "Fincra" : "YellowCard";
+        const message = waiting
+            ? `${input.reference}: ${input.currency} ${Number(input.amount).toLocaleString("en-US")} (${formatNgn(input.amountNgn)})${input.recipient ? ` to ${input.recipient}` : ""} couldn't go out: ${provider}'s balance is too low. The customer sees it as in progress. It goes out on its own once the balance is topped up, or retry it from Approvals.`
+            : `${input.reference}: ${formatNgn(input.amountNgn)} ${what}${input.recipient ? ` to ${input.recipient}` : ""} is over the approval limit. The money is held from the customer's wallet until you approve or reject it.`;
         Promise.resolve().then(() => this.notifications.notifyAdmins(config.ADMIN_EMAILS, {
-            title: `Approval needed: ${formatNgn(input.amountNgn)} ${what}`,
+            title: waiting ? `Waiting for funds at ${provider}: ${formatNgn(input.amountNgn)} ${what}` : `Approval needed: ${formatNgn(input.amountNgn)} ${what}`,
             message,
-            type: "approval.needed",
+            type: waiting ? "liquidity.waiting" : "approval.needed",
             permission: "transactions",
             actionUrl: `${config.FRONTEND_URL}/dashboard/admin/transactions?tab=approvals`,
             buttonText: "Review it",
@@ -100,8 +104,30 @@ class PayoutHoldsService {
     }
 
     async pendingCount(): Promise<number> {
-        const [row] = await exec().select({ n: count() }).from(payoutHolds).where(eq(payoutHolds.status, "pending"));
+        const [row] = await exec().select({ n: count() }).from(payoutHolds).where(and(eq(payoutHolds.status, "pending"), sql`coalesce(${payoutHolds.payload}->>'waitingFor', '') <> 'liquidity'`));
         return Number(row?.n ?? 0);
+    }
+
+    /** Payouts waiting for a provider's balance to be topped up: how many, and their naira value */
+    async waitingForLiquidity(): Promise<{ count: number; amountNgn: number; holds: PayoutHold[] }> {
+        const holds = await exec().select().from(payoutHolds)
+            .where(and(eq(payoutHolds.status, "pending"), sql`${payoutHolds.payload}->>'waitingFor' = 'liquidity'`))
+            .orderBy(payoutHolds.createdAt);
+        return { count: holds.length, amountNgn: Math.round(holds.reduce((s, h) => s + Number(h.amountNgn), 0) * 100) / 100, holds };
+    }
+
+    /** The hold still open for a transaction (waiting, or being decided), if any */
+    async openForTransaction(transactionId: string): Promise<PayoutHold | undefined> {
+        if (!isUuid(transactionId)) return undefined;
+        const [row] = await exec().select().from(payoutHolds)
+            .where(and(eq(payoutHolds.transactionId, transactionId), inArray(payoutHolds.status, ["pending", "approving"] as any)));
+        return row;
+    }
+
+    /** A retry that still found too little balance: back to waiting (no new hold, no new alert) */
+    async backToWaiting(id: string, note: string) {
+        await exec().update(payoutHolds).set({ status: "pending", decidedBy: null, decidedAt: null, note })
+            .where(eq(payoutHolds.id, id));
     }
 
     /** Takes a pending hold for deciding (only one admin can); undefined if it's gone or decided */
@@ -133,6 +159,11 @@ class PayoutHoldsService {
 const payoutHoldsService = new PayoutHoldsService();
 
 // Held payouts put a red dot on Transactions for admins who handle them
-attentionService.register(async (access): Promise<Record<string, number>> => (hasPermission(access, "transactions") ? { pendingApprovals: await payoutHoldsService.pendingCount() } : {}));
+attentionService.register(async (access): Promise<Record<string, number>> => {
+    if (!hasPermission(access, "transactions")) return {};
+    const [pendingApprovals, waiting] = await Promise.all([payoutHoldsService.pendingCount(), payoutHoldsService.waitingForLiquidity()]);
+    // Payouts stuck because a provider's balance is too low (and how much they add up to, in naira)
+    return { pendingApprovals, awaitingLiquidity: waiting.count, awaitingLiquidityNgn: waiting.amountNgn };
+});
 
 export default payoutHoldsService;

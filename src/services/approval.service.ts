@@ -30,11 +30,17 @@ class ApprovalService {
         const hold = await payoutHoldsService.claim(holdId, adminId);
         if (!hold) throw gone();
         logger.info("Admin approved a held payout", { holdId, adminId, kind: hold.kind, reference: hold.reference });
+        const waitingForFunds = hold.payload?.waitingFor === "liquidity";
         try {
             await this.send(hold);
+            // Still too little at the provider: the payout went back to waiting (nothing failed, nothing refunded)
+            if (waitingForFunds && hold.transactionId && (await payoutHoldsService.openForTransaction(hold.transactionId))?.status === "pending") {
+                return { id: hold.id, outcome: "waiting" as const, message: "The provider's balance is still too low. It stays waiting and goes out once it's topped up." };
+            }
             await payoutHoldsService.finish(hold.id, "approved");
-            await payoutHoldsService.tellUser(hold, "approved");
-            return { id: hold.id, outcome: "approved" as const, message: "Approved and sent." };
+            // A payout that was only waiting for funds doesn't need an "approved" message: the customer hears when it lands
+            if (!waitingForFunds) await payoutHoldsService.tellUser(hold, "approved");
+            return { id: hold.id, outcome: "approved" as const, message: waitingForFunds ? "Sent." : "Approved and sent." };
         } catch (error: any) {
             // The payout code already refunded the wallet when the provider refused
             const reason = error?.message || "The provider refused it";
@@ -59,10 +65,39 @@ class ApprovalService {
         const details = await transactionDetailRepository.findByTransactionId(hold.transactionId!);
         if (hold.kind === "yellowcard_send") {
             const kycPerson = await identityService.yellowCardPerson(hold.user);
+            // A retry after a low balance: YellowCard gets a fresh reference (the refused one may not be reusable)
+            if (hold.payload?.waitingFor === "liquidity") {
+                const base = String(hold.payload.baseSequenceId ?? ctx.sequenceId).replace(/-r[0-9a-z]+$/, "");
+                ctx.sequenceId = `${base}-r${Date.now().toString(36)}`;
+                await transactionDetailRepository.updateByTransactionId(hold.transactionId!, { ycSequenceId: ctx.sequenceId });
+            }
             await transactions.submitYellowCardSend(ctx, kycPerson, transaction, details);
         } else {
             await transactions.submitGhsPayout(ctx, transaction, details);
         }
+    }
+
+    /**
+     * Retries every payout waiting for provider funds (oldest first), as if an
+     * admin had pressed approve. Run by the sweeper every few minutes; ones that
+     * still find too little stay waiting.
+     */
+    async retryWaitingForFunds(by = "system"): Promise<{ sent: number; waiting: number }> {
+        const { holds } = await payoutHoldsService.waitingForLiquidity();
+        let sent = 0;
+        let waiting = 0;
+        for (const hold of holds) {
+            try {
+                // The system retries as "nobody" (all zeros); an admin pressing Retry is recorded as them
+                const result = await this.approve(hold.id, by === "system" ? "00000000-0000-0000-0000-000000000000" : by);
+                if (result.outcome === "approved") sent += 1;
+                else if (result.outcome === "waiting") { waiting += 1; break; } // still short: the rest will be too
+            } catch (error: any) {
+                logger.warn("Retrying a payout waiting for funds failed", { holdId: hold.id, error: error?.message });
+            }
+        }
+        if (sent || waiting) logger.info("Payouts waiting for funds retried", { sent, waiting });
+        return { sent, waiting };
     }
 
     async reject(holdId: string, adminId: string, rawReason: unknown) {
@@ -99,6 +134,8 @@ class ApprovalService {
                 id: h.id, kind: h.kind, reference: h.reference, status: h.status, note: h.note,
                 amountNgn: h.amountNgn, amount: h.amount, currency: h.currency, recipient: h.recipient,
                 transactionId: h.transactionId, createdAt: h.createdAt, decidedAt: h.decidedAt,
+                // Waiting for a provider's balance rather than for an admin's yes
+                waitingForFunds: h.payload?.waitingFor === "liquidity" ? { provider: h.payload.provider ?? "yellowcard", reason: h.payload.reason ?? null } : null,
                 user: u ? { id: u.id, name: `${u.firstName} ${u.lastName}`.trim(), email: u.email } : { id: h.user, name: "", email: "" },
             };
         });

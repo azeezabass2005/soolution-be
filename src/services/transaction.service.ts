@@ -223,6 +223,13 @@ export interface GhsPayoutContext {
     beneficiaryTarget: any;
 }
 
+/** A provider refusing a payout because its balance (ours with them) is too low */
+export const isLowBalanceError = (error: any): boolean => {
+    const text = [error?.ycError?.code, error?.ycError?.message, error?.response?.data?.code, error?.response?.data?.message, error?.message, error?.code]
+        .filter(Boolean).join(" ");
+    return /insufficient|not enough (funds|balance)|low balance|balance (is )?(too )?low|InsufficientBalance|InsufficientFunds/i.test(text);
+};
+
 class TransactionService {
     /** The admin's per-transaction GHS limits, as a 400 the user can act on */
     private async checkGhsLimits(direction: 'send' | 'receive', ghsAmount: number): Promise<void> {
@@ -1234,6 +1241,35 @@ class TransactionService {
      * Asks YellowCard to pay out a send whose money is already taken. On
      * refusal the send fails and the wallet is refunded, then it throws.
      */
+    /**
+     * A payout the provider couldn't make for lack of balance: it waits as a
+     * hold (the customer sees "in progress", the money stays taken from their
+     * wallet), the team is told once, and it's retried until it goes or an
+     * admin decides. A retry that still finds too little goes back to waiting.
+     */
+    private waitForLiquidity = async (provider: "yellowcard" | "fincra", kind: "yellowcard_send" | "ghs_send", ctx: any, transaction: any, error: any) => {
+        await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.AWAITING_APPROVAL as TransactionStatus });
+        const reason = String(error?.ycError?.message || error?.response?.data?.message || error?.message || "Balance too low").slice(0, 200);
+        const existing = await payoutHoldsService.openForTransaction(transaction.id);
+        if (existing) {
+            await payoutHoldsService.backToWaiting(existing.id, `Still waiting for funds at ${provider === "fincra" ? "Fincra" : "YellowCard"}: ${reason}`);
+        } else {
+            await payoutHoldsService.hold({
+                kind,
+                userId: transaction.user,
+                transactionId: transaction.id,
+                walletTransactionId: ctx.walletTransactionId,
+                reference: transaction.reference,
+                amountNgn: Number(ctx.totalDebit) || Number(transaction.ngnValue) || 0,
+                amount: Number(transaction.amount),
+                currency: transaction.currency,
+                recipient: ctx.destination?.accountName || ctx.accountName,
+                payload: { ctx, waitingFor: "liquidity", provider, reason },
+            });
+        }
+        logger.warn("Payout waiting for provider funds", { provider, transactionId: transaction.id, reference: transaction.reference, reason });
+    };
+
     public submitYellowCardSend = async (ctx: YcSendContext, kycPerson: any, transaction: any, transactionDetails: any) => {
         const { userId, totalDebit, feeAmount, walletDebit, walletCurrency, targetType, destCountry, toCurrency, sequenceId, amount, walletTxRef } = ctx;
         const destination = ctx.destination;
@@ -1301,6 +1337,12 @@ class TransactionService {
             };
         } catch (error: any) {
             lastError = error;
+        }
+
+        // Not enough money at YellowCard: the payout waits (the user sees it in progress) instead of failing
+        if (isLowBalanceError(lastError)) {
+            await this.waitForLiquidity("yellowcard", "yellowcard_send", ctx, transaction, lastError);
+            return { ...transaction, status: TRANSACTION_STATUS.AWAITING_APPROVAL, details: transactionDetails };
         }
 
         // YellowCard rejected the payment — mark transaction as failed and REFUND wallet
@@ -2275,6 +2317,11 @@ class TransactionService {
                     const view = await transactionRepository.findViewById(transaction.id);
                     return view ?? { ...transaction, status: TRANSACTION_STATUS.PROCESSING, details: transactionDetails };
                 }
+            }
+            // Not enough at Fincra: the payout waits (in progress for the user) until it's topped up
+            if (isLowBalanceError(error)) {
+                await this.waitForLiquidity("fincra", "ghs_send", ctx, transaction, error);
+                return { ...transaction, status: TRANSACTION_STATUS.AWAITING_APPROVAL, details: transactionDetails };
             }
             return failAndRefund(error?.message || "Payout request failed");
         }

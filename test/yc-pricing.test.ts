@@ -200,6 +200,45 @@ describe("YellowCard currencies priced like GHS", () => {
         expect(tx.status).toBe("processing");
     });
 
+    it("keeps a send waiting (in progress, money held) when YellowCard's balance is too low, and sends it once topped up", async () => {
+        const { default: approvalService } = await import("../src/services/approval.service");
+        const { default: payoutHoldsService } = await import("../src/services/payout-holds.service");
+        const { walletBalance } = await import("./helpers/fixtures");
+        const service = new TransactionService();
+        const user = await createUser();
+        await fundWallet(user.id, 50_000);
+        const yc: any = (await import("../src/services/yellowcard.service")).default;
+        let funded = false;
+        yc.submitPaymentRequest.mockReset();
+        yc.submitPaymentRequest.mockImplementation(async () => {
+            if (!funded) throw Object.assign(new Error("Insufficient balance"), { ycError: { code: "InsufficientBalance", message: "Insufficient balance" } });
+            return { id: "pay-l", channelId: "ch-1", status: "processing" };
+        });
+        const sent: any = await service.createYellowCardTransaction({
+            amount: 100, fromCurrency: "NGN", toCurrency: "KES", pin: TEST_PIN, reason: "gift",
+            destination: { accountName: "Wanjiru", accountNumber: "+254712345678", accountType: "momo", country: "KE", network: "Mpesa" },
+        } as any, user.id);
+        // Not failed, not refunded: waiting (the user sees in progress)
+        expect(sent.status).toBe("awaiting_approval");
+        expect(await walletBalance(user.id)).toBe(49_000);
+        expect((await payoutHoldsService.waitingForLiquidity()).count).toBe(1);
+        expect(await payoutHoldsService.pendingCount()).toBe(0);
+
+        // Still short: stays waiting, nothing refunded
+        expect(await approvalService.retryWaitingForFunds()).toEqual({ sent: 0, waiting: 1 });
+        expect((await payoutHoldsService.waitingForLiquidity()).count).toBe(1);
+        expect(await walletBalance(user.id)).toBe(49_000);
+
+        // Topped up: it goes, with a fresh reference for YellowCard
+        funded = true;
+        expect(await approvalService.retryWaitingForFunds()).toEqual({ sent: 1, waiting: 0 });
+        expect((await payoutHoldsService.waitingForLiquidity()).count).toBe(0);
+        const [tx] = await exec().select().from(transactions).where(eq(transactions.id, sent.id));
+        expect(tx.status).toBe("processing");
+        const last = yc.submitPaymentRequest.mock.calls.at(-1)[0];
+        expect(last.sequenceId).toMatch(new RegExp(`^${sent.reference}-r`));
+    });
+
     it("turns currencies off for everyone or one user, and hides them from the user", async () => {
         const user = await createUser();
         await currencyAccessService.assertOn(user.id, "KES");
