@@ -287,7 +287,8 @@ function tiersRule(value: any, path: string): PriceTier[] {
     return tiers;
 }
 
-const PAIR = /^[A-Z]{3}-[A-Z]{3}$/;
+/** "NGN-GHS", or with a country for a currency several share: "NGN-XOF-BF" (Burkina Faso) */
+const PAIR = /^[A-Z]{3}-[A-Z]{3}(-[A-Z]{2})?$/;
 
 /** A complete, checked config from admin input; anything left out keeps `current` */
 export function parsePricing(input: any, current: PricingConfig): PricingConfig {
@@ -326,7 +327,7 @@ export function parsePricing(input: any, current: PricingConfig): PricingConfig 
         if (input[op] === undefined) continue;
         if (typeof input[op] !== "object") throw new PricingError(`${op} must be an object`);
         for (const [pair, src] of Object.entries<any>(input[op])) {
-            if (!PAIR.test(pair)) throw new PricingError(`${op}: "${pair}" isn't a currency pair like NGN-GHS`);
+            if (!PAIR.test(pair)) throw new PricingError(`${op}: "${pair}" isn't a currency pair like NGN-GHS (or NGN-XOF-BF for one country)`);
             const base: Partial<FxPricing> = current[op][pair] ?? { providerFee: ZERO_FEE, platformFee: ZERO_FEE, rate: ZERO_RATE, feeCurrency: foreignOf(pair), limits: NO_LIMITS };
             const feeCurrency = String(src?.feeCurrency ?? base.feeCurrency ?? "NGN").toUpperCase();
             if (feeCurrency !== "NGN" && feeCurrency !== foreignOf(pair)) {

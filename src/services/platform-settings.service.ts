@@ -199,8 +199,11 @@ class PlatformSettingsService {
 
     /** The user's rate for a pair (NGN per 1 foreign unit) from the provider's, with the pair's buffer */
     /** A pair's rules (fees, rate, fee currency, limits), or undefined when the pair isn't priced */
-    public async pairPricing(operation: "send" | "receive", pair: string): Promise<FxPricing | undefined> {
-        return (await this.getPricing())[operation][pair];
+    public async pairPricing(operation: "send" | "receive", pair: string, country?: string | null): Promise<FxPricing | undefined> {
+        const pricing = (await this.getPricing())[operation];
+        // A country's own pricing (e.g. NGN-XOF-BF) when an admin set one, else the currency's
+        const own = country ? pricing[`${pair}-${String(country).toUpperCase()}`] : undefined;
+        return own ?? pricing[pair];
     }
 
     /** A deposit's fees: what the user pays in total, Fincra's part and SolutionPay's (see priceFunding) */

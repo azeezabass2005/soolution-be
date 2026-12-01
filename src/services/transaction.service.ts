@@ -986,7 +986,7 @@ class TransactionService {
     ) => {
         // Why the money moves (YellowCard's list); required for sends
         const purposeOf = paymentReasonOf(params, { required: true });
-        await currencyAccessService.assertOn(userId, params.toCurrency);
+        await currencyAccessService.assertRouteOn(userId, "send", params.toCurrency, ycCountryFor(params.toCurrency, params.destination?.country));
         const { amount, fromCurrency, toCurrency, destination, idempotencyKey, pin } = params;
         const walletCurrency = walletSendService.resolveWalletCurrency(params.walletCurrency, toCurrency);
 
@@ -1013,7 +1013,8 @@ class TransactionService {
         }
         let price: YcPrice;
         try {
-            price = await ycRateService.price('send', toCurrency, amount);
+            // A CFA country's own pricing and limits when set (e.g. Burkina Faso for XOF)
+            price = await ycRateService.price('send', toCurrency, amount, ycCountryFor(toCurrency, destination?.country));
         } catch (err: any) {
             logger.error("YellowCard rate lookup failed during send", { fromCurrency, toCurrency, error: err?.message });
             throw errorResponseMessage.createError(400, `We couldn't get the ${fromCurrency}→${toCurrency} exchange rate right now. Please try again in a few minutes.`, ErrorSeverity.HIGH);
@@ -1525,7 +1526,7 @@ class TransactionService {
     ) => {
         // Why the money moves (YellowCard's list); optional for receives
         const purposeOf = paymentReasonOf(params, { required: false });
-        await currencyAccessService.assertOn(userId, params.fromCurrency);
+        await currencyAccessService.assertRouteOn(userId, "receive", params.fromCurrency, ycCountryFor(params.fromCurrency, params.sender?.country));
         const { amount, fromCurrency, toCurrency, destination, idempotencyKey, paymentLinkId } = params;
         const topUp = params.topUp === true && !paymentLinkId;
 
@@ -1545,7 +1546,7 @@ class TransactionService {
         }
         let price: YcPrice;
         try {
-            price = await ycRateService.price('receive', fromCurrency, amount);
+            price = await ycRateService.price('receive', fromCurrency, amount, ycCountryFor(fromCurrency, params.sender?.country));
         } catch (err: any) {
             logger.error("YellowCard rate lookup failed during collection", { fromCurrency, toCurrency, error: err?.message });
             throw errorResponseMessage.createError(400, `We couldn't get the ${fromCurrency}→${toCurrency} exchange rate right now. Please try again in a few minutes.`, ErrorSeverity.HIGH);
@@ -2003,7 +2004,7 @@ class TransactionService {
     ) => {
         // Why the money moves (YellowCard's list); required for sends
         const purposeOf = paymentReasonOf(params, { required: true });
-        await currencyAccessService.assertOn(userId, 'GHS');
+        await currencyAccessService.assertRouteOn(userId, 'send', 'GHS');
         const { destination, idempotencyKey, pin } = params;
         const amount = Math.round(Number(params.amount) * 100) / 100;
         const walletCurrency = walletSendService.resolveWalletCurrency(params.walletCurrency, 'GHS');
@@ -2297,7 +2298,7 @@ class TransactionService {
     ) => {
         // Why the money moves (YellowCard's list); required for sends
         const purposeOf = paymentReasonOf(params, { required: true });
-        await currencyAccessService.assertOn(userId, 'GHS');
+        await currencyAccessService.assertRouteOn(userId, 'send', 'GHS');
         const amount = Math.round(Number(params.amount) * 100) / 100;
         if (!(amount > 0)) throw errorResponseMessage.payloadIncorrect("Amount must be a positive number");
         const destination = params.destination;
@@ -2467,7 +2468,7 @@ class TransactionService {
     ) => {
         // Why the money moves (YellowCard's list); optional for receives
         const purposeOf = paymentReasonOf(params, { required: false });
-        await currencyAccessService.assertOn(userId, 'GHS');
+        await currencyAccessService.assertRouteOn(userId, 'receive', 'GHS');
         const { idempotencyKey, paymentLinkId } = params;
         const amount = Number(params.amount);
         if (!amount || amount <= 0) {
@@ -2700,7 +2701,7 @@ class TransactionService {
         params: { amount: number; paymentLinkId?: string; payer?: { name?: string; email?: string; phone?: string }; idempotencyKey?: string },
         userId: string,
     ) => {
-        await currencyAccessService.assertOn(userId, 'GHS');
+        await currencyAccessService.assertRouteOn(userId, 'receive', 'GHS');
         if (!spotflowService.ghsAccountsAvailable) {
             throw errorResponseMessage.createError(503, "Paying by bank transfer in Ghana isn't available right now. Use a payment link instead.", ErrorSeverity.LOW, { code: "GHS_ACCOUNTS_UNAVAILABLE" });
         }

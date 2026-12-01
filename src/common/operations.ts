@@ -83,17 +83,31 @@ export const DEFAULT_OPERATIONS: OperationsConfig = {
 
 export class OperationsError extends Error {}
 
-/** A checked list of currency codes (each once, upper case); throws OperationsError */
+/**
+ * What can be switched off: a currency ("KES"), one country of a shared
+ * currency ("XOF-BF"), and either of those one way only ("SEND:KES",
+ * "RECEIVE:XOF-BF"). Each once, upper case; throws OperationsError.
+ */
 export function cleanCurrencyList(value: unknown): string[] {
-    if (!Array.isArray(value)) throw new OperationsError("Currencies must be a list like [\"KES\", \"GHS\"]");
+    if (!Array.isArray(value)) throw new OperationsError("Currencies must be a list like [\"KES\", \"SEND:XOF-BF\"]");
     const out = new Set<string>();
     for (const code of value) {
         const c = String(code ?? "").trim().toUpperCase();
-        if (!/^[A-Z]{3,4}$/.test(c)) throw new OperationsError(`${code} isn't a currency code`);
-        if (c === "NGN") throw new OperationsError("Naira can't be turned off: it's every wallet's currency");
+        if (!/^((SEND|RECEIVE):)?[A-Z]{3,4}(-[A-Z]{2})?$/.test(c)) throw new OperationsError(`${code} isn't a currency code`);
+        if (c.replace(/^(SEND|RECEIVE):/, "").startsWith("NGN")) throw new OperationsError("Naira can't be turned off: it's every wallet's currency");
         out.add(c);
     }
     return [...out].sort();
+}
+
+/** Whether a route is switched off in a list: the currency, its country, or that one way */
+export function routeIsOff(off: Iterable<string>, direction: "send" | "receive" | null, currency: string, country?: string | null): boolean {
+    const set = new Set(off);
+    const cur = currency.toUpperCase();
+    const market = country ? `${cur}-${country.toUpperCase()}` : null;
+    const keys = [cur, market];
+    if (direction) keys.push(`${direction.toUpperCase()}:${cur}`, market ? `${direction.toUpperCase()}:${market}` : null);
+    return keys.some((k) => !!k && set.has(k));
 }
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;

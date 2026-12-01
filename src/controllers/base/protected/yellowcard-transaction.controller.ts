@@ -180,7 +180,9 @@ class YellowCardTransactionController extends BaseController {
             // A YellowCard currency against naira: the pair's own price (same as what's charged)
             const foreign = from === 'NGN' ? to : to === 'NGN' ? from : null;
             if (foreign && isYellowCardCurrency(foreign)) {
-                const price = await ycRateService.price(direction, foreign, amount);
+                // A CFA country's own pricing when one is asked for (e.g. ?country=BF)
+                const country = typeof req.query.country === "string" && /^[A-Za-z]{2}$/.test(req.query.country) ? req.query.country.toUpperCase() : undefined;
+                const price = await ycRateService.price(direction, foreign, amount, country);
                 return this.sendSuccess(res, {
                     from, to, direction, amount,
                     providerRate: price.providerRate,

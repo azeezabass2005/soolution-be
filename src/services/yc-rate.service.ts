@@ -107,8 +107,9 @@ class YcRateService {
         return { rate: ngnPerUsd / currencyPerUsd, ngnPerUsd, usdSource: ours ? "ours" : "yellowcard", currencyPerUsd };
     }
 
-    async rules(direction: RateDirection, currency: string): Promise<FxPricing | undefined> {
-        return platformSettingsService.pairPricing(direction, ycPair(direction, currency.toUpperCase()));
+    /** The pair's rules, a country's own (for XOF/XAF countries) when set */
+    async rules(direction: RateDirection, currency: string, country?: string | null): Promise<FxPricing | undefined> {
+        return platformSettingsService.pairPricing(direction, ycPair(direction, currency.toUpperCase()), country);
     }
 
     /** The user's rate, with the provider's: NGN per 1 unit */
@@ -117,8 +118,8 @@ class YcRateService {
         return { providerRate: rate, userRate: applyRateRule(rules?.rate, rate, direction) };
     }
 
-    async limits(direction: RateDirection, currency: string): Promise<TxLimits> {
-        return (await this.rules(direction, currency))?.limits ?? { ...NO_LIMITS };
+    async limits(direction: RateDirection, currency: string, country?: string | null): Promise<TxLimits> {
+        return (await this.rules(direction, currency, country))?.limits ?? { ...NO_LIMITS };
     }
 
     /** Throws YcLimitError when `amount` is outside the admin's per-transaction limits for the pair */
@@ -128,9 +129,9 @@ class YcRateService {
     }
 
     /** The full price of sending or receiving `amount` of a YellowCard currency */
-    async price(direction: RateDirection, currency: string, amount: number): Promise<YcPrice> {
+    async price(direction: RateDirection, currency: string, amount: number, country?: string | null): Promise<YcPrice> {
         const cur = currency.toUpperCase();
-        const [{ rate: providerRate, usdSource }, pairRules] = await Promise.all([this.providerRate(direction, cur), this.rules(direction, cur)]);
+        const [{ rate: providerRate, usdSource }, pairRules] = await Promise.all([this.providerRate(direction, cur), this.rules(direction, cur, country)]);
         // The admin's band for this amount, if there is one
         const rules = rulesForAmount(pairRules, amount);
         const userRate = applyRateRule(rules?.rate, providerRate, direction);

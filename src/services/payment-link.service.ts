@@ -126,7 +126,7 @@ class PaymentLinkService {
         const data = parse<{ currency: string; country?: string; amount?: number; title?: string; description?: string; usage: "single" | "reusable"; redirectUrl?: string; collect: PaymentLinkCollectField[] }>(ZCreatePaymentLink, body);
         // A currency turned off for this user (or everyone) can't be put on a link,
         // nor one whose receiving is off or kept to beta users
-        await currencyAccessService.assertOn(userId, data.currency);
+        await currencyAccessService.assertRouteOn(userId, "receive", data.currency, data.country);
         await featuresService.assertReceive((await userRepository.findById(userId)) ?? { id: userId }, data.currency);
         // YellowCard collects every currency except GHS and needs the owner's KYC details
         if (data.currency !== "GHS") await identityService.assertTransferDetails(userId);

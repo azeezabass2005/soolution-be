@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 vi.mock("../src/services/yellowcard.service", () => ({
     default: {
         // ₦1,500 (buy) / ₦1,480 (sell) per USD; KES 150 (sell) / 152 (buy) per USD
-        getRates: vi.fn(async () => ({ rates: [{ code: "NGN", buy: 1500, sell: 1480 }, { code: "KES", buy: 152, sell: 150 }] })),
+        getRates: vi.fn(async () => ({ rates: [{ code: "NGN", buy: 1500, sell: 1480 }, { code: "KES", buy: 152, sell: 150 }, { code: "XOF", buy: 610, sell: 600 }] })),
         getCountryConfig: vi.fn(async (_c: string, currency: string) => ({ currency, send: true, receive: true, sendMin: 0, sendMax: 0, receiveMin: 0, receiveMax: 0, channelTypes: ["momo"] })),
         getNetworks: vi.fn(async () => ({ networks: [{ id: "net-1", name: "Mpesa", status: "active", accountNumberType: "phone" }] })),
         submitPaymentRequest: vi.fn(),
@@ -105,6 +105,20 @@ describe("YellowCard currencies priced like GHS", () => {
         }, ADMIN);
         expect((await ycRateService.price("send", "KES", 500)).feeInCurrency).toBe(30);
         expect((await ycRateService.price("send", "KES", 4_000)).feeInCurrency).toBe(20);
+    });
+
+    it("prices a CFA country on its own when an admin sets it, the rest of the currency as before", async () => {
+        await platformSettingsService.updateSettings({
+            pricing: { send: {
+                "NGN-XOF": { rate: { percent: 0, fixed: 0 }, providerFee: ZERO, platformFee: { ...ZERO, fixed: 10 }, feeCurrency: "XOF", limits: { min: 0, max: 0 } },
+                "NGN-XOF-BF": { rate: { percent: 0, fixed: 0 }, providerFee: ZERO, platformFee: { ...ZERO, fixed: 50 }, feeCurrency: "XOF", limits: { min: 1_500, max: 0 } },
+            } },
+        }, ADMIN);
+        expect((await ycRateService.price("send", "XOF", 2_000, "BF")).feeInCurrency).toBe(50);
+        expect((await ycRateService.price("send", "XOF", 2_000, "BF")).limits.min).toBe(1_500);
+        // Senegal has no pricing of its own: the currency's
+        expect((await ycRateService.price("send", "XOF", 2_000, "SN")).feeInCurrency).toBe(10);
+        expect((await ycRateService.price("send", "XOF", 2_000)).feeInCurrency).toBe(10);
     });
 
     it("refuses our USD mode without both rates", async () => {

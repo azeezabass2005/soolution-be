@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_OPERATIONS, OperationsError, hoursLabel, manualWindow, mergeOperations } from "../src/common/operations";
+import { DEFAULT_OPERATIONS, OperationsError, hoursLabel, manualWindow, mergeOperations, routeIsOff } from "../src/common/operations";
 
 /** A moment given in Lagos time (UTC+1) */
 const lagos = (iso: string) => new Date(new Date(`${iso}Z`).getTime() - 60 * 60 * 1000);
@@ -62,5 +62,27 @@ describe("alert emails and the YellowCard naira reminder", () => {
         expect(DEFAULT_OPERATIONS.liquidity.yellowcardNgnMoveAbove).toBe(500_000);
         expect(mergeOperations(DEFAULT_OPERATIONS, { liquidity: { yellowcardNgnMoveAbove: 1_000_000 } }).liquidity.yellowcardNgnMoveAbove).toBe(1_000_000);
         expect(mergeOperations(DEFAULT_OPERATIONS, { liquidity: { yellowcardNgnMoveAbove: 0 } }).liquidity.yellowcardNgnMoveAbove).toBe(0);
+    });
+});
+
+describe("switching a country or one direction off", () => {
+    it("accepts a currency, a country, or either one way, and nothing else", () => {
+        const next = mergeOperations(DEFAULT_OPERATIONS, { currencies: { off: ["kes", "XOF-BF", "send:ZAR", "RECEIVE:XAF-GA"] } });
+        expect(next.currencies.off).toEqual(["KES", "RECEIVE:XAF-GA", "SEND:ZAR", "XOF-BF"]);
+        expect(() => mergeOperations(DEFAULT_OPERATIONS, { currencies: { off: ["sideways:KES"] } })).toThrow(OperationsError);
+        expect(() => mergeOperations(DEFAULT_OPERATIONS, { currencies: { off: ["SEND:NGN"] } })).toThrow("Naira can't be turned off");
+    });
+
+    it("blocks only what was switched off", () => {
+        const off = ["KES", "XOF-BF", "SEND:ZAR", "RECEIVE:XAF-GA"];
+        expect(routeIsOff(off, "send", "KES")).toBe(true);
+        expect(routeIsOff(off, "receive", "KES")).toBe(true);
+        expect(routeIsOff(off, "send", "XOF", "BF")).toBe(true);
+        expect(routeIsOff(off, "send", "XOF", "SN")).toBe(false);
+        expect(routeIsOff(off, "send", "ZAR")).toBe(true);
+        expect(routeIsOff(off, "receive", "ZAR")).toBe(false);
+        expect(routeIsOff(off, "receive", "XAF", "GA")).toBe(true);
+        expect(routeIsOff(off, "send", "XAF", "GA")).toBe(false);
+        expect(routeIsOff(off, "receive", "XAF", "CM")).toBe(false);
     });
 });
