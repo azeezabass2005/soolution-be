@@ -368,9 +368,12 @@ class TransactionService {
             if (duplicate) return duplicate;
         }
 
+        // Why the money moves, like every other send (checked against the list when given)
+        const purposeOf = paymentReasonOf(transactionData, { required: false });
         const transaction = await transactionRepository.create({
             ...(manual.rate > 0 ? { lockedRate: manual.rate, lockedRateFromCurrency: fromCurrency, lockedRateToCurrency: toCurrency, lockedRateAt: new Date() } : {}),
             ngnValue: txNgnValue ?? undefined,
+            reason: purposeOf.reason, narration: purposeOf.narration,
             user,
             reference: this.generateBankTransferTransactionReference(toCurrency),
             amount: Math.round(amount * 100) / 100, // Round to 2 decimal places
@@ -604,9 +607,11 @@ class TransactionService {
             qrCodeUrl = uploadResult.file?.url!;
         }
 
+        const purposeOf = paymentReasonOf(transactionData, { required: false });
         const transaction = await transactionRepository.create({
             ...(manual.rate > 0 ? { lockedRate: manual.rate, lockedRateFromCurrency: fromCurrency, lockedRateToCurrency: "RMB", lockedRateAt: new Date() } : {}),
             ngnValue: txNgnValue ?? undefined,
+            reason: purposeOf.reason, narration: purposeOf.narration,
             user,
             reference: this.generateTransactionReference(),
             amount: Math.round(amount * 100) / 100, // Round to 2 decimal places

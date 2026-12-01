@@ -19,6 +19,24 @@ export interface YellowCardMarket {
 
 const NETWORK_CACHE_MS = 30 * 60 * 1000;
 
+/**
+ * YellowCard's channel types we pay through. South Africa's bank transfers are
+ * "eft" there: for us that's a bank payout like any other.
+ */
+const ourChannelType = (raw: unknown): YellowCardChannelType | null => {
+    const t = String(raw || "").toLowerCase();
+    if (t === "bank" || t === "eft") return "bank";
+    if (t === "momo") return "momo";
+    return null;
+};
+
+/** Active rows of our kinds, each tagged with our type (the raw one stays in channelType) */
+const asOurRows = (rows: any[], currency: string) => rows
+    .filter((c: any) => String(c?.currency).toUpperCase() === currency.toUpperCase()
+        && (c?.status ?? "active") === "active" && (c?.apiStatus ?? "active") === "active"
+        && ourChannelType(c?.channelType) !== null)
+    .map((c: any) => ({ ...c, ycChannelType: c.channelType, channelType: ourChannelType(c.channelType) }));
+
 /** Live channel types per direction (withdraw = send, deposit = receive) */
 const directionalTypes = (rows: any[]): { send: YellowCardChannelType[]; receive: YellowCardChannelType[] } => {
     const of = (rampType: string) => [...new Set(rows.filter((c) => c.rampType === rampType).map((c) => c.channelType as YellowCardChannelType))]
@@ -365,8 +383,8 @@ class YellowCardService {
         try {
             const data = await this.get("/country/config", { country, currency });
             const raw = data?.data ?? data ?? {};
-            const types = (Array.isArray(raw.channelTypes) ? raw.channelTypes : [])
-                .filter((t: unknown): t is YellowCardChannelType => t === "bank" || t === "momo");
+            const types: YellowCardChannelType[] = [...new Set<YellowCardChannelType>((Array.isArray(raw.channelTypes) ? raw.channelTypes as unknown[] : [])
+                .map(ourChannelType).filter((t): t is YellowCardChannelType => t !== null))];
             const rows = await this.activeChannels(country, currency).catch(() => null);
             const channels = this.usable(rows ? directionalTypes(rows) : { send: types, receive: types }, await this.networkTypes(country));
             const value: YellowCardCountryConfig = {
@@ -398,10 +416,7 @@ class YellowCardService {
     /** A country config pieced together from YellowCard's active channels (withdraw = send, deposit = receive) */
     private async configFromChannels(country: string, currency: string): Promise<YellowCardCountryConfig> {
         const data = await this.getChannels(country);
-        const rows: any[] = (Array.isArray(data?.channels) ? data.channels : Array.isArray(data) ? data : [])
-            .filter((c: any) => String(c?.currency).toUpperCase() === currency.toUpperCase()
-                && (c?.status ?? "active") === "active" && (c?.apiStatus ?? "active") === "active"
-                && (c?.channelType === "bank" || c?.channelType === "momo"));
+        const rows: any[] = asOurRows(Array.isArray(data?.channels) ? data.channels : Array.isArray(data) ? data : [], currency);
         const side = (rampType: string) => rows.filter((c) => c.rampType === rampType);
         const limits = (list: any[]) => ({
             min: list.length ? Math.min(...list.map((c) => Number(c.min) || 0)) : 0,
@@ -460,10 +475,22 @@ class YellowCardService {
     /** Active channels for a currency, from YellowCard's channel list */
     private async activeChannels(country: string, currency: string): Promise<any[]> {
         const data = await this.getChannels(country);
-        return (Array.isArray(data?.channels) ? data.channels : Array.isArray(data) ? data : [])
-            .filter((c: any) => String(c?.currency).toUpperCase() === currency.toUpperCase()
-                && (c?.status ?? "active") === "active" && (c?.apiStatus ?? "active") === "active"
-                && (c?.channelType === "bank" || c?.channelType === "momo"));
+        return asOurRows(Array.isArray(data?.channels) ? data.channels : Array.isArray(data) ? data : [], currency);
+    }
+
+    /**
+     * The channel type to ask YellowCard for: ours, except where its bank
+     * transfers go by another name (South Africa's "eft"). Falls back to ours
+     * if the channel list can't be read.
+     */
+    private async ycChannelTypeFor(country: string, currency: string, rampType: "withdraw" | "deposit", type: YellowCardChannelType): Promise<string> {
+        try {
+            const rows = (await this.activeChannels(country, currency)).filter((c) => c.rampType === rampType && c.channelType === type);
+            if (!rows.length || rows.some((c) => c.ycChannelType === type)) return type;
+            return String(rows[0].ycChannelType);
+        } catch {
+            return type;
+        }
     }
 
     private async arrivalTimes(country: string, currency: string) {
@@ -686,7 +713,7 @@ class YellowCardService {
             const recipient = this.kycPerson(params.sender);
 
             const body: any = {
-                channelType: params.channelType,
+                channelType: await this.ycChannelTypeFor(params.country, params.currency, "deposit", params.channelType),
                 country: params.country,
                 currency: params.currency,
                 sequenceId: params.sequenceId,
@@ -780,7 +807,7 @@ class YellowCardService {
     }) {
         try {
             const body: any = {
-                channelType: params.channelType,
+                channelType: await this.ycChannelTypeFor(params.country, params.currency, "withdraw", params.channelType),
                 country: params.country,
                 currency: params.currency,
                 sequenceId: params.sequenceId,
