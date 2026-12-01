@@ -110,7 +110,8 @@ class DashboardService {
      * - pending: transactions still in progress now
      */
     async getAdminDashboard(range: DateRange = {}) {
-        const created = { createdFrom: range.from, createdTo: range.to };
+        // Customers only (staff accounts left out), the same as Stats & Analytics
+        const created = { createdFrom: range.from, createdTo: range.to, customersOnly: true };
         const [totalUsers, totalKYCVerified, totalTransacted, flows, manual, pending, recentTransactions, outsideWallet] = await Promise.all([
             userRepository.count(created),
             // Verified identity (Tier 1+): a BVN check verifies without an application, so isKYCDone misses them
