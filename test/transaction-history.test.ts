@@ -33,7 +33,7 @@ describe("transaction history with wallet fundings", () => {
             detailType: "bank" as any, status: status as any, createdAt: at(minute),
         }).returning())[0].id;
         const funding = (minute: number, status: string, transactionId?: string) => exec().insert(walletTransactions).values({
-            wallet: wallet.id, user, type: "funding", status: status as any, amount: 5000, fee: 50, description: "Bank transfer",
+            wallet: wallet.id, user, type: "funding", status: status as any, amount: 5000, fee: 50, customerFee: 75, description: "Bank transfer",
             reference: `W${minute}`, balanceBefore: 0, balanceAfter: 4950, currency: "NGN", createdAt: at(minute),
             ...(transactionId ? { transactionId } : {}),
         });
@@ -55,7 +55,8 @@ describe("transaction history with wallet fundings", () => {
         expect(first.paginator.itemsCount).toBe(6);
         const w2: any = second.data[1];
         expect(w2).toMatchObject({ isFunding: true, detailType: "funding", status: "completed", amount: 5000, currency: "NGN" });
-        expect(w2.details).toMatchObject({ type: "funding", fee: 50, balanceAfter: 4950 });
+        // The whole fee the person paid (our ₦50 plus the provider's ₦25), not just our share
+        expect(w2.details).toMatchObject({ type: "funding", fee: 75, balanceAfter: 4950 });
     });
 
     it("leaves failed receives out of the user's history but keeps failed sends", async () => {

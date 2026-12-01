@@ -183,6 +183,13 @@
       "when": 1796094001520,
       "tag": "0025_admin_action_codes",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796132165702,
+      "tag": "0026_deposit_customer_fee",
+      "breakpoints": true
     }
   ]
 }

@@ -398,7 +398,8 @@ class WalletService {
         const providerTaken = deposit.fee !== undefined && deposit.fee !== null && isFinite(reportedFee) && reportedFee >= 0
             ? reportedFee
             : grossAmount > amount ? round2(grossAmount - amount) : undefined;
-        let fee = (await platformSettingsService.priceFunding(grossAmount, providerTaken)).platformFee;
+        const funding = await platformSettingsService.priceFunding(grossAmount, providerTaken);
+        let fee = funding.platformFee;
         if (fee >= amount) {
             logger.warn("Deposit smaller than the funding fee; credited without a fee", { reference, amount, fee });
             fee = 0;
@@ -442,6 +443,8 @@ class WalletService {
                         status: WALLET_TRANSACTION_STATUS.SUCCESSFUL,
                         amount: credit,
                         ...(fee > 0 ? { fee } : {}),
+                        // What the person paid in all: sent less what reached their wallet (e.g. ₦400 on ₦40,000)
+                        customerFee: round2(Math.max(0, grossAmount - credit)),
                         reference: ourReference,
                         balanceBefore: round2(updated.balance - credit),
                         balanceAfter: updated.balance,

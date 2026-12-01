@@ -1,0 +1,1 @@
+ALTER TABLE "wallet_transactions" ADD COLUMN "customer_fee" numeric;

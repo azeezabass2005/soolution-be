@@ -119,6 +119,8 @@ export const walletTransactions = pgTable(
         sendFee: decimal("send_fee"),
         /** NGN fee charged on a funding or withdrawal, on top of `amount` (withdrawal) or out of the deposit (funding) */
         fee: decimal("fee"),
+        /** Deposits: the whole fee the person paid (the provider's part and ours), what receipts show; null on older entries */
+        customerFee: decimal("customer_fee"),
         providerAccountCode: text("provider_account_code"),
         transactionId: uuid("transaction_id").references(() => transactions.id, { onDelete: "set null" }),
         ...timestamps(),

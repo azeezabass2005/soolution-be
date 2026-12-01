@@ -99,7 +99,8 @@ function fundingAsRow(row: WalletTransaction): HistoryRow {
         currency: row.currency || "NGN",
         amount: toNumber(row.amount as any),
         detailType: "funding",
-        details: stripNulls({ type: "funding", description: row.description ?? null, fee: row.fee != null ? toNumber(row.fee as any) : null, balanceAfter: toNumber(row.balanceAfter as any) }),
+        details: stripNulls({ type: "funding", description: row.description ?? null, // The whole fee the person paid; older deposits only stored our share, so they show none
+            fee: (row as any).customerFee != null ? toNumber((row as any).customerFee) : null, balanceAfter: toNumber(row.balanceAfter as any) }),
         status,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
