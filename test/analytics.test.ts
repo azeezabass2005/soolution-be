@@ -1,0 +1,73 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../src/utils/notification.utils", () => ({
+    default: class {
+        emailService = { sendNotificationEmail: vi.fn(), sendWelcomeEmail: vi.fn(), verifyConnection: vi.fn(async () => true) };
+        sendTransactionNotification = vi.fn();
+        notifyAdmins = vi.fn();
+        sendNotification = vi.fn();
+        initializeWhatsApp = vi.fn();
+    },
+}));
+
+import { eq } from "drizzle-orm";
+import { resetTestDatabase, startTestDatabase, stopTestDatabase } from "./helpers/db";
+import { bootstrapLedger, createUser } from "./helpers/fixtures";
+import analyticsService from "../src/services/analytics.service";
+import { exec } from "../src/repositories/utils";
+import { walletTransactions, wallets } from "../src/db/schema";
+import { ROLE_MAP } from "../src/common/constant";
+
+/** A successful wallet entry for the user */
+const entry = async (userId: string, type: "funding" | "transfer" | "withdrawal", amount: number, opts: { received?: boolean } = {}) => {
+    const [wallet] = await exec().select().from(wallets).where(eq(wallets.user, userId));
+    await exec().insert(walletTransactions).values({
+        wallet: wallet.id, user: userId, type, status: "successful", amount, currency: "NGN",
+        reference: `A-${Math.random().toString(36).slice(2)}`, balanceBefore: 0, balanceAfter: 0,
+        ...(opts.received ? { transactionId: null as any, paystackReference: "x" } : {}),
+    });
+};
+
+describe("Stats & Analytics", () => {
+    beforeAll(startTestDatabase);
+    afterAll(stopTestDatabase);
+    beforeEach(async () => {
+        await resetTestDatabase();
+        await bootstrapLedger();
+    });
+
+    it("counts the funnel: signed up, KYC, transacted once / twice / three times, funded but idle; admins left out", async () => {
+        await createUser({ tier: 0 });                         // signed up only
+        const kycOnly = await createUser({ tier: 1 });         // verified, never moved money
+        const once = await createUser({ tier: 1 });
+        const thrice = await createUser({ tier: 1 });
+        const idle = await createUser({ tier: 1 });            // funded, never sent or received
+        await createUser({ role: ROLE_MAP.ADMIN as any, tier: 1 }); // not counted
+        void kycOnly;
+        await entry(once.id, "funding", 10_000);
+        await entry(once.id, "transfer", 5_000);
+        await entry(thrice.id, "funding", 20_000);
+        await entry(thrice.id, "transfer", 5_000);
+        await entry(thrice.id, "withdrawal", 5_000);
+        await entry(idle.id, "funding", 7_000);
+
+        const f = await analyticsService.funnel();
+        expect(f).toMatchObject({ signedUp: 5, kyc: 4, transacted: 3, transactedTwice: 2, transactedThrice: 1, fundedNotTransacted: 1 });
+        expect(f.transactedOfSignedUp).toBe(60);
+        expect(f.transactedOfKyc).toBe(75);
+    });
+
+    it("answers every section without failing on an empty or busy history", async () => {
+        const u = await createUser({ tier: 1 });
+        await entry(u.id, "funding", 10_000);
+        const all = await analyticsService.all();
+        expect(all.comparisons.day.transactions.current).toBe(1);
+        expect(all.comparisons.day.volumeNgn.current).toBe(10_000);
+        expect(all.series.daily).toHaveLength(30);
+        expect(all.series.monthly).toHaveLength(12);
+        expect(all.series.daily.at(-1)).toMatchObject({ signups: 1, transactions: 1, activeUsers: 1 });
+        expect(all.health.activeUsers).toEqual({ day: 1, week: 1, month: 1 });
+        expect(all.signups.age[0]).toMatchObject({ label: "Unknown" });
+        expect(all.health.retention.at(-1)).toMatchObject({ size: 1, months: [100, 0, 0, 0] });
+    });
+});

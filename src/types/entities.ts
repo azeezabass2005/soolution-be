@@ -59,6 +59,8 @@ export interface UserIdentity {
     ninLast4?: string;
     /** YYYY-MM-DD */
     dob?: string;
+    /** From the ID record when it says (sign-up statistics) */
+    gender?: string;
     /** Phone on the BVN record */
     idPhone?: string;
     address?: string;

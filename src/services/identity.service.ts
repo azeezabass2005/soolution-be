@@ -511,6 +511,7 @@ class IdentityService {
         const dob = input.info?.dob || input.dob;
         const address = input.info?.address || input.address;
         if (dob) set.dob = dob;
+        if (input.info?.gender) set.gender = input.info.gender;
         if (address) set.address = address.slice(0, 300);
         if (toNigerianIntl(input.info?.phone)) set.idPhone = toNigerianIntl(input.info?.phone);
         if (Object.keys(set).length) set.detailsUpdatedAt = new Date();

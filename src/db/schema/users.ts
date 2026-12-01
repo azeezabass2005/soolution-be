@@ -64,6 +64,8 @@ export const users = pgTable(
         identityNinHash: text("identity_nin_hash"),
         identityNinLast4: text("identity_nin_last4"),
         identityDob: text("identity_dob"),
+        /** From the ID record (BVN) when it says: male / female (for sign-up statistics) */
+        identityGender: text("identity_gender"),
         identityIdPhone: text("identity_id_phone"),
         identityAddress: text("identity_address"),
         /** The home address as typed: { street, city, state, lga?, country } */

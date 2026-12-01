@@ -28,6 +28,7 @@ const IDENTITY_COLUMNS = {
     ninHash: "identityNinHash",
     ninLast4: "identityNinLast4",
     dob: "identityDob",
+    gender: "identityGender",
     idPhone: "identityIdPhone",
     address: "identityAddress",
     addressParts: "identityAddressParts",

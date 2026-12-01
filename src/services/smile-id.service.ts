@@ -18,6 +18,8 @@ export interface SmilePersonalInfo {
     phone?: string;
     address?: string;
     secondaryIdNumber?: string;
+    /** "male" / "female" when the record says */
+    gender?: "male" | "female";
 }
 
 const text = (value: unknown): string | undefined => {
@@ -37,6 +39,14 @@ const isoDate = (value: unknown): string | undefined => {
     return undefined;
 };
 
+/** "M", "Male", "f"… as male / female; anything else isn't recorded */
+const genderOf = (raw?: string): "male" | "female" | undefined => {
+    const g = String(raw ?? "").trim().toLowerCase();
+    if (g === "m" || g === "male") return "male";
+    if (g === "f" || g === "female") return "female";
+    return undefined;
+};
+
 /** Reads personal details from a job result (top-level fields, or FullData / PersonalInfo on some products) */
 export const personalInfoFrom = (result: any): SmilePersonalInfo => {
     const sources = [result, result?.PersonalInfo, result?.personal_info, result?.FullData].filter((s) => s && typeof s === "object");
@@ -53,6 +63,7 @@ export const personalInfoFrom = (result: any): SmilePersonalInfo => {
         phone: pick("PhoneNumber", "phone_number", "phoneNumber1", "phoneNumber"),
         address: pick("Address", "address_unparsed", "residentialAddress"),
         secondaryIdNumber: pick("SecondaryIDNumber", "secondary_id_number"),
+        gender: genderOf(pick("Gender", "gender", "Sex", "sex")),
     };
 };
 
