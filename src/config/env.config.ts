@@ -69,6 +69,15 @@ interface EnvConfig {
     MAIL_USERNAME: string;
     MAIL_PASSWORD: string;
     MAIL_FROM: string;
+    /** Backup SMTP (e.g. Gmail): used when the main one fails, and for campaign emails */
+    MAIL_FALLBACK_HOST: string;
+    MAIL_FALLBACK_PORT: string;
+    MAIL_FALLBACK_SECURE: string;
+    MAIL_FALLBACK_USERNAME: string;
+    MAIL_FALLBACK_PASSWORD: string;
+    MAIL_FALLBACK_FROM: string;
+    /** Most campaign emails sent per day through the backup, so it stays free for sign-in codes */
+    MAIL_BULK_DAILY_LIMIT: string;
     EMAIL_TEMPLATES_PATH: string;
     ADMIN_EMAILS: string;
     ADMIN_PHONE_NUMBERS: string;
@@ -233,6 +242,13 @@ const loadEnvConfig = (): EnvConfig => {
         MAIL_USERNAME: process.env.MAIL_USERNAME || '',
         MAIL_PASSWORD: process.env.MAIL_PASSWORD || '',
         MAIL_FROM: process.env.MAIL_FROM || '',
+        MAIL_FALLBACK_HOST: process.env.MAIL_FALLBACK_HOST || '',
+        MAIL_FALLBACK_PORT: process.env.MAIL_FALLBACK_PORT || '',
+        MAIL_FALLBACK_SECURE: process.env.MAIL_FALLBACK_SECURE || '',
+        MAIL_FALLBACK_USERNAME: process.env.MAIL_FALLBACK_USERNAME || '',
+        MAIL_FALLBACK_PASSWORD: process.env.MAIL_FALLBACK_PASSWORD || '',
+        MAIL_FALLBACK_FROM: process.env.MAIL_FALLBACK_FROM || '',
+        MAIL_BULK_DAILY_LIMIT: process.env.MAIL_BULK_DAILY_LIMIT || '300',
         EMAIL_TEMPLATES_PATH: process.env.EMAIL_TEMPLATES_PATH || '',
         ADMIN_EMAILS: process.env.ADMIN_EMAILS || 'azeezabass2005@gmail.com',
         ADMIN_PHONE_NUMBERS: process.env.ADMIN_PHONE_NUMBERS || "+2349160649124",

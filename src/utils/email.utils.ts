@@ -37,7 +37,31 @@ interface EmailConfig {
     cc?: string | string[];
     bcc?: string | string[];
     attachments?: EmailAttachment[];
+    /** Campaign (marketing) email: goes through the backup sender, never the main transactional one */
+    bulk?: boolean;
 }
+
+/** The backup sender, when it's configured (MAIL_FALLBACK_*) */
+const fallbackSmtp = () => config.MAIL_FALLBACK_HOST && config.MAIL_FALLBACK_USERNAME
+    ? nodemailer.createTransport({
+        host: config.MAIL_FALLBACK_HOST,
+        port: parseInt(config.MAIL_FALLBACK_PORT || '465'),
+        secure: (config.MAIL_FALLBACK_SECURE || 'true') === 'true',
+        auth: { user: config.MAIL_FALLBACK_USERNAME, pass: config.MAIL_FALLBACK_PASSWORD },
+    })
+    : null;
+let fallbackTransporter: Transporter | null | undefined;
+const getFallback = () => (fallbackTransporter === undefined ? (fallbackTransporter = fallbackSmtp()) : fallbackTransporter);
+
+/** Campaign emails sent through the backup today (per server; resets at midnight) */
+const bulkToday = { day: "", count: 0 };
+const takeBulkSlot = () => {
+    const day = new Date().toISOString().slice(0, 10);
+    if (bulkToday.day !== day) Object.assign(bulkToday, { day, count: 0 });
+    if (bulkToday.count >= (parseInt(config.MAIL_BULK_DAILY_LIMIT || '300') || 0)) return false;
+    bulkToday.count += 1;
+    return true;
+};
 
 /**
  * A comprehensive email service that provides email sending functionality
@@ -283,7 +307,7 @@ class EmailService {
      */
     public async send(emailConfig: EmailConfig): Promise<any> {
         return this.executeWithErrorHandling(async () => {
-            const { to, subject, template, data, html, text, cc, bcc, attachments } = emailConfig;
+            const { to, subject, template, data, html, text, cc, bcc, attachments, bulk } = emailConfig;
 
             let emailHtml = html;
             let emailText = text;
@@ -347,7 +371,22 @@ class EmailService {
                 };
             }
 
-            return await this.transporter.sendMail(mailOptions);
+            const fallback = getFallback();
+            const viaFallback = () => fallback!.sendMail({ ...mailOptions, from: config.MAIL_FALLBACK_FROM || mailOptions.from });
+
+            // Campaigns never go through the main (transactional-only) sender, and are capped per day
+            if (bulk) {
+                if (!takeBulkSlot()) throw new Error('Daily limit for campaign emails reached');
+                return fallback ? await viaFallback() : await this.transporter.sendMail(mailOptions);
+            }
+            try {
+                return await this.transporter.sendMail(mailOptions);
+            } catch (error) {
+                // Sign-in codes and receipts must still arrive when the main sender is down
+                if (!fallback) throw error;
+                console.error('Main email sender failed; trying the backup', error instanceof Error ? error.message : error);
+                return await viaFallback();
+            }
         }, 'Failed to send email');
     }
 
@@ -464,6 +503,7 @@ class EmailService {
             template: 'notification',
             data: safe,
             attachments,
+            bulk: data.type === 'marketing',
         });
     }
 
