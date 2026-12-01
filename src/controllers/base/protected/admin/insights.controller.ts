@@ -7,6 +7,13 @@ import adminProfitService, { PROFIT_KINDS, type ProfitKind } from "../../../../s
 import adminBalancesService from "../../../../services/admin-balances.service";
 import errorResponseMessage, { ErrorSeverity } from "../../../../common/messages/error-response-message";
 import { isUuid } from "../../../../utils/id.utils";
+import usdRatesService from "../../../../services/usd-rates.service";
+
+/** What the treasury summary needs to give its figures in USD at each day's rate */
+const usdFigures = async (expenses: Array<{ amountNgn: unknown; occurredOn: string }>) => {
+    const toUsd = await usdRatesService.toUsd();
+    return { toUsd, expensesUsd: expenses.reduce((sum, e) => sum + toUsd(Number(e.amountNgn) || 0, e.occurredOn), 0) };
+};
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** A Lagos calendar day's start or end (WAT, UTC+1) */
@@ -51,13 +58,14 @@ class AdminInsightsController extends BaseController {
             const walletFlows = await dashboardService.walletFlows({ from: from ? lagosDay(from, false) : undefined, to: to ? lagosDay(to, true) : undefined });
             // Revenue, gross and net profit for the same days (net takes off recorded expenses)
             const expenses = await treasuryService.expenses(from, to);
-            const summary = treasuryService.summarize(rows, expenses.reduce((sum, e) => sum + (Number(e.amountNgn) || 0), 0));
+            const summary = treasuryService.summarize(rows, expenses.reduce((sum, e) => sum + (Number(e.amountNgn) || 0), 0), await usdFigures(expenses));
             return this.sendSuccess(res, {
                 summary,
                 walletFlows,
                 totals: adminProfitService.totals(rows),
                 flows: adminProfitService.flows(rows),
-                rows: rows.slice(0, 1000),
+                // Each row with its day's USD rate, so it shows in USD at the rate of the day it happened
+                rows: await (async () => { const rateOf = await usdRatesService.rateOf(); return rows.slice(0, 1000).map((r) => ({ ...r, ngnPerUsd: rateOf(r.at) || null })); })(),
                 truncated: rows.length > 1000,
             });
         } catch (error) {

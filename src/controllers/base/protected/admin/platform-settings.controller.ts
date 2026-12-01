@@ -8,6 +8,7 @@ import { PricingError, legacyNgnFeePairs } from '../../../../common/pricing';
 import { OperationsError, manualWindow } from '../../../../common/operations';
 import ycRateService from '../../../../services/yc-rate.service';
 import { YELLOWCARD_FLOW_CURRENCIES } from '../../../../common/payment-link.constants';
+import usdRatesService from "../../../../services/usd-rates.service";
 
 const invalid = (message: string) => errorResponseMessage.createError(400, message, ErrorSeverity.LOW);
 
@@ -123,6 +124,8 @@ class AdminPlatformSettingsController extends BaseController {
                 user.id,
             );
             const saved = await platformSettingsService.getPricing();
+            // A new USD rate of ours is today's rate for figures shown in USD (earlier days keep theirs)
+            if (pricing?.usd !== undefined) await usdRatesService.recordToday(true).catch(() => undefined);
             const savedOps = await platformSettingsService.getOperations();
             const inheritedPairs = await platformSettingsService.inheritedYellowCardPairs();
             return this.sendSuccess(res, { settings: { ...updated, pricing: saved, operations: savedOps, manualWindow: manualWindow(savedOps.manual), legacyNgnFeePairs: legacyNgnFeePairs(saved), inheritedPairs } });

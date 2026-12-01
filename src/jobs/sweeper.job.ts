@@ -130,6 +130,9 @@ async function convertReceivedGhs(): Promise<number> {
 export async function runStaleTransactionSweep(): Promise<void> {
     // Low provider balances alert the team (at most every 6 hours each)
     await treasuryService.checkLiquidity().catch((error) => logger.warn('Sweeper: liquidity check failed', { error: error instanceof Error ? error.message : String(error) }));
+    // Today's USD rate, kept for figures shown in USD (once a day; an admin's change replaces it)
+    await (await import('../services/usd-rates.service')).default.recordToday()
+        .catch((error) => logger.warn('Sweeper: recording the USD rate failed', { error: error instanceof Error ? error.message : String(error) }));
     // Payouts that waited for a provider's balance go out as soon as it's topped up
     await (await import('../services/approval.service')).default.retryWaitingForFunds()
         .catch((error) => logger.warn('Sweeper: retrying payouts waiting for funds failed', { error: error instanceof Error ? error.message : String(error) }));

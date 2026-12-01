@@ -83,3 +83,31 @@ describe("treasury", () => {
         expect(await treasuryService.ngnPerUsd()).toEqual({ rate: 1550, source: "ours" });
     });
 });
+
+describe("USD figures at the rate of the day", () => {
+    beforeAll(startTestDatabase);
+    afterAll(stopTestDatabase);
+    beforeEach(async () => {
+        await resetTestDatabase();
+        await bootstrapLedger();
+    });
+
+    it("converts each amount at its own day's rate, so a new rate doesn't change past figures", async () => {
+        const { default: usdRatesService } = await import("../src/services/usd-rates.service");
+        const { usdRateDays } = await import("../src/db/schema");
+        await exec().insert(usdRateDays).values([
+            { day: "2026-11-01", ngnPerUsd: 1500, source: "ours" },
+            { day: "2026-11-10", ngnPerUsd: 1600, source: "ours" },
+        ]);
+        const toUsd = await usdRatesService.toUsd();
+        expect(toUsd(150_000, "2026-11-05T10:00:00Z")).toBeCloseTo(100, 6); // the 1st's rate still applies on the 5th
+        expect(toUsd(160_000, "2026-11-12T10:00:00Z")).toBeCloseTo(100, 6);
+        expect(toUsd(150_000, "2026-10-20T10:00:00Z")).toBeCloseTo(100, 6); // before any record: the first one
+
+        const summary = treasuryService.summarize([
+            { at: new Date("2026-11-05T10:00:00Z"), feeNgn: 3_000, spreadNgn: 0, profitNgn: 3_000, volumeNgn: 150_000 } as any,
+            { at: new Date("2026-11-12T10:00:00Z"), feeNgn: 3_200, spreadNgn: 0, profitNgn: 3_200, volumeNgn: 160_000 } as any,
+        ], 0, { toUsd, expensesUsd: 0 });
+        expect(summary.usd).toMatchObject({ amountTransacted: 200, fees: 4, grossProfit: 4 });
+    });
+});

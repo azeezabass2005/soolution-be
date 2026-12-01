@@ -6,6 +6,7 @@ import { exec } from "../repositories/utils";
 import { DETAIL_TYPE, TRANSACTION_STATUS } from "../common/constant";
 import type { TransactionStatus } from "../types/enums";
 import type { DateRange } from "../utils/date-range.utils";
+import usdRatesService from "./usd-rates.service";
 
 const num = (v: unknown) => Math.round((Number(v) || 0) * 100) / 100;
 
@@ -26,6 +27,8 @@ export interface WalletFlows {
     /** Withdrawals to Nigerian banks */
     paidOutNgn: number;
     counts: { funded: number; received: number; sent: number; paidOut: number };
+    /** The same totals in USD, each amount at the rate of the day it moved */
+    usd: { funded: number; received: number; sent: number; paidOut: number };
 }
 
 /** Admin dashboard metrics */
@@ -48,6 +51,11 @@ class DashboardService {
                 receivedCount: sql<number>`count(*) filter (where ${credit})`,
                 sentCount: sql<number>`count(*) filter (where ${wt.type} = 'transfer')`,
                 paidOutCount: sql<number>`count(*) filter (where ${wt.type} = 'withdrawal')`,
+                // The same in USD, each amount at the rate of the day it moved
+                fundedUsd: sql<string>`coalesce(sum(case when ${deposit} then ${usdRatesService.usdSql(sql`${wt.amount}`, sql`${wt.createdAt}`)} end), 0)`,
+                receivedUsd: sql<string>`coalesce(sum(case when ${credit} then ${usdRatesService.usdSql(sql`${wt.amount}`, sql`${wt.createdAt}`)} end), 0)`,
+                sentUsd: sql<string>`coalesce(sum(case when ${wt.type} = 'transfer' then ${usdRatesService.usdSql(sql`${wt.amount}`, sql`${wt.createdAt}`)} end), 0)`,
+                paidOutUsd: sql<string>`coalesce(sum(case when ${wt.type} = 'withdrawal' then ${usdRatesService.usdSql(sql`${wt.amount}`, sql`${wt.createdAt}`)} end), 0)`,
             })
             .from(wt)
             .where(and(...where));
@@ -57,6 +65,7 @@ class DashboardService {
             sentNgn: num(row?.sent),
             paidOutNgn: num(row?.paidOut),
             counts: { funded: Number(row?.fundedCount ?? 0), received: Number(row?.receivedCount ?? 0), sent: Number(row?.sentCount ?? 0), paidOut: Number(row?.paidOutCount ?? 0) },
+            usd: { funded: num(row?.fundedUsd), received: num(row?.receivedUsd), sent: num(row?.sentUsd), paidOut: num(row?.paidOutUsd) },
         };
     }
 
@@ -116,6 +125,7 @@ class DashboardService {
         ]);
         const c = flows.counts;
         const amountTransactedNgn = num(flows.fundedNgn + flows.receivedNgn + flows.sentNgn + flows.paidOutNgn);
+        const amountTransactedUsd = num(flows.usd.funded + flows.usd.received + flows.usd.sent + flows.usd.paidOut);
 
         return {
             totalUsers,
@@ -131,6 +141,7 @@ class DashboardService {
             },
             flows,
             amountTransactedNgn,
+            amountTransactedUsd,
             transactionsCount: c.funded + c.received + c.sent + c.paidOut + outsideWallet,
             manual,
             pending,

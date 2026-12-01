@@ -5,6 +5,13 @@ import BaseController from "../base-controller";
 import { Request, Response, NextFunction } from "express";
 import dashboardService from "../../../services/dashboard.service";
 import { lagosDayRange } from "../../../utils/date-range.utils";
+import usdRatesService from "../../../services/usd-rates.service";
+
+/** What the treasury summary needs to give its figures in USD at each day's rate */
+const usdFigures = async (expenses: Array<{ amountNgn: unknown; occurredOn: string }>) => {
+    const toUsd = await usdRatesService.toUsd();
+    return { toUsd, expensesUsd: expenses.reduce((sum, e) => sum + toUsd(Number(e.amountNgn) || 0, e.occurredOn), 0) };
+};
 
 class DashboardController extends BaseController {
     constructor () {
@@ -50,7 +57,7 @@ class DashboardController extends BaseController {
                 const rows = await adminProfitService.rows({ from: range?.from, to: range?.to });
                 const day = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined);
                 const expenses = await treasuryService.expenses(day(req.query.startDate), day(req.query.endDate));
-                data.treasury = treasuryService.summarize(rows, expenses.reduce((sum, e) => sum + (Number(e.amountNgn) || 0), 0));
+                data.treasury = treasuryService.summarize(rows, expenses.reduce((sum, e) => sum + (Number(e.amountNgn) || 0), 0), await usdFigures(expenses));
             }
             // The recent list is transaction history
             if (!(await allowed(res, "transactions"))) data.recentTransactions = [];

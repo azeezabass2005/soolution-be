@@ -190,6 +190,13 @@
       "when": 1796132165702,
       "tag": "0026_deposit_customer_fee",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796150373848,
+      "tag": "0027_usd_rate_days",
+      "breakpoints": true
     }
   ]
 }

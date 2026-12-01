@@ -116,17 +116,37 @@ class TreasuryService {
      *   net          = gross − the cost of moving money (expenses)
      * Transactions whose profit isn't known yet are left out (and counted).
      */
-    summarize(rows: ProfitRow[], expensesNgn: number) {
+    summarize(rows: ProfitRow[], expensesNgn: number, usd?: { toUsd: (ngn: number, at: Date | string) => number; expensesUsd: number }) {
         let fees = 0, spread = 0, gross = 0, volume = 0, pending = 0;
+        // In USD, each row at the rate of its own day (so past figures don't move with today's rate)
+        let feesUsd = 0, spreadUsd = 0, grossUsd = 0, volumeUsd = 0;
         for (const r of rows) {
             if (r.profitNgn === null || r.spreadNgn === null) { pending += 1; continue; }
             fees += r.feeNgn;
             spread += r.spreadNgn;
             gross += r.profitNgn;
             volume += r.volumeNgn ?? 0;
+            if (usd) {
+                feesUsd += usd.toUsd(r.feeNgn, r.at);
+                spreadUsd += usd.toUsd(r.spreadNgn, r.at);
+                grossUsd += usd.toUsd(r.profitNgn, r.at);
+                volumeUsd += usd.toUsd(r.volumeNgn ?? 0, r.at);
+            }
         }
         const revenue = r2(fees + spread);
         return {
+            ...(usd ? {
+                usd: {
+                    amountTransacted: r2(volumeUsd),
+                    revenue: r2(feesUsd + spreadUsd),
+                    fees: r2(feesUsd),
+                    spread: r2(spreadUsd),
+                    providerFees: r2(feesUsd + spreadUsd - grossUsd),
+                    grossProfit: r2(grossUsd),
+                    expenses: r2(usd.expensesUsd),
+                    netProfit: r2(grossUsd - usd.expensesUsd),
+                },
+            } : {}),
             amountTransactedNgn: r2(volume),
             revenueNgn: revenue,
             feesNgn: r2(fees),

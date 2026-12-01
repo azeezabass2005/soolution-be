@@ -191,3 +191,15 @@ export const treasuryExpenses = pgTable(
     },
     (t) => [index("treasury_expenses_day_idx").on(t.occurredOn)]
 );
+
+/**
+ * Naira per USD for each day, as recorded on that day (our buy rate when we
+ * set one, else YellowCard's). Admin figures shown in USD use the rate of the
+ * day each amount moved, so a later rate never changes past figures.
+ */
+export const usdRateDays = pgTable("usd_rate_days", {
+    day: text("day").primaryKey(),
+    ngnPerUsd: decimal("ngn_per_usd").notNull(),
+    source: text("source").$type<"ours" | "yellowcard">().notNull(),
+    ...timestamps(),
+});
