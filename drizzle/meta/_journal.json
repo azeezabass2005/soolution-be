@@ -176,6 +176,13 @@
       "when": 1795641124080,
       "tag": "0024_receive_holds",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796094001520,
+      "tag": "0025_admin_action_codes",
+      "breakpoints": true
     }
   ]
 }

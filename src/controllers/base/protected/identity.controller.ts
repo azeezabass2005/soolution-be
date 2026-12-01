@@ -5,6 +5,7 @@ import { MulterMiddleware } from "../../../middlewares/multer.middleware";
 import identityService from "../../../services/identity.service";
 import errorResponseMessage, { ErrorSeverity } from "../../../common/messages/error-response-message";
 import { ROLE_MAP } from "../../../common/constant";
+import adminActionCodesService from "../../../services/admin-action-codes.service";
 
 /**
  * BVN verification (Smile ID) that unlocks Tier 1.
@@ -102,6 +103,8 @@ class IdentityController extends BaseController {
             if (reason.length < 3) return next(errorResponseMessage.createError(400, "Please give a reason", ErrorSeverity.LOW));
             const user = await this.userService.findById(req.params.userId);
             if (!user) return next(errorResponseMessage.resourceNotFound("User"));
+            // Only with the code emailed to this admin, so it isn't done by mistake
+            await adminActionCodesService.consume(res.locals.user.id, "reset_verification", user.id, req.body?.challengeId, req.body?.code);
             this.sendSuccess(res, { message: "Verification reset", ...(await identityService.adminResetVerification(res.locals.user, user.id, reason.slice(0, 500))) });
         } catch (error) {
             next(error);

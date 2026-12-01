@@ -1,5 +1,8 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { kycApplications, transactions, users, walletTransactions, wallets } from "../db/schema";
+import { accounts, auditLogs, fxConversions, kycApplications, payoutHolds, transactions, users, walletTransactions, wallets } from "../db/schema";
+import { withTransaction } from "../db/transaction";
+import { ROLE_MAP } from "../common/constant";
+import { IN_PROGRESS_STATUSES } from "./dashboard.service";
 import { exec } from "../repositories/utils";
 import userRepository from "../repositories/user.repository";
 import UserService from "./user.service";
@@ -223,6 +226,56 @@ class AdminUsersService {
 
         logger.info("Admin changed a user's access", { adminId, userId, before: { status: user.status, freeze: user.freeze, dailyLimitOverrideNgn: user.dailyLimitOverrideNgn }, change: patch });
         return updated;
+    }
+
+    /**
+     * Deletes a customer completely so they can sign up again with the same
+     * email, phone and BVN. Refused while they hold any money or have a
+     * payment in progress (settle those first), and never for admins.
+     * The money books keep their entries (detached from the person) so they
+     * still balance; one audit entry records who was deleted and by whom.
+     */
+    async deleteUser(adminId: string, userId: string) {
+        if (adminId === userId) throw errorResponseMessage.createError(400, "You can't delete your own account", ErrorSeverity.LOW);
+        const user = await userRepository.findById(userId);
+        if (!user) throw errorResponseMessage.resourceNotFound("User");
+        if (user.role === ROLE_MAP.ADMIN) throw errorResponseMessage.createError(400, "Admins can't be deleted here. Remove them from Roles & staff first.", ErrorSeverity.LOW);
+
+        const userWallets = await exec().select().from(wallets).where(eq(wallets.user, userId));
+        const holding = userWallets.filter((w) => Number(w.balance) > 0 || Number(w.heldBalance) > 0);
+        if (holding.length) {
+            const list = holding.map((w) => `${w.currency} ${Number(w.balance).toLocaleString("en-US", { maximumFractionDigits: 2 })}`).join(", ");
+            throw errorResponseMessage.createError(409, `This user still holds ${list}. Their wallets must be empty before the account can be deleted.`, ErrorSeverity.LOW, { code: "HAS_BALANCE" });
+        }
+        const [busy] = await exec().select({ n: sql<number>`count(*)::int` }).from(transactions)
+            .where(and(eq(transactions.user, userId), inArray(transactions.status, IN_PROGRESS_STATUSES)));
+        if (Number(busy?.n) > 0) {
+            throw errorResponseMessage.createError(409, "This user has payments still in progress. Wait for them to finish (or fail) before deleting the account.", ErrorSeverity.LOW, { code: "HAS_PENDING" });
+        }
+
+        const walletIds = userWallets.map((w) => w.id);
+        await withTransaction(async (tx) => {
+            // The books keep every entry; the accounts just stop pointing at the person
+            await exec(tx).update(accounts).set({ ownerUser: null, ownerWallet: null }).where(eq(accounts.ownerUser, userId));
+            if (walletIds.length) await exec(tx).update(accounts).set({ ownerWallet: null }).where(inArray(accounts.ownerWallet, walletIds));
+            const txIds = (await exec(tx).select({ id: transactions.id }).from(transactions).where(eq(transactions.user, userId))).map((r) => r.id);
+            if (txIds.length) await exec(tx).delete(fxConversions).where(inArray(fxConversions.transactionId, txIds));
+            await exec(tx).delete(payoutHolds).where(eq(payoutHolds.user, userId));
+            await exec(tx).delete(walletTransactions).where(eq(walletTransactions.user, userId));
+            await exec(tx).delete(transactions).where(eq(transactions.user, userId));
+            await exec(tx).delete(wallets).where(eq(wallets.user, userId));
+            await exec(tx).delete(auditLogs).where(eq(auditLogs.userId, userId));
+            // Everything else (verification, beneficiaries, links, notifications, sessions…) goes with the user
+            await exec(tx).delete(users).where(eq(users.id, userId));
+            await exec(tx).insert(auditLogs).values({
+                userId: adminId,
+                action: "USER_DELETED",
+                beforeValue: { userId, email: user.email, name: `${user.firstName ?? ""} ${user.lastName ?? ""}`.trim(), tier: user.tier },
+                metadata: { by: adminId },
+            });
+        });
+        logger.warn("User deleted by admin", { adminId, userId, email: user.email });
+        return { deleted: true, email: user.email };
     }
 }
 

@@ -184,6 +184,28 @@ export const refreshTokens = pgTable(
  * the session is only issued once it's entered. The id is what the browser
  * holds between the two steps; only a hash of the code is stored.
  */
+/**
+ * A code emailed to an admin to confirm a destructive action on one user
+ * (deleting them, resetting their verification). Hashed, short-lived, a few
+ * tries, used once, and only for that admin, action and user.
+ */
+export const adminActionCodes = pgTable(
+    "admin_action_codes",
+    {
+        id: id(),
+        adminId: uuid("admin_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+        action: text("action").$type<"delete_user" | "reset_verification">().notNull(),
+        /** The user acted on (no foreign key: a deleted user's codes stay as a record) */
+        targetUserId: uuid("target_user_id").notNull(),
+        codeHash: text("code_hash").notNull(),
+        expiresAt: timestamptz("expires_at").notNull(),
+        attempts: integer("attempts").notNull().default(0),
+        consumedAt: timestamptz("consumed_at"),
+        ...timestamps(),
+    },
+    (t) => [index("admin_action_codes_admin_idx").on(t.adminId, t.createdAt)]
+);
+
 export const loginChallenges = pgTable(
     "login_challenges",
     {
