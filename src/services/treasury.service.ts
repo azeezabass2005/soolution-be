@@ -39,6 +39,8 @@ export interface LiquidityLine {
     projected: number | null;
     /** The alert level (0 = none) */
     minimum: number;
+    /** YellowCard: the naira it also holds (for the "move to Fincra" reminder) */
+    ngnLive?: number | null;
     low: boolean;
 }
 
@@ -69,8 +71,8 @@ class TreasuryService {
     async yellowcardNgnToMove(): Promise<number> {
         const limit = (await platformSettingsService.getOperations()).liquidity.yellowcardNgnMoveAbove;
         if (!(limit > 0)) return 0;
-        const yc = (await this.cachedLines()).find((l) => l.provider === "yellowcard" && l.currency === "NGN");
-        return yc?.live != null && yc.live > limit ? 1 : 0;
+        const yc = (await this.cachedLines()).find((l) => l.provider === "yellowcard");
+        return yc?.ngnLive != null && yc.ngnLive > limit ? 1 : 0;
     }
 
     /** Receipts whose foreign currency is still at the provider, not yet turned into naira */
@@ -158,7 +160,8 @@ class TreasuryService {
         const { liquidity } = await platformSettingsService.getOperations();
         const inProgress = ["pending", "processing", "awaiting_approval"];
 
-        // YellowCard now settles in naira: sends are paid from our NGN balance there and collections credit it
+        // YellowCard works in USD: sends are paid from our USD balance there and collections credit it.
+        // What's in motion is in naira on our books, so it's turned into USD at the rate pricing uses.
         const [yc] = await exec()
             .select({
                 out: sql<string>`coalesce(sum(case when ${transactions.fromCurrency} = 'NGN' then coalesce(${transactionDetails.fromAmount}, 0) - coalesce(${transactionDetails.feeAmount}, 0) end), 0)`,
@@ -168,16 +171,21 @@ class TreasuryService {
             .leftJoin(transactionDetails, eq(transactionDetails.transactionId, transactions.id))
             .where(and(eq(transactions.detailType, "yellowcard" as any), inArray(transactions.status, inProgress as any)));
         let ycLive: number | null = null;
+        let ycNgnLive: number | null = null;
         try {
             const account: any = await yellowCardService.getAccount();
             const list: any[] = Array.isArray(account?.accounts) ? account.accounts : Array.isArray(account?.balances) ? account.balances : [account];
-            const ngnRow = list.find((a) => String(a?.currency || "").toUpperCase() === "NGN");
-            ycLive = ngnRow ? r2(n(ngnRow.available ?? ngnRow.availableBalance ?? ngnRow.balance)) : null;
+            const row = (c: string) => list.find((a) => String(a?.currency || "").toUpperCase() === c);
+            const amountOf = (r: any) => (r ? r2(n(r.available ?? r.availableBalance ?? r.balance)) : null);
+            ycLive = amountOf(row("USD"));
+            ycNgnLive = amountOf(row("NGN"));
         } catch (error: any) {
             logger.warn("Liquidity: YellowCard balance unavailable", { error: error?.message });
         }
-        const ycOut = r2(n(yc?.out));
-        const ycIn = r2(n(yc?.in));
+        const ngnPerUsd = (await this.ngnPerUsd().catch(() => ({ rate: null }))).rate ?? 0;
+        const toUsd = (ngn: number) => (ngnPerUsd > 0 ? r2(ngn / ngnPerUsd) : 0);
+        const ycOut = toUsd(n(yc?.out));
+        const ycIn = toUsd(n(yc?.in));
 
         // Fincra NGN pays withdrawals and GHS sends; GHS received is on its way to naira
         const [withdrawals] = await exec().select({ total: sql<string>`coalesce(sum(${walletTransactions.amount}), 0)` }).from(walletTransactions)
@@ -201,7 +209,7 @@ class TreasuryService {
             return { provider, currency, live, committedOut: out, expectedIn: inn, projected, minimum, low: minimum > 0 && projected !== null && projected < minimum };
         };
         return [
-            line("yellowcard", "NGN", ycLive, ycOut, ycIn, liquidity.yellowcardNgnMin),
+            { ...line("yellowcard", "USD", ycLive, ycOut, ycIn, liquidity.yellowcardUsdMin), ngnLive: ycNgnLive },
             line("fincra", "NGN", fincraLive, fincraOut, fincraIn, liquidity.fincraNgnMin),
         ];
     }

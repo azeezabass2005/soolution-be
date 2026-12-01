@@ -44,8 +44,9 @@ export interface ApprovalsConfig {
 
 /** Alert the team when a provider balance (after payouts already on their way) falls below these; 0 = no alert */
 export interface LiquidityConfig {
-    /** YellowCard's USD balance */
-    /** YellowCard's NGN balance (it settles in naira) */
+    /** YellowCard's USD balance: payouts are paid from it and collections land in it */
+    yellowcardUsdMin: number;
+    /** YellowCard's NGN balance (older; kept for the naira that does land there) */
     yellowcardNgnMin: number;
     /** Fincra's NGN balance */
     fincraNgnMin: number;
@@ -76,7 +77,7 @@ export const DEFAULT_OPERATIONS: OperationsConfig = {
     pause: { payments: false, logins: false, message: "" },
     currencies: { off: [] },
     approvals: { thresholdNgn: 500_000, receiveHoldNgn: 200_000 },
-    liquidity: { yellowcardNgnMin: 0, fincraNgnMin: 0, yellowcardNgnMoveAbove: 500_000 },
+    liquidity: { yellowcardUsdMin: 0, yellowcardNgnMin: 0, fincraNgnMin: 0, yellowcardNgnMoveAbove: 500_000 },
     features: {},
     alerts: { emails: [] },
 };
@@ -124,6 +125,7 @@ export function withOperationDefaults(stored: unknown): OperationsConfig {
         approvals: { ...DEFAULT_OPERATIONS.approvals, ...(s.approvals ?? {}) },
         // The old USD alert level (YellowCard used to settle in dollars) doesn't carry over to naira
         liquidity: {
+            yellowcardUsdMin: Number(s.liquidity?.yellowcardUsdMin) || 0,
             yellowcardNgnMin: Number(s.liquidity?.yellowcardNgnMin) || 0,
             fincraNgnMin: Number(s.liquidity?.fincraNgnMin) || 0,
             yellowcardNgnMoveAbove: s.liquidity?.yellowcardNgnMoveAbove !== undefined ? Number(s.liquidity.yellowcardNgnMoveAbove) || 0 : DEFAULT_OPERATIONS.liquidity.yellowcardNgnMoveAbove,
@@ -156,7 +158,7 @@ export function mergeOperations(current: OperationsConfig, patch: unknown): Oper
     }
 
     if (p.liquidity) {
-        for (const key of ["yellowcardNgnMin", "fincraNgnMin", "yellowcardNgnMoveAbove"] as const) {
+        for (const key of ["yellowcardUsdMin", "yellowcardNgnMin", "fincraNgnMin", "yellowcardNgnMoveAbove"] as const) {
             if (p.liquidity[key] === undefined) continue;
             const n = Number(p.liquidity[key]);
             if (!(n >= 0) || n > 100_000_000_000) throw new OperationsError("Enter a low-balance alert amount (0 turns it off)");
