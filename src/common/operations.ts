@@ -49,6 +49,13 @@ export interface LiquidityConfig {
     yellowcardNgnMin: number;
     /** Fincra's NGN balance */
     fincraNgnMin: number;
+    /** Naira collected at YellowCard above this should move to Fincra for payouts (red dot for admins); 0 = no reminder */
+    yellowcardNgnMoveAbove: number;
+}
+
+/** Who gets the team's alerts by email, on top of the addresses set on the server */
+export interface AlertsConfig {
+    emails: string[];
 }
 
 /** Each feature's mode (missing = on) */
@@ -61,6 +68,7 @@ export interface OperationsConfig {
     approvals: ApprovalsConfig;
     liquidity: LiquidityConfig;
     features: FeaturesConfig;
+    alerts: AlertsConfig;
 }
 
 export const DEFAULT_OPERATIONS: OperationsConfig = {
@@ -68,8 +76,9 @@ export const DEFAULT_OPERATIONS: OperationsConfig = {
     pause: { payments: false, logins: false, message: "" },
     currencies: { off: [] },
     approvals: { thresholdNgn: 500_000, receiveHoldNgn: 200_000 },
-    liquidity: { yellowcardNgnMin: 0, fincraNgnMin: 0 },
+    liquidity: { yellowcardNgnMin: 0, fincraNgnMin: 0, yellowcardNgnMoveAbove: 500_000 },
     features: {},
+    alerts: { emails: [] },
 };
 
 export class OperationsError extends Error {}
@@ -100,16 +109,29 @@ export function withOperationDefaults(stored: unknown): OperationsConfig {
         currencies: { off: Array.isArray(s.currencies?.off) ? [...s.currencies!.off] : [] },
         approvals: { ...DEFAULT_OPERATIONS.approvals, ...(s.approvals ?? {}) },
         // The old USD alert level (YellowCard used to settle in dollars) doesn't carry over to naira
-        liquidity: { yellowcardNgnMin: Number(s.liquidity?.yellowcardNgnMin) || 0, fincraNgnMin: Number(s.liquidity?.fincraNgnMin) || 0 },
+        liquidity: {
+            yellowcardNgnMin: Number(s.liquidity?.yellowcardNgnMin) || 0,
+            fincraNgnMin: Number(s.liquidity?.fincraNgnMin) || 0,
+            yellowcardNgnMoveAbove: s.liquidity?.yellowcardNgnMoveAbove !== undefined ? Number(s.liquidity.yellowcardNgnMoveAbove) || 0 : DEFAULT_OPERATIONS.liquidity.yellowcardNgnMoveAbove,
+        },
         features: { ...(s.features ?? {}) },
+        alerts: { emails: Array.isArray(s.alerts?.emails) ? s.alerts!.emails.map(String) : [] },
     };
 }
 
 /** Checks an admin's change and merges it into the current config (throws OperationsError) */
 export function mergeOperations(current: OperationsConfig, patch: unknown): OperationsConfig {
     if (!patch || typeof patch !== "object") throw new OperationsError("Operations settings must be an object");
-    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown> };
-    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features } };
+    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig> };
+    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] } };
+    if (p.alerts?.emails !== undefined) {
+        if (!Array.isArray(p.alerts.emails)) throw new OperationsError("Alert emails must be a list");
+        const emails = [...new Set(p.alerts.emails.map((e) => String(e).trim().toLowerCase()).filter(Boolean))];
+        if (emails.length > 20) throw new OperationsError("Up to 20 alert emails");
+        const bad = emails.find((e) => !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e));
+        if (bad) throw new OperationsError(`"${bad}" isn't an email address`);
+        next.alerts.emails = emails;
+    }
 
     if (p.features) {
         for (const [key, mode] of Object.entries(p.features)) {
@@ -120,7 +142,7 @@ export function mergeOperations(current: OperationsConfig, patch: unknown): Oper
     }
 
     if (p.liquidity) {
-        for (const key of ["yellowcardNgnMin", "fincraNgnMin"] as const) {
+        for (const key of ["yellowcardNgnMin", "fincraNgnMin", "yellowcardNgnMoveAbove"] as const) {
             if (p.liquidity[key] === undefined) continue;
             const n = Number(p.liquidity[key]);
             if (!(n >= 0) || n > 100_000_000_000) throw new OperationsError("Enter a low-balance alert amount (0 turns it off)");

@@ -132,7 +132,7 @@ class AuthController extends BaseController {
      */
     private async register (req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
-            const { email, password, firstName, lastName } = req.body;
+            const { email, password, firstName, lastName, phoneNumber } = req.body;
 
             // Check if user already exists
             const existingUser = await this.userService.findByEmail(email);
@@ -154,7 +154,8 @@ class AuthController extends BaseController {
                 firstName,
                 lastName,
                 password: hashedPassword.password,
-                isVerified: false
+                isVerified: false,
+                ...(typeof phoneNumber === "string" && phoneNumber.trim() ? { phoneNumber: phoneNumber.trim() } : {}),
             });
 
             // Every account starts with an NGN wallet. If this fails, the wallet
@@ -242,6 +243,10 @@ class AuthController extends BaseController {
 
             // Only the validated sign-up fields; never role, tier or verification flags from the request
             const registrationCompletionData = parsePostRegistration(req.body);
+            // The WhatsApp number comes from the first page; asked here only if it's missing
+            if (!registrationCompletionData.phoneNumber && !userExists.phoneNumber) {
+                return next(errorResponseMessage.createError(400, "Add your WhatsApp number", ErrorSeverity.LOW, { code: "PHONE_REQUIRED" }));
+            }
 
             const completeUser = await this.userService.update(tokenUserId, {...registrationCompletionData, isCompleted: true})
 

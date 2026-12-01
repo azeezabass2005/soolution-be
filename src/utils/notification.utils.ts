@@ -176,7 +176,15 @@ class NotificationService {
             return;
         }
 
-        const emails = adminEmails.split(',').map(e => e.trim());
+        // The server's list, plus the alert emails a super admin added in Platform controls
+        let stored: string[] = [];
+        try {
+            const { default: platformSettingsService } = await import("../services/platform-settings.service");
+            stored = (await platformSettingsService.getOperations()).alerts?.emails ?? [];
+        } catch {
+            stored = [];
+        }
+        const emails = [...new Set([...adminEmails.split(','), ...stored].map(e => e.trim().toLowerCase()).filter(Boolean))];
         const phones = adminPhoneNumbers?.split(',').map(p => p.trim()) || [];
 
         // Send emails with attachments

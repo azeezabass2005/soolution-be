@@ -50,15 +50,34 @@ export interface LiquidityLine {
 class TreasuryService {
     private notifications = new NotificationService();
     private lastAlert = new Map<string, number>();
-    /** How many balances are below their alert level, kept briefly (reading them asks the providers) */
-    private lowCache: { at: number; count: number } | null = null;
+    /** The provider balances, kept briefly (reading them asks the providers) */
+    private linesCache: { at: number; lines: LiquidityLine[] } | null = null;
+
+    private async cachedLines(): Promise<LiquidityLine[]> {
+        if (this.linesCache && Date.now() - this.linesCache.at < 2 * 60_000) return this.linesCache.lines;
+        const lines = await this.liquidity().catch(() => [] as LiquidityLine[]);
+        this.linesCache = { at: Date.now(), lines };
+        return lines;
+    }
 
     /** Balances below their alert level right now (cached for 2 minutes); 0 when they can't be read */
     async lowLiquidityCount(): Promise<number> {
-        if (this.lowCache && Date.now() - this.lowCache.at < 2 * 60_000) return this.lowCache.count;
-        const count = (await this.liquidity().catch(() => [] as LiquidityLine[])).filter((l) => l.low).length;
-        this.lowCache = { at: Date.now(), count };
-        return count;
+        return (await this.cachedLines()).filter((l) => l.low).length;
+    }
+
+    /** 1 when the naira at YellowCard is above the admin's limit and should move to Fincra for payouts */
+    async yellowcardNgnToMove(): Promise<number> {
+        const limit = (await platformSettingsService.getOperations()).liquidity.yellowcardNgnMoveAbove;
+        if (!(limit > 0)) return 0;
+        const yc = (await this.cachedLines()).find((l) => l.provider === "yellowcard" && l.currency === "NGN");
+        return yc?.live != null && yc.live > limit ? 1 : 0;
+    }
+
+    /** Receipts whose foreign currency is still at the provider, not yet turned into naira */
+    async unconvertedCount(): Promise<number> {
+        const [row] = await exec().select({ n: sql<number>`count(*)::int` }).from(fxConversions)
+            .where(inArray(fxConversions.status, ["pending", "processing", "failed"] as any));
+        return Number(row?.n ?? 0);
     }
 
     // ─────────────── Expenses ───────────────
@@ -190,7 +209,7 @@ class TreasuryService {
     /** Alerts the team about any balance running low (at most every 6 hours per balance); run by the sweeper */
     async checkLiquidity(): Promise<number> {
         const lines = await this.liquidity();
-        this.lowCache = { at: Date.now(), count: lines.filter((l) => l.low).length };
+        this.linesCache = { at: Date.now(), lines };
         let alerted = 0;
         for (const l of lines.filter((x) => x.low)) {
             const key = `${l.provider}:${l.currency}`;
@@ -239,7 +258,14 @@ class TreasuryService {
 const treasuryService = new TreasuryService();
 
 // Admins who see balances get a red dot on the bell while any balance is below its alert level
-attentionService.register(async (access): Promise<Record<string, number>> =>
-    (hasPermission(access, "profit_balances") ? { lowLiquidity: await treasuryService.lowLiquidityCount() } : {}));
+attentionService.register(async (access): Promise<Record<string, number>> => {
+    if (!hasPermission(access, "profit_balances")) return {};
+    const [lowLiquidity, ycNgnToMove, unconverted] = await Promise.all([
+        treasuryService.lowLiquidityCount(),
+        treasuryService.yellowcardNgnToMove().catch(() => 0),
+        treasuryService.unconvertedCount().catch(() => 0),
+    ]);
+    return { lowLiquidity, ycNgnToMove, unconverted };
+});
 
 export default treasuryService;

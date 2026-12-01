@@ -26,9 +26,8 @@ const ZRegister = z.object({
             return emailRegex.test(email);
         }, "Invalid email format"),
     password: z.string({ required_error: "Choose a password" }),
-    // WhatsApp Number - Temporarily disabled for registration
-    // TODO: Can be restored by uncommenting the line below if needed in the future
-    // whatsappNumber: z.string().min(11, "Whatsapp Number must be at least 11 digits"),
+    // WhatsApp number, asked on the first page (optional here so older clients still work)
+    phoneNumber: z.string().trim().regex(/^\+?[0-9 ()-]{7,20}$/, "Enter a valid WhatsApp number").optional(),
 }).superRefine((data, ctx) => {
     // Strong enough, and not built from the person's name or email
     const problem = passwordProblem(data.password, data);
@@ -45,7 +44,8 @@ export const HEAR_ABOUT_US_OPTIONS = ['friends', 'ads', 'search-engines', 'socia
  * fields are still accepted so earlier clients keep working.
  */
 const ZPostRegister = z.object({
-    phoneNumber: z.string().trim().min(11, "Phone Number must be at least 11 digits").max(20, "Phone Number is too long"),
+    // Given on the first page now; only needed here if it wasn't
+    phoneNumber: z.string().trim().min(11, "Phone Number must be at least 11 digits").max(20, "Phone Number is too long").optional(),
     countryOfResidence: z.string().trim().min(2, "Country of residence is required").max(56),
     purpose: z.enum(SIGNUP_PURPOSES, {
         errorMap: () => ({message: "Please select a valid purpose"})

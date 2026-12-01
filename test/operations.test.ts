@@ -50,3 +50,17 @@ describe("saving operations settings", () => {
         expect(() => mergeOperations(DEFAULT_OPERATIONS, { manual: { days: [7] } })).toThrow(OperationsError);
     });
 });
+
+describe("alert emails and the YellowCard naira reminder", () => {
+    it("keeps a clean list of alert emails and refuses anything that isn't one", () => {
+        const next = mergeOperations(DEFAULT_OPERATIONS, { alerts: { emails: [" Ops@Example.com ", "ops@example.com", "finance@example.com"] } });
+        expect(next.alerts.emails).toEqual(["ops@example.com", "finance@example.com"]);
+        expect(() => mergeOperations(DEFAULT_OPERATIONS, { alerts: { emails: ["not-an-email"] } })).toThrow(OperationsError);
+    });
+
+    it("reminds above ₦500,000 at YellowCard by default, and can be changed or turned off", () => {
+        expect(DEFAULT_OPERATIONS.liquidity.yellowcardNgnMoveAbove).toBe(500_000);
+        expect(mergeOperations(DEFAULT_OPERATIONS, { liquidity: { yellowcardNgnMoveAbove: 1_000_000 } }).liquidity.yellowcardNgnMoveAbove).toBe(1_000_000);
+        expect(mergeOperations(DEFAULT_OPERATIONS, { liquidity: { yellowcardNgnMoveAbove: 0 } }).liquidity.yellowcardNgnMoveAbove).toBe(0);
+    });
+});
