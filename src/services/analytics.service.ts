@@ -25,7 +25,7 @@ const r1 = (v: number) => Math.round(v * 10) / 10;
 const pct = (part: number, whole: number) => (whole > 0 ? r1((part / whole) * 100) : 0);
 
 /** The money events, one row each: who, when, how much (naira), what kind */
-const EVENTS = sql`
+export const EVENTS = sql`
     select wt.user_id, wt.created_at,
         -- Volume is in naira: an exchange out of another currency's wallet counts as an event, not volume
         case when coalesce(wt.currency, 'NGN') = 'NGN' then wt.amount::numeric else 0 end as amount,

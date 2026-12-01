@@ -22,6 +22,7 @@ export interface PermissionInfo {
 export const PERMISSIONS = [
     // Dashboard
     { key: "dashboard", group: "Dashboard", label: "Dashboard summary", description: "The admin home page: a few key numbers and recent transactions." },
+    { key: "marketing", group: "Sales & Marketing", label: "Sales & Marketing", description: "Groups of customers to reach, campaigns (in-app and email), the call/WhatsApp log, follow-ups and results." },
     { key: "analytics", group: "Stats & Analytics", label: "Stats & Analytics", description: "Funnels, day/week/month comparisons, countries, sign-up breakdowns, retention and activity." },
     { key: "dashboard.platform_controls", group: "Dashboard", label: "Platform controls on the dashboard", description: "The pause switches shown on the dashboard." },
     { key: "dashboard.volume", group: "Dashboard", label: "Stats cards: transaction volume", description: "Amounts transacted, funded, sent and received." },

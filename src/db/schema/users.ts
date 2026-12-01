@@ -66,6 +66,8 @@ export const users = pgTable(
         identityDob: text("identity_dob"),
         /** From the ID record (BVN) when it says: male / female (for sign-up statistics) */
         identityGender: text("identity_gender"),
+        /** Opted out of updates and offers (marketing emails); service emails still go */
+        marketingOptOutAt: timestamptz("marketing_opt_out_at"),
         identityIdPhone: text("identity_id_phone"),
         identityAddress: text("identity_address"),
         /** The home address as typed: { street, city, state, lga?, country } */

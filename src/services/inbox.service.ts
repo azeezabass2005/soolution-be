@@ -56,6 +56,11 @@ class InboxService {
     }
 
     /** A user's own news (payment done, KYC decision, …) */
+    /** The same message to many users at once (a campaign) */
+    async toUsers(userIds: string[], message: InboxMessage) {
+        for (let i = 0; i < userIds.length; i += 500) await this.insert(userIds.slice(i, i + 500), "user", message);
+    }
+
     async toUser(userId: string | undefined | null, message: InboxMessage) {
         if (userId) await this.insert([userId], "user", message);
     }

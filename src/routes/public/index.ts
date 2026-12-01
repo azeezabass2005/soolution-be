@@ -1,5 +1,6 @@
 import {Router} from "express";
 import authController from "../../controllers/base/public/auth.controller";
+import unsubscribeController from "../../controllers/base/public/unsubscribe.controller";
 import postController from "../../controllers/base/public/post.controller"
 import tagController from "../../controllers/base/public/tag.controller";
 import exchangeRateController from "../../controllers/base/public/exchange-rate.controller";
@@ -14,6 +15,7 @@ const path = "/public";
 const publicRouter = Router()
 
 publicRouter.use(`${path}/auth`, authController)
+publicRouter.use(`${path}/unsubscribe`, unsubscribeController)
 
 publicRouter.use(`${path}/posts`, postController)
 
