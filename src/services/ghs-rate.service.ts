@@ -85,26 +85,10 @@ class GhsRateService {
 
     /** The full price of sending or receiving `ghsAmount` GHS */
     async price(direction: RateDirection, ghsAmount: number): Promise<GhsPrice> {
-        const { providerRate } = await this.getUserFacingRate("NGN", "GHS", direction);
-        // The admin's band for this amount, if there is one (its fees, and its buffer when set)
-        const rules = rulesForAmount(await platformSettingsService.pairPricing(direction, ghsPair(direction), null, "fincra"), ghsAmount);
-        const userRate = applyRateRule(rules?.rate, providerRate, direction);
-        const fees = pairFees(rules, ghsAmount, userRate);
-        return {
-            direction,
-            ghsAmount,
-            providerRate,
-            userRate,
-            subtotalNgn: fees.subtotalNgn,
-            providerFee: fees.providerFee,
-            platformFee: fees.platformFee,
-            feeAmount: fees.total,
-            feeInFeeCurrency: fees.inFeeCurrency,
-            feeCurrency: fees.feeCurrency,
-            feePercent: fees.subtotalNgn > 0 ? Math.round((fees.total / fees.subtotalNgn) * 100 * 10_000) / 10_000 : 0,
-            totalNgn: direction === "send" ? round2(fees.subtotalNgn + fees.total) : round2(fees.subtotalNgn - fees.total),
-            limits: rules?.limits ?? { ...NO_LIMITS },
-        };
+        // Priced like every Fincra currency (one implementation)
+        const { default: fincraRateService } = await import("./fincra-rate.service");
+        const { currency: _c, amount: _a, ...price } = await fincraRateService.price(direction, "GHS", ghsAmount);
+        return { ...price, ghsAmount };
     }
 
     /**

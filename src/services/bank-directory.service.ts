@@ -47,9 +47,11 @@ class BankDirectoryService {
     async list(rawCurrency: string, rawCountry?: string): Promise<BankDirectory> {
         const currency = String(rawCurrency || "").toUpperCase();
         const country = ycCountryFor(currency, rawCountry);
-        // GHS banks come from whichever provider pays GHS out (Fincra by default)
-        const ghsViaFincra = currency === "GHS" && (await providerRoutesService.providerFor("send", "GHS")) !== "yellowcard";
-        const cacheKey = `${currency}:${country || ""}${currency === "GHS" ? (ghsViaFincra ? ":fincra" : ":yellowcard") : ""}`;
+        // Banks come from whichever provider pays this currency out (GHS: Fincra by default; the rest: YellowCard)
+        const provider = currency === "NGN" ? null : await providerRoutesService.providerFor("send", currency, currency === "GHS" ? null : country);
+        const ghsViaFincra = currency === "GHS" && provider !== "yellowcard";
+        const otherViaFincra = currency !== "GHS" && currency !== "NGN" && provider === "fincra";
+        const cacheKey = `${currency}:${country || ""}:${provider ?? ""}`;
         const cached = this.cache.get(cacheKey);
         if (cached && Date.now() - cached.at < CACHE_MS) return cached.value;
 
@@ -72,6 +74,15 @@ class BankDirectoryService {
             }
             // The provider's list can be empty (or down): people still pick from a list
             if (!banks.length) banks = GHANA_BANKS.map((name) => ({ code: name, name }));
+            value = { currency, banks, canResolve: false };
+        } else if (otherViaFincra) {
+            let banks: BankOption[] = [];
+            try {
+                banks = (await fincraService.listBanks(country || "", currency, "bank_account")).map((b) => ({ code: b.code, name: b.name }));
+            } catch (error: any) {
+                logger.warn("Fincra bank list unavailable", { currency, country, error: error?.message });
+                throw errorResponseMessage.createError(422, "We couldn't load the list of banks. Try again shortly.", ErrorSeverity.MEDIUM);
+            }
             value = { currency, banks, canResolve: false };
         } else if (YC_BANK_CURRENCIES.includes(currency) || currency === "GHS") {
             let networks: any[] = [];
@@ -115,7 +126,8 @@ class BankDirectoryService {
                 if (!result?.accountName) throw notFound();
                 return { accountName: result.accountName, accountNumber: number, bankCode };
             }
-            if (YC_BANK_CURRENCIES.includes(currency) || (currency === "GHS" && (await providerRoutesService.providerFor("send", "GHS")) === "yellowcard")) {
+            const via = await providerRoutesService.providerFor("send", currency, currency === "GHS" ? null : ycCountryFor(currency, rawCountry));
+            if (via === "yellowcard" && (YC_BANK_CURRENCIES.includes(currency) || currency === "GHS")) {
                 const result: any = await yellowCardService.resolveBankAccount(number, bankCode, ycCountryFor(currency, rawCountry));
                 const name = result?.accountName || result?.account_name || result?.name;
                 if (!name) throw notFound();

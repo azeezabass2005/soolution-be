@@ -42,6 +42,40 @@ export const GHS_MOMO_NETWORKS = [
 
 export type PayoutDestination = "bank_account" | "mobile_money_wallet";
 
+/**
+ * Where Fincra can pay each currency (its payout docs): mobile money and/or
+ * bank. GHS is the original; the rest are sent when an admin routes them here.
+ */
+export const FINCRA_PAYOUT_WAYS: Record<string, { momo: boolean; bank: boolean }> = {
+    GHS: { momo: true, bank: true },
+    KES: { momo: true, bank: true },
+    UGX: { momo: true, bank: true },
+    TZS: { momo: true, bank: true },
+    XAF: { momo: true, bank: false },
+    XOF: { momo: true, bank: false },
+    ZAR: { momo: false, bank: true },
+};
+export { FINCRA_EXTRA_PAYOUT_CURRENCIES } from "../common/constant";
+
+/** A typical amount to price a currency's rate with (prices are per unit) */
+const RATE_SAMPLE: Record<string, number> = { KES: 1_000, UGX: 100_000, TZS: 100_000, XAF: 50_000, XOF: 50_000, ZAR: 500, GHS: 1_000 };
+
+/** Mobile money operators: the names people pick (ours) and how Fincra names them */
+const MOMO_PATTERNS: Array<[RegExp, RegExp]> = [
+    [/mtn/i, /mtn/i],
+    [/vod|telecel/i, /vodafone|telecel/i],
+    [/^atm$|airtel ?tigo/i, /airtel|tigo/i],
+    [/m-?pesa|safaricom/i, /m-?pesa|safaricom/i],
+    [/airtel/i, /airtel/i],
+    [/orange/i, /orange/i],
+    [/moov/i, /moov/i],
+    [/wave/i, /wave/i],
+    [/free/i, /free/i],
+    [/vodacom/i, /vodacom|m-?pesa/i],
+    [/tigo|mixx/i, /tigo|mixx/i],
+    [/halo/i, /halo/i],
+];
+
 export interface FincraBank {
     code: string;
     name: string;
@@ -408,7 +442,7 @@ class FincraService {
     private bankCache = new Map<string, { at: number; banks: FincraBank[] }>();
 
     /** Banks or mobile money providers Fincra pays out to, cached for an hour */
-    async listBanks(country: "NG" | "GH", currency: "NGN" | "GHS", paymentDestination: PayoutDestination): Promise<FincraBank[]> {
+    async listBanks(country: string, currency: string, paymentDestination: PayoutDestination): Promise<FincraBank[]> {
         const key = `${country}:${currency}:${paymentDestination}`;
         const cached = this.bankCache.get(key);
         if (cached && Date.now() - cached.at < 60 * 60 * 1000) return cached.banks;
@@ -419,6 +453,49 @@ class FincraService {
             .sort((a, b) => a.name.localeCompare(b.name));
         if (banks.length) this.bankCache.set(key, { at: Date.now(), banks });
         return banks;
+    }
+
+    /**
+     * Fincra's mobile money code for a network as people pick it ("MTN Momo",
+     * "M-Pesa", "Orange Money"...), in a country. Exact code first, then by name.
+     */
+    async mobileMoneyCode(country: string, currency: string, network: string): Promise<string> {
+        if (currency === "GHS") return this.ghsMobileMoneyCode(network);
+        const providers = await this.listBanks(country, currency, "mobile_money_wallet");
+        const n = String(network || "").trim();
+        const exact = providers.find((p) => p.code.toUpperCase() === n.toUpperCase() || p.name.toUpperCase() === n.toUpperCase());
+        if (exact) return exact.code;
+        for (const [ours, theirs] of MOMO_PATTERNS) {
+            if (!ours.test(n)) continue;
+            const match = providers.find((p) => theirs.test(p.name) || theirs.test(p.code));
+            if (match) return match.code;
+        }
+        // One operator only: that's the one
+        if (providers.length === 1) return providers[0].code;
+        throw new FincraError(`Mobile money network ${network || "(none)"} isn't available for ${currency} payouts right now`, 422);
+    }
+
+    private unitRates = new Map<string, { at: number; rate: number }>();
+
+    /**
+     * NGN per 1 unit of a currency Fincra pays out, from a quote for a typical
+     * amount (cached a minute). GHS keeps its own, both ways.
+     */
+    async ngnPerUnit(currency: string, direction: "send" | "receive" = "send"): Promise<number> {
+        const cur = currency.toUpperCase();
+        if (cur === "GHS") return this.ngnPerGhs(direction);
+        if (direction !== "send") throw new FincraError(`Fincra doesn't take ${cur} in here`, 422);
+        const key = `unit:${cur}`;
+        const cached = this.unitRates.get(key);
+        if (cached && Date.now() - cached.at < 60_000) return cached.rate;
+        const amount = RATE_SAMPLE[cur] ?? 1_000;
+        const ways = FINCRA_PAYOUT_WAYS[cur] ?? { momo: true, bank: true };
+        const quote = await this.quote({ sourceCurrency: "NGN", destinationCurrency: cur, amount, action: "receive", transactionType: "disbursement", paymentDestination: ways.momo ? "mobile_money_wallet" : "bank_account" });
+        // action "receive": `amount` arrives; sourceAmount is the naira it takes (Fincra's fee is separate)
+        const rate = Number(quote.sourceAmount) / amount;
+        if (!(rate > 0)) throw new FincraError(`Fincra didn't return a usable NGN/${cur} rate`, 502, quote);
+        this.unitRates.set(key, { at: Date.now(), rate });
+        return rate;
     }
 
     /** Fincra's mobile money code for one of our network codes (MTN / VOD / ATM) */
@@ -572,8 +649,8 @@ class FincraService {
      */
     async createPayout(input: {
         customerReference: string;
-        sourceCurrency: "NGN" | "GHS";
-        destinationCurrency: "NGN" | "GHS";
+        sourceCurrency: string;
+        destinationCurrency: string;
         amount: number;
         paymentDestination: PayoutDestination;
         description: string;
@@ -583,7 +660,7 @@ class FincraService {
             lastName: string;
             accountHolderName: string;
             accountNumber: string;
-            country: "NG" | "GH";
+            country: string;
             bankCode?: string;
             bankSwiftCode?: string;
             mobileMoneyCode?: string;

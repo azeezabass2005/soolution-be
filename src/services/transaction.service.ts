@@ -26,7 +26,7 @@ import IdempotencyService from "./idempotency.service";
 import AuditLogService from "./audit-log.service";
 import { validateTransactionAmount, getTransactionLimits } from "../config/transaction-limits.config";
 import yellowCardService, { YellowCardChannelType, YellowCardCountryConfig } from "./yellowcard.service";
-import fincraService, { FINCRA_CHECKOUT_METHODS, FincraError, ghanaIntl, ghsMomoOperator } from "./fincra.service";
+import fincraService, { FINCRA_CHECKOUT_METHODS, FINCRA_PAYOUT_WAYS, FincraError, ghanaIntl, ghsMomoOperator } from "./fincra.service";
 import spotflowService from "./spotflow.service";
 
 /** How long a one-time GHS account takes payments (Spotflow's default) */
@@ -93,9 +93,10 @@ import PinService from "./pin.service";
 import ledgerService from "./ledger.service";
 import { pickYellowCardNetwork } from "../utils/momo-network.utils";
 import identityService from "./identity.service";
-import { CURRENCY_COUNTRY, ycCountryFor } from "../common/payment-link.constants";
+import { COUNTRY_DIAL_CODE, CURRENCY_COUNTRY, ycCountryFor } from "../common/payment-link.constants";
 import ycRateService, { type YcPrice } from "./yc-rate.service";
 import currencyAccessService from "./currency-access.service";
+import fincraRateService, { FincraLimitError, type FincraPrice } from "./fincra-rate.service";
 import providerRoutesService from "./provider-routes.service";
 import inboxService from "./inbox.service";
 import payoutHoldsService from "./payout-holds.service";
@@ -222,6 +223,9 @@ export interface GhsPayoutContext {
     senderName?: string;
     accountName: string;
     beneficiaryTarget: any;
+    /** The currency Fincra pays out and the recipient's country (missing on older holds: GHS, GH) */
+    currency?: string;
+    country?: string;
 }
 
 /** A provider refusing a payout because its balance (ours with them) is too low */
@@ -232,6 +236,19 @@ export const isLowBalanceError = (error: any): boolean => {
 };
 
 class TransactionService {
+    /** The admin's per-transaction limits for a Fincra currency, as a 400 the user can act on */
+    private async checkFincraLimits(currency: string, amount: number, country?: string | null): Promise<void> {
+        if (currency === 'GHS') return this.checkGhsLimits('send', amount);
+        try {
+            await fincraRateService.assertWithinLimits('send', currency, amount, country);
+        } catch (err) {
+            if (err instanceof FincraLimitError) {
+                throw errorResponseMessage.createError(400, err.message, ErrorSeverity.LOW, { code: "TX_LIMIT" });
+            }
+            throw err;
+        }
+    }
+
     /** The admin's per-transaction GHS limits, as a 400 the user can act on */
     private async checkGhsLimits(direction: 'send' | 'receive', ghsAmount: number): Promise<void> {
         try {
@@ -2009,11 +2026,11 @@ class TransactionService {
         return `SP_TX_${randomPart}`;
     };
 
-    /** Refund a failed GHS payout to the wallet that paid for it. Idempotent. */
-    private refundGhsPayout = async (walletTransactionId: string, originalRef: string, reason: string) => {
+    /** Refund a failed Fincra payout (GHS or another currency) to the wallet that paid for it. Idempotent. */
+    private refundGhsPayout = async (walletTransactionId: string, originalRef: string, reason: string, currency = 'GHS') => {
         try {
             await walletSendService.refund(String(walletTransactionId), reason, {
-                providerAccountCode: fincraPayoutInflightCode('GHS'),
+                providerAccountCode: fincraPayoutInflightCode(currency),
                 externalRef: { provider: WEBHOOK_PROVIDER.FINCRA, id: originalRef },
             });
         } catch (refundError: any) {
@@ -2033,6 +2050,28 @@ class TransactionService {
             fromAmount?: number;     // ignored: the NGN amount is worked out here
             fromCurrency: 'NGN';
             toCurrency: 'GHS';
+            destination: { accountType: 'momo' | 'bank'; accountName: string; accountNumber: string; network?: string; bank?: string };
+            senderName?: string;
+            idempotencyKey?: string;
+            pin: string;
+            walletCurrency?: string;
+        },
+        userId: string,
+    ) => this.createFincraPayoutTransaction('GHS', 'GH', params, userId);
+
+    /**
+     * Send NGN → a currency Fincra pays out (GHS, and KES, UGX, TZS, XAF, XOF
+     * or ZAR when an admin routes them to Fincra): the user's wallet pays the
+     * NGN value (at the locked rate) plus the fee, and Fincra pays the
+     * recipient's mobile money or bank account from the platform's NGN
+     * balance. The final state arrives by webhook or the sweeper.
+     */
+    public createFincraPayoutTransaction = async (
+        currency: string,
+        country: string,
+        params: {
+            amount: number;          // amount the recipient will receive, in `currency`
+            fromAmount?: number;     // ignored: the NGN amount is worked out here
             destination: {
                 accountType: 'momo' | 'bank';
                 accountName: string;
@@ -2050,11 +2089,12 @@ class TransactionService {
     ) => {
         // Why the money moves (YellowCard's list); required for sends
         const purposeOf = paymentReasonOf(params, { required: true });
-        await currencyAccessService.assertRouteOn(userId, 'send', 'GHS');
-        await providerRoutesService.assertUses('fincra', 'send', 'GHS');
+        const routeCountry = currency === 'GHS' ? null : country;
+        await currencyAccessService.assertRouteOn(userId, 'send', currency, routeCountry);
+        await providerRoutesService.assertUses('fincra', 'send', currency, routeCountry);
         const { destination, idempotencyKey, pin } = params;
         const amount = Math.round(Number(params.amount) * 100) / 100;
-        const walletCurrency = walletSendService.resolveWalletCurrency(params.walletCurrency, 'GHS');
+        const walletCurrency = walletSendService.resolveWalletCurrency(params.walletCurrency, currency);
 
         if (!amount || amount <= 0) {
             throw errorResponseMessage.payloadIncorrect("Amount must be a positive number");
@@ -2066,26 +2106,26 @@ class TransactionService {
 
         const isMomo = destination.accountType !== 'bank';
         // Where the money goes, checked before anything is charged
-        const beneficiaryTarget = await this.ghsPayoutTarget(destination);
+        const beneficiaryTarget = await this.fincraPayoutTarget(currency, country, destination);
 
         let providerRate: number;
         let userRate: number;
-        let price: GhsPrice;
-        await this.checkGhsLimits('send', amount);
+        let price: FincraPrice;
+        await this.checkFincraLimits(currency, amount, routeCountry);
         try {
-            // The admin's pricing for NGN→GHS: Fincra's rate plus the buffer, and the fees
-            price = await ghsRateService.price('send', amount);
+            // The admin's pricing for NGN→currency: Fincra's rate plus the buffer, and the fees
+            price = await fincraRateService.price('send', currency, amount, routeCountry);
             ({ providerRate, userRate } = price);
         } catch (err: any) {
-            logger.error("GHS rate lookup failed during payout", { error: err?.message });
-            throw errorResponseMessage.createError(400, "We couldn't get the NGN→GHS exchange rate right now. Please try again in a few minutes.", ErrorSeverity.HIGH);
+            logger.error("Fincra rate lookup failed during payout", { currency, error: err?.message });
+            throw errorResponseMessage.createError(400, `We couldn't get the NGN→${currency} exchange rate right now. Please try again in a few minutes.`, ErrorSeverity.HIGH);
         }
         const ngnAmount = price.subtotalNgn;
         if (!ngnAmount || ngnAmount <= 0) {
             throw errorResponseMessage.createError(400, "We couldn't work out the NGN amount from the current rate. Please try again.", ErrorSeverity.HIGH);
         }
 
-        // The fees go on top, so the recipient gets the full GHS amount
+        // The fees go on top, so the recipient gets the full amount
         const feeAmount = price.feeAmount;
         const feePercent = price.feePercent;
         const providerFeePercent = ngnAmount > 0 ? Math.round((price.providerFee / ngnAmount) * 100 * 10_000) / 10_000 : 0;
@@ -2093,9 +2133,9 @@ class TransactionService {
 
         const { ngnValue: txNgnValue } = await transactionLimitService.assertAllowed(userId, [
             { amount: totalDebit, currency: 'NGN' },
-            { amount, currency: 'GHS' },
+            { amount, currency },
         ]);
-        const markupPercent = (await platformSettingsService.pairPricing('send', 'NGN-GHS', null, 'fincra'))?.rate.percent ?? 0;
+        const markupPercent = (await platformSettingsService.pairPricing('send', `NGN-${currency}`, routeCountry, 'fincra'))?.rate.percent ?? 0;
 
         await walletSendService.assertCanPay(
             userId,
@@ -2108,55 +2148,55 @@ class TransactionService {
             if (duplicate) return duplicate;
         }
 
-        // Fincra pays the GHS out of the platform's NGN balance, at a quote
-        // for this exact amount (valid ~30s, so it's taken just before paying).
-        // It deducts amountToCharge (the NGN plus its fee), which must never
-        // be more than the user pays us.
+        // Fincra pays out of the platform's NGN balance, at a quote for this
+        // exact amount (valid ~30s, so it's taken just before paying). It
+        // deducts amountToCharge (the NGN plus its fee), which must never be
+        // more than the user pays us.
         let quote: Awaited<ReturnType<typeof fincraService.quote>>;
         try {
             quote = await fincraService.quote({
                 sourceCurrency: 'NGN',
-                destinationCurrency: 'GHS',
+                destinationCurrency: currency,
                 amount,
                 action: 'receive',
                 transactionType: 'disbursement',
                 paymentDestination: isMomo ? 'mobile_money_wallet' : 'bank_account',
             });
         } catch (err: any) {
-            logger.error("Fincra quote failed during GHS payout", { error: err?.message });
-            throw errorResponseMessage.createError(400, "We couldn't get the NGN→GHS exchange rate right now. Please try again in a few minutes.", ErrorSeverity.HIGH);
+            logger.error("Fincra quote failed during payout", { currency, error: err?.message });
+            throw errorResponseMessage.createError(400, `We couldn't get the NGN→${currency} exchange rate right now. Please try again in a few minutes.`, ErrorSeverity.HIGH);
         }
         const quoteSourceNgn = Number(quote.sourceAmount);
         const providerCost = Math.round(Number(quote.amountToCharge ?? quote.sourceAmount) * 100) / 100;
         if (!(quoteSourceNgn > 0) || !(providerCost > 0) || Number(quote.destinationAmount ?? amount) + 0.001 < amount) {
             logger.error("Fincra returned an unusable quote", { quote });
-            throw errorResponseMessage.createError(400, "We couldn't get the NGN→GHS exchange rate right now. Please try again in a few minutes.", ErrorSeverity.HIGH);
+            throw errorResponseMessage.createError(400, `We couldn't get the NGN→${currency} exchange rate right now. Please try again in a few minutes.`, ErrorSeverity.HIGH);
         }
         if (providerCost > totalDebit) {
             // The rate moved past what we charge: refuse rather than send at a loss
-            logger.warn("GHS payout refused: Fincra's cost exceeds the user's charge", { amount, totalDebit, providerCost, userRate, providerRate });
+            logger.warn("Fincra payout refused: Fincra's cost exceeds the user's charge", { currency, amount, totalDebit, providerCost, userRate, providerRate });
             throw errorResponseMessage.createError(409, "The exchange rate just changed. Please check the new amount and try again.", ErrorSeverity.LOW, { code: "RATE_CHANGED" });
         }
 
         const reference = this.generateGhsReference();
 
         // Wallet debit + journal, atomically. The converted amount waits in
-        // FINCRA_PAYOUT_INFLIGHT_GHS (booked in NGN) until Fincra confirms.
+        // FINCRA_PAYOUT_INFLIGHT_<currency> (booked in NGN) until Fincra confirms.
         const { wallet, walletTransaction, walletDebit, walletFee } = await walletSendService.charge({
             userId,
             walletCurrency,
-            destinationCurrency: 'GHS',
+            destinationCurrency: currency,
             destinationAmount: amount,
             ngnAmount,
             ngnFee: feeAmount,
             feePercent,
-            providerAccountCode: fincraPayoutInflightCode('GHS'),
+            providerAccountCode: fincraPayoutInflightCode(currency),
             source: JOURNAL_SOURCE.FINCRA_SEND,
             reference,
-            description: `GHS send — ${amount} GHS to ${destination.accountName}`,
+            description: `${currency} send — ${amount} ${currency} to ${destination.accountName}`,
             externalRef: { provider: WEBHOOK_PROVIDER.FINCRA, id: reference },
-            metadata: { destinationAmount: amount, destinationCurrency: 'GHS', destination, feeAmount, feePercent, providerFeePercent, markupPercent, providerRate, userRate },
-            walletTxDescription: `Transfer to ${destination.accountName} (${amount} GHS)`,
+            metadata: { destinationAmount: amount, destinationCurrency: currency, destination, feeAmount, feePercent, providerFeePercent, markupPercent, providerRate, userRate },
+            walletTxDescription: `Transfer to ${destination.accountName} (${amount} ${currency})`,
         });
 
         let transaction: any;
@@ -2169,13 +2209,13 @@ class TransactionService {
                 reference,
                 amount,
                 fromCurrency: 'NGN',
-                currency: 'GHS',
+                currency,
                 detailType: DETAIL_TYPE.FINCRA,
                 status: TRANSACTION_STATUS.PENDING,
                 initiatedAt: new Date(),
                 lockedRate: userRate,
                 lockedRateFromCurrency: 'NGN',
-                lockedRateToCurrency: 'GHS',
+                lockedRateToCurrency: currency,
                 lockedRateAt: new Date(),
             });
             await walletTransactionRepository.update(walletTransaction.id, { paystackReference: reference, transactionId: transaction.id });
@@ -2190,7 +2230,7 @@ class TransactionService {
                 feePercent,
                 providerQuoteReference: quote.reference,
                 providerCost,
-                // Fincra's own NGN per GHS for this quote (its fee, in amountToCharge, is not in it)
+                // Fincra's own NGN per unit for this quote (its fee, in amountToCharge, is not in it)
                 providerRate: Math.round((quoteSourceNgn / amount) * 1_000_000) / 1_000_000,
                 fundingCurrency: walletCurrency,
                 fundingAmount: walletDebit,
@@ -2203,12 +2243,12 @@ class TransactionService {
                     ? { momoName: destination.accountName, momoNumber: destination.accountNumber, momoNetwork: destination.network }
                     : { bankName: beneficiaryTarget.bankName }),
                 institutionType: isMomo ? 'momo' : 'bank',
-                country: 'GH',
+                country,
             });
         } catch (dbError: any) {
-            logger.error("Failed to record GHS payout, refunding wallet", { error: dbError?.message, reference });
+            logger.error("Failed to record Fincra payout, refunding wallet", { currency, error: dbError?.message, reference });
             if (transaction?.id) await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date() });
-            await this.refundGhsPayout(walletTransaction.id, walletTransaction.reference, "Transaction record creation failed");
+            await this.refundGhsPayout(walletTransaction.id, walletTransaction.reference, "Transaction record creation failed", currency);
             throw errorResponseMessage.createError(500, "We couldn't create this transaction. Please try again.", ErrorSeverity.CRITICAL);
         }
 
@@ -2224,14 +2264,17 @@ class TransactionService {
             senderName: params.senderName,
             accountName: destination.accountName,
             beneficiaryTarget,
+            currency,
+            country,
         };
 
         // Over the approval limit: the money stays held and Fincra isn't asked until an admin approves
         if (await payoutHoldsService.needsApproval(userId, totalDebit)) {
             await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.AWAITING_APPROVAL as TransactionStatus });
+            // "ghs_send" is the kind for every Fincra payout (the name predates the other currencies)
             await payoutHoldsService.hold({
                 kind: "ghs_send", userId, transactionId: transaction.id, walletTransactionId: walletTransaction.id,
-                reference, amountNgn: totalDebit, amount, currency: "GHS", recipient: destination.accountName,
+                reference, amountNgn: totalDebit, amount, currency, recipient: destination.accountName,
                 payload: { ctx: ghsCtx },
             });
             return { ...transaction, status: TRANSACTION_STATUS.AWAITING_APPROVAL, details: transactionDetails };
@@ -2247,6 +2290,8 @@ class TransactionService {
      */
     public submitGhsPayout = async (ctx: GhsPayoutContext, transaction: any, transactionDetails: any, givenQuote?: { reference: string; sourceNgn: number }) => {
         const { reference, amount, isMomo, beneficiaryTarget, totalDebit } = ctx;
+        const currency = ctx.currency || 'GHS';
+        const country = ctx.country || 'GH';
         const params = { senderName: ctx.senderName };
         const destination = { accountName: ctx.accountName };
         const walletTransaction = { id: ctx.walletTransactionId, reference: ctx.walletTxRef };
@@ -2254,8 +2299,8 @@ class TransactionService {
         const failAndRefund = async (message: string) => {
             await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date() });
             await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
-            await this.refundGhsPayout(walletTransaction.id, walletTransaction.reference, "Payment failed");
-            logger.error("GHS payout rejected", { transactionId: transaction.id, providerMessage: message });
+            await this.refundGhsPayout(walletTransaction.id, walletTransaction.reference, "Payment failed", currency);
+            logger.error("Fincra payout rejected", { currency, transactionId: transaction.id, providerMessage: message });
             throw errorResponseMessage.createError(400, `${providerFailureMessage(message, "send")} Your wallet has not been charged.`, ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED" });
         };
 
@@ -2263,7 +2308,7 @@ class TransactionService {
         if (!quote) {
             try {
                 const fresh = await fincraService.quote({
-                    sourceCurrency: 'NGN', destinationCurrency: 'GHS', amount, action: 'receive', transactionType: 'disbursement',
+                    sourceCurrency: 'NGN', destinationCurrency: currency, amount, action: 'receive', transactionType: 'disbursement',
                     paymentDestination: isMomo ? 'mobile_money_wallet' : 'bank_account',
                 });
                 const cost = Math.round(Number(fresh.amountToCharge ?? fresh.sourceAmount) * 100) / 100;
@@ -2286,7 +2331,7 @@ class TransactionService {
             const payout = await fincraService.createPayout({
                 customerReference: reference,
                 sourceCurrency: 'NGN',
-                destinationCurrency: 'GHS',
+                destinationCurrency: currency,
                 // Fincra wants the quote's NGN source amount here, not the GHS
                 amount: quoteSourceNgn,
                 quoteReference: quote.reference,
@@ -2298,14 +2343,14 @@ class TransactionService {
                     ...splitFullName(destination.accountName),
                     accountHolderName: destination.accountName,
                     accountNumber: beneficiaryTarget.accountNumber,
-                    country: 'GH',
+                    country,
                     ...beneficiaryTarget.codes,
                 },
             });
             const status = String(payout.status || 'processing').toLowerCase();
             await transactionDetailRepository.updateByTransactionId(transaction.id, { providerId: payout.reference ? String(payout.reference) : undefined, providerStatus: status, providerPayload: payout });
             await this.claimStatus(transaction, TRANSACTION_STATUS.PROCESSING as TransactionStatus);
-            logger.info("GHS payout sent to Fincra", { transactionId: transaction.id, reference, status });
+            logger.info("Payout sent to Fincra", { currency, transactionId: transaction.id, reference, status });
             if (status === 'successful' || status === 'failed') {
                 await this.handleFincraPayout({ customerReference: reference, status, reference: payout.reference });
             }
@@ -2317,7 +2362,7 @@ class TransactionService {
                 // Unclear whether Fincra took it: look before refunding
                 const existing = await fincraService.getPayout(reference).catch(() => undefined);
                 if (existing !== null) {
-                    logger.warn("GHS payout outcome unclear; left processing for the sweeper", { reference, error: error?.message });
+                    logger.warn("Fincra payout outcome unclear; left processing for the sweeper", { currency, reference, error: error?.message });
                     await this.claimStatus(transaction, TRANSACTION_STATUS.PROCESSING as TransactionStatus);
                     const view = await transactionRepository.findViewById(transaction.id);
                     return view ?? { ...transaction, status: TRANSACTION_STATUS.PROCESSING, details: transactionDetails };
@@ -2462,6 +2507,49 @@ class TransactionService {
 
         const created = await transactionRepository.findById(transaction.id);
         return { ...(created ?? transaction), details: { ...details } };
+    };
+
+    /**
+     * Fincra's account number and codes for a recipient in `country`: GHS as
+     * before; other currencies by the country's dialling code (mobile money)
+     * or Fincra's bank list (bank), checked against what Fincra pays there.
+     */
+    private fincraPayoutTarget = async (currency: string, country: string, destination: { accountType: 'momo' | 'bank'; accountNumber: string; network?: string; bank?: string }) => {
+        if (currency === 'GHS') return this.ghsPayoutTarget(destination);
+        const ways = FINCRA_PAYOUT_WAYS[currency];
+        const isMomo = destination.accountType !== 'bank';
+        if (!ways || (isMomo && !ways.momo) || (!isMomo && !ways.bank)) {
+            throw errorResponseMessage.createError(400, `${currency} can't be sent to ${isMomo ? 'mobile money' : 'a bank account'} right now. Choose ${isMomo ? 'a bank account' : 'mobile money'}.`, ErrorSeverity.LOW);
+        }
+        const number = String(destination.accountNumber || '').replace(/[\s-]+/g, '');
+        if (isMomo) {
+            const dial = (COUNTRY_DIAL_CODE[country] || '').replace('+', '');
+            let digits = number.replace(/^\+/, '');
+            if (dial && digits.startsWith(dial)) digits = digits.slice(dial.length);
+            if (digits.startsWith('0')) digits = digits.slice(1);
+            if (!dial || !/^\d{7,10}$/.test(digits)) {
+                throw errorResponseMessage.createError(400, "Enter a valid mobile money number", ErrorSeverity.LOW);
+            }
+            let mobileMoneyCode: string;
+            try {
+                mobileMoneyCode = await fincraService.mobileMoneyCode(country, currency, destination.network || '');
+            } catch (error: any) {
+                throw errorResponseMessage.createError(400, error?.message || "Choose a mobile money network", ErrorSeverity.LOW);
+            }
+            return { accountNumber: `${dial}${digits}`, codes: { mobileMoneyCode }, bankName: undefined as string | undefined };
+        }
+        const wanted = String(destination.bank || '').trim().toUpperCase();
+        if (!wanted) throw errorResponseMessage.createError(400, "Choose the recipient's bank", ErrorSeverity.LOW);
+        if (!/^[0-9A-Za-z]{5,24}$/.test(number)) throw errorResponseMessage.createError(400, "Enter a valid account number", ErrorSeverity.LOW);
+        const banks = await fincraService.listBanks(country, currency, 'bank_account');
+        const bank = banks.find((b) => b.code.toUpperCase() === wanted || (b.swiftCode || '').toUpperCase() === wanted || b.name.toUpperCase() === wanted)
+            || banks.find((b) => canonicalBankKey(b.name) === canonicalBankKey(wanted));
+        if (!bank) throw errorResponseMessage.createError(400, "We don't recognise that bank. Choose it from the list.", ErrorSeverity.LOW);
+        return {
+            accountNumber: number,
+            codes: { bankCode: bank.code, ...(bank.swiftCode ? { bankSwiftCode: bank.swiftCode } : {}) },
+            bankName: bank.name,
+        };
     };
 
     private ghsPayoutTarget = async (destination: { accountType: 'momo' | 'bank'; accountNumber: string; network?: string; bank?: string }) => {
@@ -2973,7 +3061,7 @@ class TransactionService {
             if (transaction.status === TRANSACTION_STATUS.FAILED && failed) {
                 const walletTx = await walletTransactionRepository.findByPaystackReference(transaction.reference, WALLET_TRANSACTION_TYPE.TRANSFER as "transfer");
                 if (walletTx && walletTx.status !== WALLET_TRANSACTION_STATUS.FAILED && walletTx.status !== WALLET_TRANSACTION_STATUS.REVERSED) {
-                    await this.refundGhsPayout(walletTx.id, walletTx.reference, 'Payment failed');
+                    await this.refundGhsPayout(walletTx.id, walletTx.reference, 'Payment failed', transaction.currency || 'GHS');
                 }
             }
             return true;
@@ -2992,7 +3080,7 @@ class TransactionService {
                 if (convertedNgn > 0) {
                     const cost = detail.providerCost;
                     const legs: Array<{ accountCode: string; direction: any; amount: number }> = [
-                        { accountCode: fincraPayoutInflightCode('GHS'), direction: JOURNAL_DIRECTION.DEBIT, amount: convertedNgn },
+                        { accountCode: fincraPayoutInflightCode(transaction.currency || 'GHS'), direction: JOURNAL_DIRECTION.DEBIT, amount: convertedNgn },
                     ];
                     if (cost && cost > 0) {
                         // Paid from the NGN balance: Fincra took `cost`; the rest of the
@@ -3009,7 +3097,7 @@ class TransactionService {
                         legs,
                         source: JOURNAL_SOURCE.FINCRA_SEND,
                         reference: transaction.reference,
-                        description: `GHS payout settled by Fincra`,
+                        description: `${transaction.currency || 'GHS'} payout settled by Fincra`,
                         externalRef: { provider: WEBHOOK_PROVIDER.FINCRA, id: transaction.reference },
                         metadata: cost ? { providerCost: cost, quoteReference: detail.providerQuoteReference } : undefined,
                         tx,
@@ -3036,12 +3124,12 @@ class TransactionService {
             // completed in the meantime is never refunded
             if (await this.claimStatus(transaction, TRANSACTION_STATUS.FAILED as TransactionStatus, { failedAt: new Date() })) {
                 const walletTx = await walletTransactionRepository.findByPaystackReference(transaction.reference, WALLET_TRANSACTION_TYPE.TRANSFER as "transfer");
-                if (walletTx) await this.refundGhsPayout(walletTx.id, walletTx.reference, 'Payment failed');
+                if (walletTx) await this.refundGhsPayout(walletTx.id, walletTx.reference, 'Payment failed', transaction.currency || 'GHS');
             }
             return true;
         }
 
-        logger.info("GHS payout intermediate status", { transactionId: transaction.id, status });
+        logger.info("Fincra payout intermediate status", { currency: transaction.currency, transactionId: transaction.id, status });
         return true;
     };
 

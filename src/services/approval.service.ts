@@ -117,7 +117,8 @@ class ApprovalService {
             await transactionDetailRepository.updateByTransactionId(hold.transactionId!, hold.kind === "yellowcard_send" ? { ycStatus: "failed" } as any : { providerStatus: "failed" });
             await walletSendService.refund(hold.walletTransactionId!, `Rejected: ${reason}`, hold.kind === "yellowcard_send"
                 ? { feeAmount: Number(hold.payload.ctx?.feeAmount) || 0, providerAccountCode: SYSTEM_ACCOUNT_CODES.YC_FLOAT_NGN, externalRef: { provider: WEBHOOK_PROVIDER.YELLOWCARD, id: hold.reference } }
-                : { providerAccountCode: fincraPayoutInflightCode("GHS"), externalRef: { provider: WEBHOOK_PROVIDER.FINCRA, id: hold.reference } });
+                // A Fincra payout's own currency (older holds are all GHS)
+                : { providerAccountCode: fincraPayoutInflightCode(String(hold.payload.ctx?.currency || "GHS")), externalRef: { provider: WEBHOOK_PROVIDER.FINCRA, id: hold.reference } });
         }
         await payoutHoldsService.finish(hold.id, "rejected", reason);
         // The user hears it was rejected (with the reason) from the notifier, once

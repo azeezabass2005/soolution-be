@@ -112,6 +112,8 @@ export const ogCollectionInflightCode = (currency: string): string => `OGATEWAY_
 // through payment links (booked at NGN value, like the other GHS rails).
 // Payouts in flight wait for Fincra's webhook.
 export const FINCRA_CURRENCIES = ['NGN', 'GHS'] as const;
+/** Currencies Fincra pays out besides GHS (when an admin routes them there); in-flight accounts only */
+export const FINCRA_EXTRA_PAYOUT_CURRENCIES = ['KES', 'UGX', 'TZS', 'XAF', 'XOF', 'ZAR'] as const;
 export const fincraCashCode = (currency: string): string => `CASH_FINCRA_${currency}`;
 export const fincraPayoutInflightCode = (currency: string): string => `FINCRA_PAYOUT_INFLIGHT_${currency}`;
 

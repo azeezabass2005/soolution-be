@@ -29,7 +29,8 @@ export const CAPABILITIES: Record<Provider, Record<Direction, readonly string[]>
         receive: YC_CURRENCIES.filter((c) => c !== "NGN"),
     },
     fincra: {
-        send: ["GHS"],
+        // Its payout docs: GHS, KES, UGX, TZS (mobile money and bank), XAF, XOF (mobile money), ZAR (bank)
+        send: ["GHS", "KES", "UGX", "TZS", "XAF", "XOF", "ZAR"],
         receive: ["GHS"],
     },
     ogateway: {

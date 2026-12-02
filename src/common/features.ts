@@ -26,7 +26,8 @@ export const FEATURES: FeatureDef[] = [
         key: "african_sends",
         label: "Sends to other African currencies",
         description: "Paying out in KES, ZAR, XOF and the other YellowCard currencies.",
-        routes: [{ method: "POST", path: /^\/yellowcard\/?$/ }],
+        // The same sends through Fincra when an admin routes a currency there
+        routes: [{ method: "POST", path: /^\/yellowcard\/?$/ }, { method: "POST", path: /^\/fincra\/?$/ }],
     },
     {
         key: "african_receives",

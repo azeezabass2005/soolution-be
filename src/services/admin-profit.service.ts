@@ -153,7 +153,9 @@ class AdminProfitService {
                     }
                     continue;
                 }
-                if (t.fromCurrency === "NGN" && t.currency === "GHS" && kinds.includes("send")) {
+                // GHS sends (Fincra or manual), and other currencies Fincra paid out
+                const fincraSend = t.detailType === "fincra" && t.currency !== "NGN";
+                if (t.fromCurrency === "NGN" && (t.currency === "GHS" || fincraSend) && kinds.includes("send")) {
                     const charged = n(d?.fromAmount);
                     const cost = n(d?.providerCost);
                     const units = n(t.amount);
@@ -171,8 +173,8 @@ class AdminProfitService {
                     // over amount + Fincra's fee from the pricing rules.
                     let unitRate = n(d?.providerRate);
                     if (!(unitRate > 0) && units > 0) {
-                        const rules = pricing.send["NGN-GHS@fincra"] ?? pricing.send["NGN-GHS"];
-                        const feeGhs = rules?.feeCurrency === "GHS" ? applyFeeRule(rules.providerFee, units) : 0;
+                        const rules = pricing.send[`NGN-${t.currency}@fincra`] ?? pricing.send[`NGN-${t.currency}`];
+                        const feeGhs = rules?.feeCurrency && rules.feeCurrency !== "NGN" ? applyFeeRule(rules.providerFee, units) : 0;
                         unitRate = cost / (units + feeGhs);
                     }
                     out.push({ ...this.base(t, "send"), feeNgn: fee, spreadNgn: r2(profit - platformFee), profitNgn: profit, userRate, providerRate: unitRate > 0 ? rate(unitRate) : null, volumeNgn: r2(charged) });

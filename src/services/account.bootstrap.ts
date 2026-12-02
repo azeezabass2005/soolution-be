@@ -9,6 +9,7 @@ import {
     ycCollectionInflightCode,
     OG_CURRENCIES,
     FINCRA_CURRENCIES,
+    FINCRA_EXTRA_PAYOUT_CURRENCIES,
     fincraCashCode,
     spotflowCashCode,
     SPOTFLOW_COLLECT_CURRENCIES,
@@ -134,6 +135,18 @@ function buildSystemAccountList(): SystemAccountSpec[] {
                 ? 'NGN held at Fincra: virtual-account deposits in, withdrawals and GHS payouts out.'
                 : `${currency} held at Fincra from payment links, booked at its NGN value.`,
         });
+        accounts.push({
+            code: fincraPayoutInflightCode(currency),
+            type: ACCOUNT_TYPE.ASSET,
+            currency,
+            name: `Fincra payouts in flight (${currency})`,
+            description: `${currency} payouts sent to Fincra and awaiting its webhook (booked in NGN).`,
+        });
+    }
+
+    // Fincra payouts in other currencies (when an admin routes them to Fincra): paid from the
+    // NGN balance, so only an in-flight account each (booked in NGN, like GHS)
+    for (const currency of FINCRA_EXTRA_PAYOUT_CURRENCIES) {
         accounts.push({
             code: fincraPayoutInflightCode(currency),
             type: ACCOUNT_TYPE.ASSET,
