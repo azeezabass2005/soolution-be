@@ -49,8 +49,9 @@ export class YcLimitError extends Error {
     readonly code = "TX_LIMIT";
 }
 
+/** A currency YellowCard can price and move: its usual ones, plus GHS for when an admin routes GHS there */
 export const isYellowCardCurrency = (currency?: string | null) =>
-    !!currency && (YELLOWCARD_FLOW_CURRENCIES as readonly string[]).includes(currency.toUpperCase());
+    !!currency && ([...YELLOWCARD_FLOW_CURRENCIES, "GHS"] as readonly string[]).includes(currency.toUpperCase());
 
 /** The pricing pair for a YellowCard currency: sends are NGN-KES, receives KES-NGN */
 export const ycPair = (direction: RateDirection, currency: string) => (direction === "send" ? `NGN-${currency}` : `${currency}-NGN`);
@@ -109,7 +110,7 @@ class YcRateService {
 
     /** The pair's rules, a country's own (for XOF/XAF countries) when set */
     async rules(direction: RateDirection, currency: string, country?: string | null): Promise<FxPricing | undefined> {
-        return platformSettingsService.pairPricing(direction, ycPair(direction, currency.toUpperCase()), country);
+        return platformSettingsService.pairPricing(direction, ycPair(direction, currency.toUpperCase()), country, "yellowcard");
     }
 
     /** The user's rate, with the provider's: NGN per 1 unit */

@@ -1,5 +1,6 @@
 import { YELLOWCARD_FLOW_CURRENCIES } from "../common/payment-link.constants";
 import yellowCardService from "./yellowcard.service";
+import providerRoutesService from "./provider-routes.service";
 import fincraService from "./fincra.service";
 import WalletService from "./wallet.service";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
@@ -46,7 +47,9 @@ class BankDirectoryService {
     async list(rawCurrency: string, rawCountry?: string): Promise<BankDirectory> {
         const currency = String(rawCurrency || "").toUpperCase();
         const country = ycCountryFor(currency, rawCountry);
-        const cacheKey = `${currency}:${country || ""}`;
+        // GHS banks come from whichever provider pays GHS out (Fincra by default)
+        const ghsViaFincra = currency === "GHS" && (await providerRoutesService.providerFor("send", "GHS")) !== "yellowcard";
+        const cacheKey = `${currency}:${country || ""}${currency === "GHS" ? (ghsViaFincra ? ":fincra" : ":yellowcard") : ""}`;
         const cached = this.cache.get(cacheKey);
         if (cached && Date.now() - cached.at < CACHE_MS) return cached.value;
 
@@ -60,7 +63,7 @@ class BankDirectoryService {
                     .map((b: any) => ({ code: String(b.code), name: String(b.name).trim() })),
                 canResolve: true,
             };
-        } else if (currency === "GHS") {
+        } else if (ghsViaFincra) {
             let banks: BankOption[] = [];
             try {
                 banks = (await fincraService.listBanks("GH", "GHS", "bank_account")).map((b) => ({ code: b.code, name: b.name }));
@@ -70,7 +73,7 @@ class BankDirectoryService {
             // The provider's list can be empty (or down): people still pick from a list
             if (!banks.length) banks = GHANA_BANKS.map((name) => ({ code: name, name }));
             value = { currency, banks, canResolve: false };
-        } else if (YC_BANK_CURRENCIES.includes(currency)) {
+        } else if (YC_BANK_CURRENCIES.includes(currency) || currency === "GHS") {
             let networks: any[] = [];
             try {
                 const data: any = await yellowCardService.getNetworks(country);
@@ -112,7 +115,7 @@ class BankDirectoryService {
                 if (!result?.accountName) throw notFound();
                 return { accountName: result.accountName, accountNumber: number, bankCode };
             }
-            if (YC_BANK_CURRENCIES.includes(currency)) {
+            if (YC_BANK_CURRENCIES.includes(currency) || (currency === "GHS" && (await providerRoutesService.providerFor("send", "GHS")) === "yellowcard")) {
                 const result: any = await yellowCardService.resolveBankAccount(number, bankCode, ycCountryFor(currency, rawCountry));
                 const name = result?.accountName || result?.account_name || result?.name;
                 if (!name) throw notFound();

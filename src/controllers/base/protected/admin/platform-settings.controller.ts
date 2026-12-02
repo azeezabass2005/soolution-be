@@ -69,6 +69,7 @@ class AdminPlatformSettingsController extends BaseController {
                 [operations?.approvals !== undefined, ['platform_controls'], 'the approval limit'],
                 [operations?.liquidity !== undefined, ['profit_balances'], 'low-balance alerts'],
                 [operations?.features !== undefined, ['platform_controls'], 'beta features'],
+                [operations?.routes !== undefined, ['pricing.api_currencies'], 'which provider handles each currency'],
             ];
             for (const [touched, permissions, what] of needs) {
                 if (!touched) continue;

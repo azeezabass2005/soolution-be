@@ -1,4 +1,5 @@
 import { FEATURE_KEYS, FEATURE_MODES, type FeatureMode } from "./features";
+import { RoutesError, cleanStoredRoutes, mergeRoutes, type RoutesConfig } from "./provider-routes";
 /**
  * Operational controls the admin sets: when manual payments run and at what
  * rate, and the switches that pause the platform. Stored on the platform
@@ -70,6 +71,8 @@ export interface OperationsConfig {
     liquidity: LiquidityConfig;
     features: FeaturesConfig;
     alerts: AlertsConfig;
+    /** Which provider moves each currency, each way (see provider-routes.ts) */
+    routes: RoutesConfig;
 }
 
 export const DEFAULT_OPERATIONS: OperationsConfig = {
@@ -80,6 +83,7 @@ export const DEFAULT_OPERATIONS: OperationsConfig = {
     liquidity: { yellowcardUsdMin: 0, yellowcardNgnMin: 0, fincraNgnMin: 0, yellowcardNgnMoveAbove: 500_000 },
     features: {},
     alerts: { emails: [] },
+    routes: {},
 };
 
 export class OperationsError extends Error {}
@@ -132,14 +136,23 @@ export function withOperationDefaults(stored: unknown): OperationsConfig {
         },
         features: { ...(s.features ?? {}) },
         alerts: { emails: Array.isArray(s.alerts?.emails) ? s.alerts!.emails.map(String) : [] },
+        routes: cleanStoredRoutes(s.routes),
     };
 }
 
 /** Checks an admin's change and merges it into the current config (throws OperationsError) */
 export function mergeOperations(current: OperationsConfig, patch: unknown): OperationsConfig {
     if (!patch || typeof patch !== "object") throw new OperationsError("Operations settings must be an object");
-    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig> };
-    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] } };
+    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig>; routes?: unknown };
+    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) } };
+    if (p.routes !== undefined) {
+        try {
+            next.routes = mergeRoutes(next.routes, p.routes);
+        } catch (error) {
+            if (error instanceof RoutesError) throw new OperationsError(error.message);
+            throw error;
+        }
+    }
     if (p.alerts?.emails !== undefined) {
         if (!Array.isArray(p.alerts.emails)) throw new OperationsError("Alert emails must be a list");
         const emails = [...new Set(p.alerts.emails.map((e) => String(e).trim().toLowerCase()).filter(Boolean))];

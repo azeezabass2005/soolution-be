@@ -96,6 +96,7 @@ import identityService from "./identity.service";
 import { CURRENCY_COUNTRY, ycCountryFor } from "../common/payment-link.constants";
 import ycRateService, { type YcPrice } from "./yc-rate.service";
 import currencyAccessService from "./currency-access.service";
+import providerRoutesService from "./provider-routes.service";
 import inboxService from "./inbox.service";
 import payoutHoldsService from "./payout-holds.service";
 import { limitProblem } from "../common/pricing";
@@ -994,6 +995,8 @@ class TransactionService {
         // Why the money moves (YellowCard's list); required for sends
         const purposeOf = paymentReasonOf(params, { required: true });
         await currencyAccessService.assertRouteOn(userId, "send", params.toCurrency, ycCountryFor(params.toCurrency, params.destination?.country));
+        // The admin may route this currency through another provider
+        await providerRoutesService.assertUses("yellowcard", "send", params.toCurrency, ycCountryFor(params.toCurrency, params.destination?.country));
         const { amount, fromCurrency, toCurrency, destination, idempotencyKey, pin } = params;
         const walletCurrency = walletSendService.resolveWalletCurrency(params.walletCurrency, toCurrency);
 
@@ -1569,6 +1572,7 @@ class TransactionService {
         // Why the money moves (YellowCard's list); optional for receives
         const purposeOf = paymentReasonOf(params, { required: false });
         await currencyAccessService.assertRouteOn(userId, "receive", params.fromCurrency, ycCountryFor(params.fromCurrency, params.sender?.country));
+        await providerRoutesService.assertUses("yellowcard", "receive", params.fromCurrency, ycCountryFor(params.fromCurrency, params.sender?.country));
         const { amount, fromCurrency, toCurrency, destination, idempotencyKey, paymentLinkId } = params;
         const topUp = params.topUp === true && !paymentLinkId;
 
@@ -2047,6 +2051,7 @@ class TransactionService {
         // Why the money moves (YellowCard's list); required for sends
         const purposeOf = paymentReasonOf(params, { required: true });
         await currencyAccessService.assertRouteOn(userId, 'send', 'GHS');
+        await providerRoutesService.assertUses('fincra', 'send', 'GHS');
         const { destination, idempotencyKey, pin } = params;
         const amount = Math.round(Number(params.amount) * 100) / 100;
         const walletCurrency = walletSendService.resolveWalletCurrency(params.walletCurrency, 'GHS');
@@ -2090,7 +2095,7 @@ class TransactionService {
             { amount: totalDebit, currency: 'NGN' },
             { amount, currency: 'GHS' },
         ]);
-        const markupPercent = (await platformSettingsService.getPricing()).send['NGN-GHS']?.rate.percent ?? 0;
+        const markupPercent = (await platformSettingsService.pairPricing('send', 'NGN-GHS', null, 'fincra'))?.rate.percent ?? 0;
 
         await walletSendService.assertCanPay(
             userId,
@@ -2516,6 +2521,7 @@ class TransactionService {
         // Why the money moves (YellowCard's list); optional for receives
         const purposeOf = paymentReasonOf(params, { required: false });
         await currencyAccessService.assertRouteOn(userId, 'receive', 'GHS');
+        await providerRoutesService.assertUses('fincra', 'receive', 'GHS');
         const { idempotencyKey, paymentLinkId } = params;
         const amount = Number(params.amount);
         if (!amount || amount <= 0) {
@@ -2555,7 +2561,7 @@ class TransactionService {
         if (ngnAmount <= 0) {
             throw errorResponseMessage.createError(400, "Fee exceeds the converted amount. Please increase the amount.", ErrorSeverity.MEDIUM);
         }
-        const markupPercent = (await platformSettingsService.getPricing()).receive['GHS-NGN']?.rate.percent ?? 0;
+        const markupPercent = (await platformSettingsService.pairPricing('receive', 'GHS-NGN', null, 'fincra'))?.rate.percent ?? 0;
 
         if (idempotencyKey) {
             const duplicate = await this.findDuplicate(idempotencyKey, userId);
@@ -2749,6 +2755,7 @@ class TransactionService {
         userId: string,
     ) => {
         await currencyAccessService.assertRouteOn(userId, 'receive', 'GHS');
+        await providerRoutesService.assertUses('fincra', 'receive', 'GHS');
         if (!spotflowService.ghsAccountsAvailable) {
             throw errorResponseMessage.createError(503, "Paying by bank transfer in Ghana isn't available right now. Use a payment link instead.", ErrorSeverity.LOW, { code: "GHS_ACCOUNTS_UNAVAILABLE" });
         }
@@ -2782,7 +2789,7 @@ class TransactionService {
         const ownerName = `${owner?.firstName || ''} ${owner?.lastName || ''}`.trim() || 'SolutionPay customer';
         const reference = this.generateGhsReference();
         const providerFeePercent = Math.round((price.providerFee / grossNgn) * 100 * 10_000) / 10_000;
-        const markupPercent = (await platformSettingsService.getPricing()).receive['GHS-NGN']?.rate.percent ?? 0;
+        const markupPercent = (await platformSettingsService.pairPricing('receive', 'GHS-NGN', null, 'fincra'))?.rate.percent ?? 0;
 
         const transaction = await transactionRepository.create({
             ngnValue: txNgnValue ?? undefined,

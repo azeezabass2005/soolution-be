@@ -1,0 +1,123 @@
+import config from "../config/env.config";
+import platformSettingsService from "./platform-settings.service";
+import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
+import { CURRENCY_COUNTRY, MULTI_COUNTRY_CURRENCIES } from "../common/payment-link.constants";
+import logger from "../utils/logger.utils";
+import {
+    CAPABILITIES, PROVIDERS, PROVIDER_LABELS, defaultProvider, pickRoute, routableCurrencies, routeKey, supports,
+    type Direction, type Provider,
+} from "../common/provider-routes";
+
+/**
+ * Applies the admin's provider choices: which provider a payment goes
+ * through, and a guard each provider's flow calls so a payment can't go
+ * through a provider that isn't (or is no longer) its route.
+ */
+class ProviderRoutesService {
+    /** A provider can be used when the server has its keys */
+    usable(provider: Provider): boolean {
+        switch (provider) {
+            case "yellowcard": return !!config.YELLOWCARD_API_KEY;
+            case "fincra": return !!config.FINCRA_SECRET_KEY;
+            case "ogateway": return !!config.OGATEWAY_API_KEY;
+        }
+    }
+
+    async resolve(direction: Direction, currency: string, country?: string | null) {
+        const { routes } = await platformSettingsService.getOperations();
+        return pickRoute(routes ?? {}, direction, currency, country, (p) => this.usable(p));
+    }
+
+    /** The provider a new payment should use */
+    async providerFor(direction: Direction, currency: string, country?: string | null): Promise<Provider | null> {
+        return (await this.resolve(direction, currency, country)).main;
+    }
+
+    /** Throws when `provider` isn't this payment's main or backup provider */
+    async assertUses(provider: Provider, direction: Direction, currency: string, country?: string | null): Promise<void> {
+        const cur = String(currency || "").toUpperCase();
+        if (!cur || cur === "NGN") return;
+        const route = await this.resolve(direction, cur, country);
+        if (route.main === provider || route.backup === provider) return;
+        throw errorResponseMessage.createError(
+            409,
+            `${direction === "send" ? "Sending" : "Receiving"} ${cur} has moved to a different payment partner. Refresh the page and try again.`,
+            ErrorSeverity.LOW,
+            { code: "ROUTE_CHANGED", currency: cur, direction, provider: route.main },
+        );
+    }
+
+    /** Every currency's provider, each way (CFA countries separately), for the app to pick the right flow */
+    async table(): Promise<Record<string, Provider | null>> {
+        const out: Record<string, Provider | null> = {};
+        for (const direction of ["send", "receive"] as const) {
+            for (const currency of routableCurrencies(direction)) {
+                out[routeKey(direction, currency)] = await this.providerFor(direction, currency);
+                for (const country of MULTI_COUNTRY_CURRENCIES[currency] ?? []) {
+                    out[routeKey(direction, currency, country)] = await this.providerFor(direction, currency, country);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Asks a provider, live, whether it can handle this currency this way right
+     * now (account switched on, corridor open). Never moves money.
+     */
+    async check(provider: Provider, direction: Direction, currency: string, country?: string | null): Promise<{ ok: boolean; note: string }> {
+        const cur = currency.toUpperCase();
+        if (!supports(provider, direction, cur)) return { ok: false, note: `${PROVIDER_LABELS[provider]} isn't connected for ${cur} yet` };
+        if (!this.usable(provider)) return { ok: false, note: `${PROVIDER_LABELS[provider]}'s keys aren't set on the server` };
+        const market = (country || CURRENCY_COUNTRY[cur] || "").toUpperCase();
+        try {
+            if (provider === "yellowcard") {
+                const { default: yc } = await import("./yellowcard.service");
+                const cfg = await yc.getCountryConfig(market, cur);
+                const on = direction === "send" ? cfg.send : cfg.receive;
+                const types = (direction === "send" ? cfg.channels?.send : cfg.channels?.receive) ?? [];
+                return on ? { ok: true, note: `Open (${types.join(", ") || "any channel"})` } : { ok: false, note: `YellowCard has ${direction === "send" ? "sending" : "receiving"} off for ${market}` };
+            }
+            if (provider === "fincra") {
+                const { default: fincra } = await import("./fincra.service");
+                const quote = direction === "send"
+                    ? await fincra.quote({ sourceCurrency: "NGN", destinationCurrency: cur, amount: cur === "UGX" || cur === "TZS" || cur === "XAF" || cur === "XOF" ? 10_000 : 100, action: "receive", transactionType: "disbursement", paymentDestination: cur === "ZAR" ? "bank_account" : "mobile_money_wallet" })
+                    : await fincra.quote({ sourceCurrency: cur, destinationCurrency: "NGN", amount: 100, action: "send", transactionType: "conversion", paymentDestination: "fliqpay_wallet" });
+                return Number(quote?.sourceAmount) > 0 ? { ok: true, note: "Fincra priced it" } : { ok: false, note: "Fincra didn't return a price" };
+            }
+        } catch (error: any) {
+            logger.warn("Provider check failed", { provider, direction, currency: cur, error: error?.message });
+            return { ok: false, note: String(error?.message || "The provider didn't answer").slice(0, 160) };
+        }
+        return { ok: false, note: "Unknown provider" };
+    }
+
+    /** For the admin screen: every currency, which providers can do it, and what's chosen */
+    async catalog() {
+        const { routes } = await platformSettingsService.getOperations();
+        const rows: Array<{
+            key: string; direction: Direction; currency: string; country: string | null;
+            options: Array<{ provider: Provider; label: string; usable: boolean }>;
+            defaultProvider: Provider | null;
+            chosen: { main: Provider; backup?: Provider } | null;
+            effective: Provider | null;
+        }> = [];
+        for (const direction of ["send", "receive"] as const) {
+            for (const currency of routableCurrencies(direction)) {
+                for (const country of [null, ...(MULTI_COUNTRY_CURRENCIES[currency] ?? [])]) {
+                    const key = routeKey(direction, currency, country);
+                    rows.push({
+                        key, direction, currency, country,
+                        options: PROVIDERS.filter((p) => supports(p, direction, currency)).map((p) => ({ provider: p, label: PROVIDER_LABELS[p], usable: this.usable(p) })),
+                        defaultProvider: defaultProvider(direction, currency),
+                        chosen: routes?.[key] ?? null,
+                        effective: await this.providerFor(direction, currency, country),
+                    });
+                }
+            }
+        }
+        return { rows, providers: PROVIDERS.map((p) => ({ provider: p, label: PROVIDER_LABELS[p], usable: this.usable(p), send: CAPABILITIES[p].send, receive: CAPABILITIES[p].receive })) };
+    }
+}
+
+export default new ProviderRoutesService();

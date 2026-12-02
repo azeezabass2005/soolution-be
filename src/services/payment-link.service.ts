@@ -37,6 +37,7 @@ import { approvedBusinessName } from "./business-name.service";
 import { limitProblem } from "../common/pricing";
 import platformSettingsService from "./platform-settings.service";
 import { pausedError } from "../middlewares/operations.middleware";
+import providerRoutesService from "./provider-routes.service";
 import fincraService from "./fincra.service";
 
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -128,13 +129,14 @@ class PaymentLinkService {
         // nor one whose receiving is off or kept to beta users
         await currencyAccessService.assertRouteOn(userId, "receive", data.currency, data.country);
         await featuresService.assertReceive((await userRepository.findById(userId)) ?? { id: userId }, data.currency);
-        // YellowCard collects every currency except GHS and needs the owner's KYC details
-        if (data.currency !== "GHS") await identityService.assertTransferDetails(userId);
+        // YellowCard needs the owner's KYC details; Fincra's GHS checkout doesn't
+        const viaFincra = await this.viaFincra(data.currency, data.country);
+        if (!viaFincra) await identityService.assertTransferDetails(userId);
         // Fincra's GHS checkout takes whole cedis
-        if (data.currency === "GHS" && data.amount !== undefined && !Number.isInteger(data.amount)) {
+        if (viaFincra && data.amount !== undefined && !Number.isInteger(data.amount)) {
             throw badRequest("GHS links are in whole cedis. Enter an amount without pesewas.", { issues: [{ path: "amount", message: "Use a whole number" }] });
         }
-        if (data.currency === "GHS" && data.amount !== undefined) {
+        if (viaFincra && data.amount !== undefined) {
             const problem = limitProblem(await ghsRateService.limits("receive"), data.amount, "GHS");
             if (problem) throw badRequest(problem, { issues: [{ path: "amount", message: problem }] });
         }
@@ -274,6 +276,11 @@ class PaymentLinkService {
         return link.active && owner.status === "active" && (owner.freeze ?? "none") !== "account" && (owner.tier ?? USER_TIER.UNVERIFIED) >= USER_TIER.INDIVIDUAL;
     }
 
+    /** Whether this currency's receives go through Fincra (GHS by default) rather than YellowCard */
+    private async viaFincra(currency: string, country?: string | null): Promise<boolean> {
+        return (await providerRoutesService.providerFor("receive", currency, ycCountryFor(currency, country) ?? country)) === "fincra";
+    }
+
     /** What the payer sees. Only the owner's name; nothing else about their account. */
     async getPublic(slug: string) {
         const { link, owner } = await this.findPayable(slug);
@@ -300,7 +307,7 @@ class PaymentLinkService {
             /** Why it can't be paid, so the page can say so */
             unavailableReason: used ? "used" : !link.active ? "off" : paused ? "paused" : payable ? null : "unavailable",
             /** The per-payment minimum and maximum (0 = none), so a payer typing the amount knows the range */
-            limits: link.currency === "GHS" ? await ghsRateService.limits("receive") : { min: 0, max: 0 },
+            limits: (await this.viaFincra(link.currency, link.country)) ? await ghsRateService.limits("receive") : { min: 0, max: 0 },
         };
     }
 
@@ -312,7 +319,7 @@ class PaymentLinkService {
      */
     private async payMethods(currency: string, linkCountry?: string | null): Promise<("momo" | "bank")[]> {
         const fallback: ("momo" | "bank")[] = PAYMENT_LINK_MOMO_ONLY.includes(currency) ? ["momo"] : ["momo", "bank"];
-        if (currency === "GHS" || !CURRENCY_COUNTRY[currency]) return fallback;
+        if (!CURRENCY_COUNTRY[currency] || (await this.viaFincra(currency, linkCountry))) return fallback;
         try {
             const config = await yellowCardService.getCountryConfig(ycCountryFor(currency, linkCountry), currency);
             if (!config.receive) return [];
@@ -347,7 +354,7 @@ class PaymentLinkService {
         const amount = link.amount ?? input.amount;
         if (!amount) throw badRequest("Enter the amount you're paying", { issues: [{ path: "amount", message: "Enter an amount" }] });
         // The per-payment range applies to whoever typed the amount; a payer can be told it
-        if (link.currency === "GHS" && !link.amount) {
+        if (!link.amount && (await this.viaFincra(link.currency, link.country))) {
             const problem = limitProblem(await ghsRateService.limits("receive"), amount, "GHS");
             if (problem) throw badRequest(problem.replace("you can do in one transaction", "this link accepts in one payment"), { issues: [{ path: "amount", message: problem }] });
         }
@@ -395,7 +402,7 @@ class PaymentLinkService {
             phone: input.payerPhone,
         };
 
-        if (link.currency === "GHS") {
+        if (await this.viaFincra(link.currency, link.country)) {
             // Fincra's checkout page takes the payment; the payer comes back here after
             return this.transactionService.createGhsCollectionTransaction({
                 amount,

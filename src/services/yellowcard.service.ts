@@ -541,7 +541,18 @@ class YellowCardService {
         unavailable: Record<string, string>;
     }> {
         const unavailable: Record<string, string> = {};
-        const configs = await Promise.all(YELLOWCARD_FLOW_CURRENCIES.map((currency) =>
+        // GHS is listed each way an admin has routed it through YellowCard (Fincra by default)
+        // (if the settings can't be read, GHS stays on its default route, Fincra)
+        const ghsWays = { send: false, receive: false };
+        try {
+            const { default: routes } = await import("./provider-routes.service");
+            ghsWays.send = (await routes.providerFor("send", "GHS")) === "yellowcard";
+            ghsWays.receive = (await routes.providerFor("receive", "GHS")) === "yellowcard";
+        } catch (error: any) {
+            logger.warn("YellowCard: couldn't read provider routes; GHS stays with its default", { error: error?.message });
+        }
+        const currencies: string[] = [...YELLOWCARD_FLOW_CURRENCIES, ...(ghsWays.send || ghsWays.receive ? ["GHS"] : [])];
+        const configs = await Promise.all(currencies.map((currency) =>
             this.getCountryConfig(CURRENCY_COUNTRY[currency], currency).catch((error: any) => {
                 const reason = error?.response?.data?.message || error?.ycError?.message || error?.message || "YellowCard could not be reached";
                 unavailable[currency] = `${error?.response?.status ? `${error.response.status}: ` : ""}${reason}`;
@@ -558,7 +569,8 @@ class YellowCardService {
         const extras = (await Promise.all(Object.entries(MULTI_COUNTRY_CURRENCIES).flatMap(([currency, countries]) =>
             countries.slice(1).map((country) => this.extraMarketConfig(country, currency)))))
             .filter((c): c is YellowCardCountryConfig => !!c);
-        const all = [...usable, ...extras];
+        // GHS only the way(s) routed here
+        const all = [...usable, ...extras].map((c) => (c.currency === "GHS" ? { ...c, send: c.send && ghsWays.send, receive: c.receive && ghsWays.receive } : c));
         const market = (c: YellowCardCountryConfig, flow: "send" | "receive"): YellowCardMarket => ({ currency: c.currency, country: String(c.country).toUpperCase(), channels: c.channels?.[flow] ?? c.channelTypes });
         const send = all.filter((c) => c.send);
         const receive = all.filter((c) => c.receive);

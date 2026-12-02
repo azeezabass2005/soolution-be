@@ -74,7 +74,7 @@ class GhsRateService {
 
     /** The admin's per-transaction limits for a direction, in GHS */
     async limits(direction: RateDirection): Promise<TxLimits> {
-        return (await platformSettingsService.pairPricing(direction, ghsPair(direction)))?.limits ?? { ...NO_LIMITS };
+        return (await platformSettingsService.pairPricing(direction, ghsPair(direction), null, "fincra"))?.limits ?? { ...NO_LIMITS };
     }
 
     /** Throws GhsLimitError when `ghsAmount` is outside the admin's per-transaction limits */
@@ -87,7 +87,7 @@ class GhsRateService {
     async price(direction: RateDirection, ghsAmount: number): Promise<GhsPrice> {
         const { providerRate } = await this.getUserFacingRate("NGN", "GHS", direction);
         // The admin's band for this amount, if there is one (its fees, and its buffer when set)
-        const rules = rulesForAmount(await platformSettingsService.pairPricing(direction, ghsPair(direction)), ghsAmount);
+        const rules = rulesForAmount(await platformSettingsService.pairPricing(direction, ghsPair(direction), null, "fincra"), ghsAmount);
         const userRate = applyRateRule(rules?.rate, providerRate, direction);
         const fees = pairFees(rules, ghsAmount, userRate);
         return {
@@ -115,7 +115,7 @@ class GhsRateService {
     async quoteRate(source: string, destination: string, amount: number) {
         const direction: RateDirection = source === "GHS" ? "receive" : "send";
         const { providerRate, userRate: baseRate } = await this.getUserFacingRate(source, destination, direction);
-        const pairRules = await platformSettingsService.pairPricing(direction, ghsPair(direction));
+        const pairRules = await platformSettingsService.pairPricing(direction, ghsPair(direction), null, "fincra");
         // The band for this amount (in GHS: for naira in, roughly what it buys at the pair's own rate)
         const rules = rulesForAmount(pairRules, source === "GHS" ? amount : amount / baseRate);
         const userRate = applyRateRule(rules?.rate, providerRate, direction);
