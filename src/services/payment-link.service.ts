@@ -308,6 +308,8 @@ class PaymentLinkService {
             unavailableReason: used ? "used" : !link.active ? "off" : paused ? "paused" : payable ? null : "unavailable",
             /** The per-payment minimum and maximum (0 = none), so a payer typing the amount knows the range */
             limits: (await this.viaFincra(link.currency, link.country)) ? await ghsRateService.limits("receive") : { min: 0, max: 0 },
+            /** Paid on Fincra's checkout page (GHS by default): whole units, mobile money, confirmed after */
+            checkout: await this.viaFincra(link.currency, link.country),
         };
     }
 

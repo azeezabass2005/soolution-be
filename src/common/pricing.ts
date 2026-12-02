@@ -334,6 +334,12 @@ export function parsePricing(input: any, current: PricingConfig): PricingConfig 
         if (typeof input[op] !== "object") throw new PricingError(`${op} must be an object`);
         for (const [pair, src] of Object.entries<any>(input[op])) {
             if (!PAIR.test(pair)) throw new PricingError(`${op}: "${pair}" isn't a currency pair like NGN-GHS (or NGN-XOF-BF for one country, NGN-GHS@fincra for one provider)`);
+            // A provider's own pricing can be removed (the currency's pricing applies again)
+            if (src === null) {
+                if (!pair.includes("@")) throw new PricingError(`${op}: only a provider's own pricing (like NGN-GHS@fincra) can be removed`);
+                delete next[op][pair];
+                continue;
+            }
             const base: Partial<FxPricing> = current[op][pair] ?? { providerFee: ZERO_FEE, platformFee: ZERO_FEE, rate: ZERO_RATE, feeCurrency: foreignOf(pair), limits: NO_LIMITS };
             const feeCurrency = String(src?.feeCurrency ?? base.feeCurrency ?? "NGN").toUpperCase();
             if (feeCurrency !== "NGN" && feeCurrency !== foreignOf(pair)) {

@@ -47,7 +47,8 @@ class AdminPlatformSettingsController extends BaseController {
 
     private async yellowCardRates(_req: Request, res: Response, next: NextFunction) {
         try {
-            const results = await Promise.all(YELLOWCARD_FLOW_CURRENCIES.map((c) => ycRateService.explain(c).catch(() => null)));
+            // GHS too, for pricing GHS through YellowCard when an admin routes it there
+            const results = await Promise.all([...YELLOWCARD_FLOW_CURRENCIES, "GHS"].map((c) => ycRateService.explain(c).catch(() => null)));
             return this.sendSuccess(res, { currencies: results.filter(Boolean) });
         } catch (error) {
             return next(error);

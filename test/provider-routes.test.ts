@@ -69,5 +69,9 @@ describe("provider routes (saved)", () => {
         expect((await platformSettingsService.pairPricing("send", "NGN-GHS", null, "yellowcard"))?.providerFee.percent).toBe(2);
         expect((await platformSettingsService.pairPricing("send", "NGN-GHS", null, "fincra"))?.providerFee.percent).toBe(1);
         expect((await platformSettingsService.pairPricing("send", "NGN-GHS"))?.providerFee.percent).toBe(1);
+        // Removing the provider's own price brings the currency's back
+        await platformSettingsService.updateSettings({ pricing: { send: { "NGN-GHS@yellowcard": null } } }, adminId);
+        expect((await platformSettingsService.pairPricing("send", "NGN-GHS", null, "yellowcard"))?.providerFee.percent).toBe(1);
+        await expect(platformSettingsService.updateSettings({ pricing: { send: { "NGN-GHS": null } } }, adminId)).rejects.toThrow("only a provider's own pricing");
     });
 });
