@@ -78,6 +78,13 @@ interface EnvConfig {
     MAIL_FALLBACK_FROM: string;
     /** Most campaign emails sent per day through the backup, so it stays free for sign-in codes */
     MAIL_BULK_DAILY_LIMIT: string;
+    /** The sender details every email must carry (ZeptoMail terms) */
+    COMPANY_LEGAL_NAME: string;
+    COMPANY_ADDRESS: string;
+    SUPPORT_EMAIL: string;
+    SUPPORT_PHONE: string;
+    /** Where complaints / abuse reports go */
+    COMPLAINTS_EMAIL: string;
     EMAIL_TEMPLATES_PATH: string;
     ADMIN_EMAILS: string;
     ADMIN_PHONE_NUMBERS: string;
@@ -249,6 +256,11 @@ const loadEnvConfig = (): EnvConfig => {
         MAIL_FALLBACK_PASSWORD: process.env.MAIL_FALLBACK_PASSWORD || '',
         MAIL_FALLBACK_FROM: process.env.MAIL_FALLBACK_FROM || '',
         MAIL_BULK_DAILY_LIMIT: process.env.MAIL_BULK_DAILY_LIMIT || '300',
+        COMPANY_LEGAL_NAME: process.env.COMPANY_LEGAL_NAME || 'Soolution Technologies Ltd.',
+        COMPANY_ADDRESS: process.env.COMPANY_ADDRESS || '8 Osapaul Street, Thomas Estate, Ajah, Lagos State, Nigeria',
+        SUPPORT_EMAIL: process.env.SUPPORT_EMAIL || 'support@solutionpay.co',
+        SUPPORT_PHONE: process.env.SUPPORT_PHONE || '',
+        COMPLAINTS_EMAIL: process.env.COMPLAINTS_EMAIL || process.env.SUPPORT_EMAIL || 'support@solutionpay.co',
         EMAIL_TEMPLATES_PATH: process.env.EMAIL_TEMPLATES_PATH || '',
         ADMIN_EMAILS: process.env.ADMIN_EMAILS || 'azeezabass2005@gmail.com',
         ADMIN_PHONE_NUMBERS: process.env.ADMIN_PHONE_NUMBERS || "+2349160649124",

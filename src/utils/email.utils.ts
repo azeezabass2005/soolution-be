@@ -4,6 +4,7 @@ import { scrubNotification } from './provider-names.utils';
 import {
     attachmentsBlock, button, callout, codeBlock, emailLayout, escapeHtml, eyebrow, greeting, heading,
     htmlToText, paragraph, removeEmoji, renderMessage, signoff, SIGNOFF_MARKER, splitTitle, startsWithGreeting, stripEmoji, toneFromTitle,
+    senderDetailsText,
 } from './email-layout';
 
 /**
@@ -338,7 +339,7 @@ class EmailService {
                 to: Array.isArray(to) ? to.join(', ') : to,
                 subject: stripEmoji(subject),
                 html: emailHtml ? removeEmoji(emailHtml) : emailHtml,
-                text: emailText ? stripEmoji(emailText) : emailText,
+                text: emailText ? `${stripEmoji(emailText)}\n\n--\n${senderDetailsText()}` : emailText,
                 cc: cc ? (Array.isArray(cc) ? cc.join(', ') : cc) : undefined,
                 bcc: bcc ? (Array.isArray(bcc) ? bcc.join(', ') : bcc) : undefined,
                 attachments,

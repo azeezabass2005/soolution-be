@@ -268,6 +268,26 @@ export const attachmentsBlock = (attachments: EmailAttachmentSummary[]): string 
  * a public URL). EMAIL_LOGO_URL overrides it, e.g. for a CDN copy. The alt
  * text, styled like the old wordmark, shows if images are blocked.
  */
+/** The same sender details for the plain-text part */
+export const senderDetailsText = (): string =>
+    [
+        `Solution Pay is operated by ${config.COMPANY_LEGAL_NAME}, ${config.COMPANY_ADDRESS}.`,
+        `Contact us: ${[config.SUPPORT_EMAIL, config.SUPPORT_PHONE].filter(Boolean).join(" · ")}`,
+        `Report abuse or make a complaint: ${config.COMPLAINTS_EMAIL}`,
+    ].join("\n");
+
+/** Who sent this and how to reach them: required in every email by our email provider's terms */
+const senderDetails = (): string => {
+    const line = (html: string) => `<p style="margin:0;font-family:${F.sans};font-size:11px;line-height:1.6;color:${C.dim};">${html}</p>`;
+    const mail = (address: string) => `<a href="mailto:${escapeHtml(address)}" style="color:${C.dim};text-decoration:underline;">${escapeHtml(address)}</a>`;
+    const contact = [mail(config.SUPPORT_EMAIL), config.SUPPORT_PHONE ? `<a href="tel:${escapeHtml(config.SUPPORT_PHONE.replace(/\s/g, ""))}" style="color:${C.dim};text-decoration:underline;">${escapeHtml(config.SUPPORT_PHONE)}</a>` : ""].filter(Boolean).join(" · ");
+    return [
+        line(`Solution Pay is operated by ${escapeHtml(config.COMPANY_LEGAL_NAME)}, ${escapeHtml(config.COMPANY_ADDRESS)}.`),
+        line(`Contact us: ${contact}`),
+        line(`Report abuse or make a complaint: ${mail(config.COMPLAINTS_EMAIL)}`),
+    ].join("");
+};
+
 const emailLogoUrl = (): string =>
     process.env.EMAIL_LOGO_URL || `${config.FRONTEND_URL.replace(/\/+$/, "")}/assets/images/logo-wide-email.png`;
 // logo-wide-email.png is the dark logo with a thin white outline, so it stays
@@ -319,7 +339,8 @@ export const emailLayout = ({ title, preheader, content }: { title: string; preh
                     <tr>
                         <td align="center" style="padding:24px 12px 0 12px;">
                             <p style="margin:0 0 6px 0;font-family:${F.mono};font-size:11px;line-height:1.6;letter-spacing:0.04em;color:${C.dim};">© ${year} Solution Pay · Empowering businesses to expand globally</p>
-                            <p style="margin:0;font-family:${F.sans};font-size:12px;line-height:1.6;color:${C.dim};">You're receiving this email because of activity on your Solution Pay account.</p>
+                            <p style="margin:0 0 10px 0;font-family:${F.sans};font-size:12px;line-height:1.6;color:${C.dim};">You're receiving this email because of activity on your Solution Pay account.</p>
+                            ${senderDetails()}
                         </td>
                     </tr>
                 </table>
