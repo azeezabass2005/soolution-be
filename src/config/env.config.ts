@@ -259,7 +259,7 @@ const loadEnvConfig = (): EnvConfig => {
         COMPANY_LEGAL_NAME: process.env.COMPANY_LEGAL_NAME || 'Soolution Technologies Ltd.',
         COMPANY_ADDRESS: process.env.COMPANY_ADDRESS || '8 Osapaul Street, Thomas Estate, Ajah, Lagos State, Nigeria',
         SUPPORT_EMAIL: process.env.SUPPORT_EMAIL || 'support@solutionpay.co',
-        SUPPORT_PHONE: process.env.SUPPORT_PHONE || '',
+        SUPPORT_PHONE: process.env.SUPPORT_PHONE || '+234 816 003 0330',
         COMPLAINTS_EMAIL: process.env.COMPLAINTS_EMAIL || process.env.SUPPORT_EMAIL || 'support@solutionpay.co',
         EMAIL_TEMPLATES_PATH: process.env.EMAIL_TEMPLATES_PATH || '',
         ADMIN_EMAILS: process.env.ADMIN_EMAILS || 'azeezabass2005@gmail.com',

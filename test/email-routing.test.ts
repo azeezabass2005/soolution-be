@@ -65,6 +65,7 @@ describe("Sender details (ZeptoMail terms)", () => {
             expect(part).toContain("Soolution Technologies Ltd.");
             expect(part).toContain("8 Osapaul Street, Thomas Estate, Ajah, Lagos State, Nigeria");
             expect(part).toContain("support@solutionpay.co");
+            expect(part).toContain("+234 816 003 0330");
             expect(part).toContain("Report abuse or make a complaint");
         }
     });
