@@ -55,7 +55,7 @@ const ONE_PERCENT = { providerFee: { percent: 1, fixed: 0, min: 0, cap: 0 }, pla
 
 const route = async (routes: Record<string, unknown>) => {
     const admin = await createUser({ role: ROLE_MAP.ADMIN as any });
-    await platformSettingsService.updateSettings({ operations: { routes }, pricing: { send: { "NGN-KES@fincra": ONE_PERCENT, "NGN-ZAR@fincra": ONE_PERCENT } } }, admin.id);
+    await platformSettingsService.updateSettings({ operations: { routes }, pricing: { send: { "NGN-KES@f": ONE_PERCENT, "NGN-ZAR@f": ONE_PERCENT } } }, admin.id);
 };
 
 const send = (userId: string, currency = "KES", country = "KE", destination: Record<string, unknown> = { accountType: "momo", accountName: "Wanjiku Kamau", accountNumber: "0712345678", network: "M-Pesa" }, amount = 1_000) =>

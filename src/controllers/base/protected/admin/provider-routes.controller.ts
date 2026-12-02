@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import BaseController from "../../base-controller";
 import RoleMiddleware from "../../../../middlewares/role.middleware";
 import providerRoutesService from "../../../../services/provider-routes.service";
-import { PROVIDERS, type Provider } from "../../../../common/provider-routes";
+import { toProvider } from "../../../../common/provider-routes";
 import errorResponseMessage, { ErrorSeverity } from "../../../../common/messages/error-response-message";
 
 /**
@@ -27,12 +27,14 @@ class AdminProviderRoutesController extends BaseController {
         });
         this.router.post("/check", async (req: Request, res: Response, next: NextFunction) => {
             try {
-                const { provider, direction, currency, country } = req.body ?? {};
-                if (!PROVIDERS.includes(provider) || !["send", "receive"].includes(direction) || !/^[A-Z]{3}$/i.test(String(currency ?? ""))) {
+                const { direction, currency, country } = req.body ?? {};
+                // A provider code (y, f, o) or name
+                const provider = toProvider(req.body?.provider);
+                if (!provider || !["send", "receive"].includes(direction) || !/^[A-Z]{3}$/i.test(String(currency ?? ""))) {
                     throw errorResponseMessage.createError(400, "Pick a provider, a direction and a currency", ErrorSeverity.LOW);
                 }
                 const cc = country && /^[A-Z]{2}$/i.test(String(country)) ? String(country).toUpperCase() : null;
-                this.sendSuccess(res, await providerRoutesService.check(provider as Provider, direction, String(currency).toUpperCase(), cc));
+                this.sendSuccess(res, await providerRoutesService.check(provider, direction, String(currency).toUpperCase(), cc));
             } catch (error) {
                 next(error);
             }

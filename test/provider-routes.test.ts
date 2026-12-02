@@ -5,6 +5,7 @@ import { createUser } from "./helpers/fixtures";
 import platformSettingsService from "../src/services/platform-settings.service";
 import providerRoutesService from "../src/services/provider-routes.service";
 import { ROLE_MAP } from "../src/common/constant";
+import { redactProviders } from "../src/middlewares/provider-redaction.middleware";
 
 describe("provider routes (rules)", () => {
     it("keeps today's routes when nothing is chosen: GHS through Fincra, the rest through YellowCard", () => {
@@ -58,19 +59,24 @@ describe("provider routes (saved)", () => {
         // Receiving GHS is untouched
         await expect(providerRoutesService.assertUses("fincra", "receive", "GHS")).resolves.toBeUndefined();
         const table = await providerRoutesService.table();
-        expect(table["send:GHS"]).toBe("yellowcard");
-        expect(table["receive:GHS"]).toBe("fincra");
-        expect(table["send:XOF-BF"]).toBe("yellowcard");
+        expect(table["send:GHS"]).toBe("y");
+        expect(table["receive:GHS"]).toBe("f");
+        expect(table["send:XOF-BF"]).toBe("y");
+        // Codes, not partner names: nothing for the privacy filter to change, so customers and staff get the routes intact
+        expect(redactProviders(table)).toEqual({ body: table, hits: [] });
+        const catalog = await providerRoutesService.catalog();
+        expect(redactProviders(catalog).hits).toEqual([]);
+        expect(catalog.rows.find((r) => r.key === "send:GHS")?.chosen).toEqual({ main: "y" });
     });
 
     it("prices a pair for one provider before the general price", async () => {
         const fee = (percent: number) => ({ providerFee: { percent, fixed: 0, min: 0, cap: 0 }, platformFee: { percent: 0, fixed: 0, min: 0, cap: 0 }, rate: { percent: 1, fixed: 0 }, feeCurrency: "GHS", limits: { min: 0, max: 0 } });
-        await platformSettingsService.updateSettings({ pricing: { send: { "NGN-GHS": fee(1), "NGN-GHS@yellowcard": fee(2) } } }, adminId);
+        await platformSettingsService.updateSettings({ pricing: { send: { "NGN-GHS": fee(1), "NGN-GHS@y": fee(2) } } }, adminId);
         expect((await platformSettingsService.pairPricing("send", "NGN-GHS", null, "yellowcard"))?.providerFee.percent).toBe(2);
         expect((await platformSettingsService.pairPricing("send", "NGN-GHS", null, "fincra"))?.providerFee.percent).toBe(1);
         expect((await platformSettingsService.pairPricing("send", "NGN-GHS"))?.providerFee.percent).toBe(1);
         // Removing the provider's own price brings the currency's back
-        await platformSettingsService.updateSettings({ pricing: { send: { "NGN-GHS@yellowcard": null } } }, adminId);
+        await platformSettingsService.updateSettings({ pricing: { send: { "NGN-GHS@y": null } } }, adminId);
         expect((await platformSettingsService.pairPricing("send", "NGN-GHS", null, "yellowcard"))?.providerFee.percent).toBe(1);
         await expect(platformSettingsService.updateSettings({ pricing: { send: { "NGN-GHS": null } } }, adminId)).rejects.toThrow("only a provider's own pricing");
     });

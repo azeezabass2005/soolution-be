@@ -128,8 +128,13 @@ export const NO_LIMITS: TxLimits = { min: 0, max: 0 };
 /** The foreign currency of a pair: "NGN-GHS" and "GHS-NGN" both give "GHS" */
 export const foreignOf = (pair: string) => pair.split("@")[0].split("-").find((c) => c !== "NGN") ?? "NGN";
 
-/** A pair key priced for one provider: "NGN-GHS@yellowcard" */
-export const providerPair = (pair: string, provider: string) => `${pair}@${provider}`;
+/**
+ * A pair key priced for one provider, by its code: "NGN-GHS@y" (YellowCard),
+ * "@f" Fincra, "@o" OGateway. Codes, not names: keys naming a partner are
+ * hidden from staff who aren't super admins.
+ */
+const PRICING_CODE: Record<string, string> = { yellowcard: "y", fincra: "f", ogateway: "o", y: "y", f: "f", o: "o" };
+export const providerPair = (pair: string, provider: string) => `${pair}@${PRICING_CODE[provider] ?? provider}`;
 
 /** Defaults: Fincra's published pricing passed on, nothing extra for SolutionPay */
 export const DEFAULT_PRICING: PricingConfig = {
@@ -294,7 +299,7 @@ function tiersRule(value: any, path: string): PriceTier[] {
  * "NGN-GHS", or with a country for a currency several share: "NGN-XOF-BF"
  * (Burkina Faso), and either priced for one provider only: "NGN-GHS@yellowcard"
  */
-const PAIR = /^[A-Z]{3}-[A-Z]{3}(-[A-Z]{2})?(@(yellowcard|fincra|ogateway))?$/;
+const PAIR = /^[A-Z]{3}-[A-Z]{3}(-[A-Z]{2})?(@[yfo])?$/;
 
 /** A complete, checked config from admin input; anything left out keeps `current` */
 export function parsePricing(input: any, current: PricingConfig): PricingConfig {
@@ -333,10 +338,10 @@ export function parsePricing(input: any, current: PricingConfig): PricingConfig 
         if (input[op] === undefined) continue;
         if (typeof input[op] !== "object") throw new PricingError(`${op} must be an object`);
         for (const [pair, src] of Object.entries<any>(input[op])) {
-            if (!PAIR.test(pair)) throw new PricingError(`${op}: "${pair}" isn't a currency pair like NGN-GHS (or NGN-XOF-BF for one country, NGN-GHS@fincra for one provider)`);
+            if (!PAIR.test(pair)) throw new PricingError(`${op}: "${pair}" isn't a currency pair like NGN-GHS (or NGN-XOF-BF for one country, NGN-GHS@f for one provider)`);
             // A provider's own pricing can be removed (the currency's pricing applies again)
             if (src === null) {
-                if (!pair.includes("@")) throw new PricingError(`${op}: only a provider's own pricing (like NGN-GHS@fincra) can be removed`);
+                if (!pair.includes("@")) throw new PricingError(`${op}: only a provider's own pricing (like NGN-GHS@f) can be removed`);
                 delete next[op][pair];
                 continue;
             }

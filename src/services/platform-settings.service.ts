@@ -4,8 +4,7 @@ import logger from "../utils/logger.utils";
 import { DEFAULT_TIER_DAILY_LIMIT_NGN, USER_TIER, UserTier } from "../common/tier.constants";
 import {
     FeeBreakdown, FeePricing, FundingFeeBreakdown, FundingPricing, FxPricing, NO_LIMITS, PricingConfig, ZERO_FEE, ZERO_RATE,
-    applyRateRule, parsePricing, priceFees, priceFunding, withDefaults,
-} from "../common/pricing";
+    applyRateRule, parsePricing, priceFees, priceFunding, withDefaults, providerPair } from "../common/pricing";
 import { mergeOperations, withOperationDefaults, type OperationsConfig } from "../common/operations";
 import { YELLOWCARD_FLOW_CURRENCIES } from "../common/payment-link.constants";
 
@@ -205,8 +204,8 @@ class PlatformSettingsService {
         // then the country's (e.g. NGN-XOF-BF) and the currency's for any provider
         const market = country ? `${pair}-${String(country).toUpperCase()}` : null;
         const keys = [
-            provider && market ? `${market}@${provider}` : null,
-            provider ? `${pair}@${provider}` : null,
+            provider && market ? providerPair(market, provider) : null,
+            provider ? providerPair(pair, provider) : null,
             market,
             pair,
         ];

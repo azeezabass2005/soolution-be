@@ -2514,7 +2514,7 @@ class TransactionService {
      * before; other currencies by the country's dialling code (mobile money)
      * or Fincra's bank list (bank), checked against what Fincra pays there.
      */
-    private fincraPayoutTarget = async (currency: string, country: string, destination: { accountType: 'momo' | 'bank'; accountNumber: string; network?: string; bank?: string }) => {
+    private fincraPayoutTarget = async (currency: string, country: string, destination: { accountType: 'momo' | 'bank'; accountNumber: string; network?: string; bank?: string; bankName?: string }) => {
         if (currency === 'GHS') return this.ghsPayoutTarget(destination);
         const ways = FINCRA_PAYOUT_WAYS[currency];
         const isMomo = destination.accountType !== 'bank';
@@ -2542,8 +2542,11 @@ class TransactionService {
         if (!wanted) throw errorResponseMessage.createError(400, "Choose the recipient's bank", ErrorSeverity.LOW);
         if (!/^[0-9A-Za-z]{5,24}$/.test(number)) throw errorResponseMessage.createError(400, "Enter a valid account number", ErrorSeverity.LOW);
         const banks = await fincraService.listBanks(country, currency, 'bank_account');
+        // By Fincra's code or SWIFT, else by name (a saved beneficiary may carry another provider's code and the bank's name)
+        const byName = String(destination.bankName || '').trim();
         const bank = banks.find((b) => b.code.toUpperCase() === wanted || (b.swiftCode || '').toUpperCase() === wanted || b.name.toUpperCase() === wanted)
-            || banks.find((b) => canonicalBankKey(b.name) === canonicalBankKey(wanted));
+            || banks.find((b) => canonicalBankKey(b.name) === canonicalBankKey(wanted))
+            || (byName ? banks.find((b) => canonicalBankKey(b.name) === canonicalBankKey(byName)) : undefined);
         if (!bank) throw errorResponseMessage.createError(400, "We don't recognise that bank. Choose it from the list.", ErrorSeverity.LOW);
         return {
             accountNumber: number,

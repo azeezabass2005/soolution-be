@@ -4,7 +4,7 @@ import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-re
 import { CURRENCY_COUNTRY, MULTI_COUNTRY_CURRENCIES } from "../common/payment-link.constants";
 import logger from "../utils/logger.utils";
 import {
-    CAPABILITIES, PROVIDERS, PROVIDER_LABELS, defaultProvider, pickRoute, routableCurrencies, routeKey, supports,
+    CAPABILITIES, PROVIDERS, PROVIDER_CODE, PROVIDER_LABELS, defaultProvider, pickRoute, routableCurrencies, routeKey, supports,
     type Direction, type Provider,
 } from "../common/provider-routes";
 
@@ -47,14 +47,18 @@ class ProviderRoutesService {
         );
     }
 
-    /** Every currency's provider, each way (CFA countries separately), for the app to pick the right flow */
-    async table(): Promise<Record<string, Provider | null>> {
-        const out: Record<string, Provider | null> = {};
+    /**
+     * Every currency's provider, each way (CFA countries separately), for the
+     * app to pick the right flow, as provider codes (customers never see names)
+     */
+    async table(): Promise<Record<string, string | null>> {
+        const out: Record<string, string | null> = {};
+        const code = (p: Provider | null) => (p ? PROVIDER_CODE[p] : null);
         for (const direction of ["send", "receive"] as const) {
             for (const currency of routableCurrencies(direction)) {
-                out[routeKey(direction, currency)] = await this.providerFor(direction, currency);
+                out[routeKey(direction, currency)] = code(await this.providerFor(direction, currency));
                 for (const country of MULTI_COUNTRY_CURRENCIES[currency] ?? []) {
-                    out[routeKey(direction, currency, country)] = await this.providerFor(direction, currency, country);
+                    out[routeKey(direction, currency, country)] = code(await this.providerFor(direction, currency, country));
                 }
             }
         }
@@ -92,15 +96,20 @@ class ProviderRoutesService {
         return { ok: false, note: "Unknown provider" };
     }
 
-    /** For the admin screen: every currency, which providers can do it, and what's chosen */
+    /**
+     * For the admin screen: every currency, which providers can do it, and
+     * what's chosen. Providers as codes (y, f, o): staff who aren't super
+     * admins never see partner names in responses; the screen labels them.
+     */
     async catalog() {
         const { routes } = await platformSettingsService.getOperations();
+        const code = (p: Provider | null | undefined) => (p ? PROVIDER_CODE[p] : null);
         const rows: Array<{
             key: string; direction: Direction; currency: string; country: string | null;
-            options: Array<{ provider: Provider; label: string; usable: boolean }>;
-            defaultProvider: Provider | null;
-            chosen: { main: Provider; backup?: Provider } | null;
-            effective: Provider | null;
+            options: Array<{ provider: string; usable: boolean }>;
+            defaultProvider: string | null;
+            chosen: { main: string; backup?: string } | null;
+            effective: string | null;
         }> = [];
         for (const direction of ["send", "receive"] as const) {
             for (const currency of routableCurrencies(direction)) {
@@ -108,15 +117,15 @@ class ProviderRoutesService {
                     const key = routeKey(direction, currency, country);
                     rows.push({
                         key, direction, currency, country,
-                        options: PROVIDERS.filter((p) => supports(p, direction, currency)).map((p) => ({ provider: p, label: PROVIDER_LABELS[p], usable: this.usable(p) })),
-                        defaultProvider: defaultProvider(direction, currency),
-                        chosen: routes?.[key] ?? null,
-                        effective: await this.providerFor(direction, currency, country),
+                        options: PROVIDERS.filter((p) => supports(p, direction, currency)).map((p) => ({ provider: PROVIDER_CODE[p], usable: this.usable(p) })),
+                        defaultProvider: code(defaultProvider(direction, currency)),
+                        chosen: routes?.[key] ? { main: PROVIDER_CODE[routes[key].main], ...(routes[key].backup ? { backup: PROVIDER_CODE[routes[key].backup!] } : {}) } : null,
+                        effective: code(await this.providerFor(direction, currency, country)),
                     });
                 }
             }
         }
-        return { rows, providers: PROVIDERS.map((p) => ({ provider: p, label: PROVIDER_LABELS[p], usable: this.usable(p), send: CAPABILITIES[p].send, receive: CAPABILITIES[p].receive })) };
+        return { rows, providers: PROVIDERS.map((p) => ({ provider: PROVIDER_CODE[p], usable: this.usable(p), send: CAPABILITIES[p].send, receive: CAPABILITIES[p].receive })) };
     }
 }
 

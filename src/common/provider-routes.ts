@@ -13,6 +13,21 @@ export const PROVIDERS = ["yellowcard", "fincra", "ogateway"] as const;
 export type Provider = (typeof PROVIDERS)[number];
 export type Direction = "send" | "receive";
 
+/**
+ * Short codes for providers wherever they leave the server or name a stored
+ * key (routes for the app, provider pricing "NGN-GHS@y"): customers and
+ * non-super-admin staff never see partner names (provider-redaction), and a
+ * code passes through untouched.
+ */
+export const PROVIDER_CODE: Record<Provider, string> = { yellowcard: "y", fincra: "f", ogateway: "o" };
+const BY_CODE: Record<string, Provider> = { y: "yellowcard", f: "fincra", o: "ogateway" };
+/** A provider from its code or its name; undefined for anything else */
+export const toProvider = (value: unknown): Provider | undefined => {
+    const v = String(value ?? "").trim().toLowerCase();
+    if (BY_CODE[v]) return BY_CODE[v];
+    return (PROVIDERS as readonly string[]).includes(v) ? (v as Provider) : undefined;
+};
+
 export const PROVIDER_LABELS: Record<Provider, string> = {
     yellowcard: "YellowCard",
     fincra: "Fincra",
@@ -80,15 +95,15 @@ export function mergeRoutes(current: RoutesConfig, patch: unknown): RoutesConfig
             delete next[key];
             continue;
         }
-        const v = value as Partial<RouteChoice>;
-        const main = String(v?.main ?? "") as Provider;
-        if (!PROVIDERS.includes(main)) throw new RoutesError(`Pick a provider for ${key}`);
+        const v = value as Partial<Record<"main" | "backup", unknown>>;
+        const main = toProvider(v?.main) as Provider;
+        if (!main) throw new RoutesError(`Pick a provider for ${key}`);
         if (!supports(main, direction, currency)) throw new RoutesError(`${PROVIDER_LABELS[main]} can't ${direction} ${currency}`);
         const backupRaw = v?.backup ? String(v.backup) : "";
         let backup: Provider | undefined;
         if (backupRaw) {
-            if (!PROVIDERS.includes(backupRaw as Provider)) throw new RoutesError(`Unknown backup provider for ${key}`);
-            backup = backupRaw as Provider;
+            backup = toProvider(backupRaw);
+            if (!backup) throw new RoutesError(`Unknown backup provider for ${key}`);
             if (backup === main) throw new RoutesError(`The backup for ${key} must be a different provider`);
             if (!supports(backup, direction, currency)) throw new RoutesError(`${PROVIDER_LABELS[backup]} can't ${direction} ${currency}`);
         }

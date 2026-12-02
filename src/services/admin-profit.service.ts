@@ -173,7 +173,7 @@ class AdminProfitService {
                     // over amount + Fincra's fee from the pricing rules.
                     let unitRate = n(d?.providerRate);
                     if (!(unitRate > 0) && units > 0) {
-                        const rules = pricing.send[`NGN-${t.currency}@fincra`] ?? pricing.send[`NGN-${t.currency}`];
+                        const rules = pricing.send[`NGN-${t.currency}@f`] ?? pricing.send[`NGN-${t.currency}`];
                         const feeGhs = rules?.feeCurrency && rules.feeCurrency !== "NGN" ? applyFeeRule(rules.providerFee, units) : 0;
                         unitRate = cost / (units + feeGhs);
                     }

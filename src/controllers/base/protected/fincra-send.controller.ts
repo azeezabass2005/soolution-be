@@ -8,6 +8,7 @@ import { validateCreateYellowCardTransaction } from "../../../validators/z-yello
 import { ycCountryFor } from "../../../common/payment-link.constants";
 import { FINCRA_PAYOUT_WAYS } from "../../../services/fincra.service";
 import errorResponseMessage, { ErrorSeverity } from "../../../common/messages/error-response-message";
+import logger from "../../../utils/logger.utils";
 
 /**
  * Sends through Fincra for currencies an admin routes there (KES, UGX, TZS,
@@ -36,7 +37,14 @@ class FincraSendController extends BaseController {
                 const amount = req.query.amount !== undefined ? parseFloat(String(req.query.amount)) : 1;
                 if (!isFinite(amount) || amount <= 0) throw errorResponseMessage.createError(400, "amount must be a positive number", ErrorSeverity.LOW);
                 const asked = typeof req.query.country === "string" && /^[A-Za-z]{2}$/.test(req.query.country) ? req.query.country.toUpperCase() : null;
-                const price = await fincraRateService.price("send", currency, amount, asked ? ycCountryFor(currency, asked) : null);
+                let price: Awaited<ReturnType<typeof fincraRateService.price>>;
+                try {
+                    price = await fincraRateService.price("send", currency, amount, asked ? ycCountryFor(currency, asked) : null);
+                } catch (error: any) {
+                    // The partner's own error stays in the log; the user gets something to act on
+                    logger.warn("Fincra quote failed", { currency, error: error?.message });
+                    throw errorResponseMessage.createError(503, `We couldn't get the NGN→${currency} rate right now. Please try again in a few minutes.`, ErrorSeverity.MEDIUM, { code: "RATE_UNAVAILABLE" });
+                }
                 this.sendSuccess(res, {
                     from: "NGN", to: currency, direction: "send", amount,
                     providerRate: price.providerRate,
@@ -73,7 +81,9 @@ class FincraSendController extends BaseController {
                         accountType: isBank ? "bank" : "momo",
                         accountName: String(body.destination.accountName),
                         accountNumber: String(body.destination.accountNumber),
-                        ...(isBank ? { bank: body.destination.bankCode || body.destination.network || body.destination.bankName } : { network: body.destination.network }),
+                        ...(isBank
+                            ? { bank: body.destination.bankCode || body.destination.network || body.destination.bankName, bankName: body.destination.bankName }
+                            : { network: body.destination.network }),
                     },
                     idempotencyKey,
                 }, user.id));
