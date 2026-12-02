@@ -98,6 +98,7 @@ import ycRateService, { type YcPrice } from "./yc-rate.service";
 import currencyAccessService from "./currency-access.service";
 import fincraRateService, { FincraLimitError, type FincraPrice } from "./fincra-rate.service";
 import providerRoutesService from "./provider-routes.service";
+import providerHealthService from "./provider-health.service";
 import inboxService from "./inbox.service";
 import payoutHoldsService from "./payout-holds.service";
 import { limitProblem } from "../common/pricing";
@@ -1288,6 +1289,8 @@ class TransactionService {
             });
         }
         logger.warn("Payout waiting for provider funds", { provider, transactionId: transaction.id, reference: transaction.reference, reason });
+        // New payments in this currency go to the backup provider for a while (when the admin set one)
+        providerHealthService.pause(provider, "send", String(transaction.currency || ""), `Balance too low: ${reason}`);
     };
 
     public submitYellowCardSend = async (ctx: YcSendContext, kycPerson: any, transaction: any, transactionDetails: any) => {

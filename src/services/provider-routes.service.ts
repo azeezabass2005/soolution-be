@@ -3,6 +3,7 @@ import platformSettingsService from "./platform-settings.service";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
 import { CURRENCY_COUNTRY, MULTI_COUNTRY_CURRENCIES } from "../common/payment-link.constants";
 import logger from "../utils/logger.utils";
+import providerHealthService from "./provider-health.service";
 import {
     CAPABILITIES, PROVIDERS, PROVIDER_CODE, PROVIDER_LABELS, defaultProvider, pickRoute, routableCurrencies, routeKey, supports,
     type Direction, type Provider,
@@ -23,9 +24,14 @@ class ProviderRoutesService {
         }
     }
 
+    /**
+     * The route for a new payment. A provider that just ran short of funds for
+     * this currency gives way to the backup (when one is set); with no backup
+     * it carries on as before.
+     */
     async resolve(direction: Direction, currency: string, country?: string | null) {
         const { routes } = await platformSettingsService.getOperations();
-        return pickRoute(routes ?? {}, direction, currency, country, (p) => this.usable(p));
+        return pickRoute(routes ?? {}, direction, currency, country, (p) => this.usable(p) && !providerHealthService.pausedUntil(p, direction, currency));
     }
 
     /** The provider a new payment should use */
@@ -110,6 +116,7 @@ class ProviderRoutesService {
             defaultProvider: string | null;
             chosen: { main: string; backup?: string } | null;
             effective: string | null;
+            paused: Array<{ provider: string; until: string }>;
         }> = [];
         for (const direction of ["send", "receive"] as const) {
             for (const currency of routableCurrencies(direction)) {
@@ -121,6 +128,11 @@ class ProviderRoutesService {
                         defaultProvider: code(defaultProvider(direction, currency)),
                         chosen: routes?.[key] ? { main: PROVIDER_CODE[routes[key].main], ...(routes[key].backup ? { backup: PROVIDER_CODE[routes[key].backup!] } : {}) } : null,
                         effective: code(await this.providerFor(direction, currency, country)),
+                        // Providers sitting out after running short of funds (new payments use the backup)
+                        paused: PROVIDERS.filter((p) => supports(p, direction, currency))
+                            .map((p) => ({ p, pause: providerHealthService.pausedUntil(p, direction, currency) }))
+                            .filter((x) => !!x.pause)
+                            .map((x) => ({ provider: PROVIDER_CODE[x.p], until: x.pause!.until.toISOString() })),
                     });
                 }
             }

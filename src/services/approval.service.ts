@@ -7,6 +7,7 @@ import userRepository from "../repositories/user.repository";
 import { SYSTEM_ACCOUNT_CODES, TRANSACTION_STATUS, WEBHOOK_PROVIDER, fincraPayoutInflightCode } from "../common/constant";
 import type { TransactionStatus } from "../types/enums";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
+import providerHealthService from "./provider-health.service";
 import logger from "../utils/logger.utils";
 
 const gone = () => errorResponseMessage.createError(409, "Someone has already decided this one, or it no longer exists.", ErrorSeverity.LOW);
@@ -90,7 +91,12 @@ class ApprovalService {
             try {
                 // The system retries as "nobody" (all zeros); an admin pressing Retry is recorded as them
                 const result = await this.approve(hold.id, by === "system" ? "00000000-0000-0000-0000-000000000000" : by);
-                if (result.outcome === "approved") sent += 1;
+                if (result.outcome === "approved") {
+                    sent += 1;
+                    // The provider has funds again: new payments go back to it
+                    const provider = hold.payload?.provider === "fincra" ? "fincra" : "yellowcard";
+                    if (hold.currency) providerHealthService.clear(provider, "send", hold.currency);
+                }
                 else if (result.outcome === "waiting") { waiting += 1; break; } // still short: the rest will be too
             } catch (error: any) {
                 logger.warn("Retrying a payout waiting for funds failed", { holdId: hold.id, error: error?.message });

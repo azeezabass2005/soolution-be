@@ -5,6 +5,7 @@ import { createUser } from "./helpers/fixtures";
 import platformSettingsService from "../src/services/platform-settings.service";
 import providerRoutesService from "../src/services/provider-routes.service";
 import { ROLE_MAP } from "../src/common/constant";
+import providerHealthService, { PAUSE_MS } from "../src/services/provider-health.service";
 import { redactProviders } from "../src/middlewares/provider-redaction.middleware";
 
 describe("provider routes (rules)", () => {
@@ -67,6 +68,24 @@ describe("provider routes (saved)", () => {
         const catalog = await providerRoutesService.catalog();
         expect(redactProviders(catalog).hits).toEqual([]);
         expect(catalog.rows.find((r) => r.key === "send:GHS")?.chosen).toEqual({ main: "y" });
+    });
+
+    it("sends new payments to the backup while the main is short of funds, and only when a backup is set", async () => {
+        await platformSettingsService.updateSettings({ operations: { routes: { "send:KES": { main: "y", backup: "f" } } } }, adminId);
+        expect((await providerRoutesService.table())["send:KES"]).toBe("y");
+        providerHealthService.pause("yellowcard", "send", "KES", "Balance too low");
+        expect((await providerRoutesService.table())["send:KES"]).toBe("f");
+        // Both are still accepted (a form opened before the switch goes through)
+        await expect(providerRoutesService.assertUses("yellowcard", "send", "KES")).resolves.toBeUndefined();
+        // No backup for UGX: a short main stays the route
+        providerHealthService.pause("yellowcard", "send", "UGX", "Balance too low");
+        expect((await providerRoutesService.table())["send:UGX"]).toBe("y");
+        providerHealthService.clear("yellowcard", "send", "KES");
+        expect((await providerRoutesService.table())["send:KES"]).toBe("y");
+        // A pause ends by itself
+        providerHealthService.pause("yellowcard", "send", "KES", "x", Date.now() - PAUSE_MS - 1);
+        expect(providerHealthService.pausedUntil("yellowcard", "send", "KES")).toBeNull();
+        providerHealthService.clear("yellowcard", "send", "UGX");
     });
 
     it("prices a pair for one provider before the general price", async () => {
