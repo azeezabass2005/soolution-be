@@ -37,6 +37,7 @@ import { approvedBusinessName } from "./business-name.service";
 import { limitProblem } from "../common/pricing";
 import platformSettingsService from "./platform-settings.service";
 import { pausedError } from "../middlewares/operations.middleware";
+import providerRateService from "./provider-rate.service";
 import providerRoutesService from "./provider-routes.service";
 import fincraService from "./fincra.service";
 
@@ -129,15 +130,16 @@ class PaymentLinkService {
         // nor one whose receiving is off or kept to beta users
         await currencyAccessService.assertRouteOn(userId, "receive", data.currency, data.country);
         await featuresService.assertReceive((await userRepository.findById(userId)) ?? { id: userId }, data.currency);
-        // YellowCard needs the owner's KYC details; Fincra's GHS checkout doesn't
-        const viaFincra = await this.viaFincra(data.currency, data.country);
-        if (!viaFincra) await identityService.assertTransferDetails(userId);
+        // YellowCard needs the owner's KYC details; Fincra's GHS checkout and OGateway don't
+        const provider = await this.receiveProvider(data.currency, data.country);
+        const viaFincra = provider === "fincra";
+        if (provider === "yellowcard") await identityService.assertTransferDetails(userId);
         // Fincra's GHS checkout takes whole cedis
         if (viaFincra && data.amount !== undefined && !Number.isInteger(data.amount)) {
             throw badRequest("GHS links are in whole cedis. Enter an amount without pesewas.", { issues: [{ path: "amount", message: "Use a whole number" }] });
         }
-        if (viaFincra && data.amount !== undefined) {
-            const problem = limitProblem(await ghsRateService.limits("receive"), data.amount, "GHS");
+        if (provider !== "yellowcard" && data.amount !== undefined) {
+            const problem = limitProblem(await this.receiveLimits(provider, data.currency), data.amount, data.currency);
             if (problem) throw badRequest(problem, { issues: [{ path: "amount", message: problem }] });
         }
 
@@ -276,9 +278,21 @@ class PaymentLinkService {
         return link.active && owner.status === "active" && (owner.freeze ?? "none") !== "account" && (owner.tier ?? USER_TIER.UNVERIFIED) >= USER_TIER.INDIVIDUAL;
     }
 
-    /** Whether this currency's receives go through Fincra (GHS by default) rather than YellowCard */
+    /** Which provider takes this currency's receives: Fincra for GHS by default, YellowCard for the rest, or OGateway when routed there */
+    private async receiveProvider(currency: string, country?: string | null) {
+        return (await providerRoutesService.providerFor("receive", currency, ycCountryFor(currency, country) ?? country)) ?? "yellowcard";
+    }
+
+    /** Whether this currency's receives go through Fincra's GHS checkout */
     private async viaFincra(currency: string, country?: string | null): Promise<boolean> {
-        return (await providerRoutesService.providerFor("receive", currency, ycCountryFor(currency, country) ?? country)) === "fincra";
+        return (await this.receiveProvider(currency, country)) === "fincra";
+    }
+
+    /** The per-payment range for receiving a currency through Fincra or OGateway (YellowCard's apply when paying) */
+    private async receiveLimits(provider: string, currency: string) {
+        if (provider === "fincra") return ghsRateService.limits("receive");
+        if (provider === "ogateway") return providerRateService.limits("receive", currency, null, "ogateway");
+        return { min: 0, max: 0 };
     }
 
     /** What the payer sees. Only the owner's name; nothing else about their account. */
@@ -307,7 +321,7 @@ class PaymentLinkService {
             /** Why it can't be paid, so the page can say so */
             unavailableReason: used ? "used" : !link.active ? "off" : paused ? "paused" : payable ? null : "unavailable",
             /** The per-payment minimum and maximum (0 = none), so a payer typing the amount knows the range */
-            limits: (await this.viaFincra(link.currency, link.country)) ? await ghsRateService.limits("receive") : { min: 0, max: 0 },
+            limits: await this.receiveLimits(await this.receiveProvider(link.currency, link.country), link.currency),
             /** Paid on Fincra's checkout page (GHS by default): whole units, mobile money, confirmed after */
             checkout: await this.viaFincra(link.currency, link.country),
         };
@@ -322,6 +336,8 @@ class PaymentLinkService {
     private async payMethods(currency: string, linkCountry?: string | null): Promise<("momo" | "bank")[]> {
         const fallback: ("momo" | "bank")[] = PAYMENT_LINK_MOMO_ONLY.includes(currency) ? ["momo"] : ["momo", "bank"];
         if (!CURRENCY_COUNTRY[currency] || (await this.viaFincra(currency, linkCountry))) return fallback;
+        // OGateway collects by mobile money only
+        if ((await this.receiveProvider(currency, linkCountry)) === "ogateway") return ["momo"];
         try {
             const config = await yellowCardService.getCountryConfig(ycCountryFor(currency, linkCountry), currency);
             if (!config.receive) return [];
@@ -356,8 +372,9 @@ class PaymentLinkService {
         const amount = link.amount ?? input.amount;
         if (!amount) throw badRequest("Enter the amount you're paying", { issues: [{ path: "amount", message: "Enter an amount" }] });
         // The per-payment range applies to whoever typed the amount; a payer can be told it
-        if (!link.amount && (await this.viaFincra(link.currency, link.country))) {
-            const problem = limitProblem(await ghsRateService.limits("receive"), amount, "GHS");
+        const provider = await this.receiveProvider(link.currency, link.country);
+        if (!link.amount && provider !== "yellowcard") {
+            const problem = limitProblem(await this.receiveLimits(provider, link.currency), amount, link.currency);
             if (problem) throw badRequest(problem.replace("you can do in one transaction", "this link accepts in one payment"), { issues: [{ path: "amount", message: problem }] });
         }
         if (input.method === "bank" && PAYMENT_LINK_MOMO_ONLY.includes(link.currency)) {
@@ -422,6 +439,18 @@ class PaymentLinkService {
             }, owner.id);
         }
 
+        // OGateway: the payer approves a prompt on their phone
+        if ((await this.receiveProvider(link.currency, link.country)) === "ogateway") {
+            return this.transactionService.createOGatewayCollectionTransaction({
+                amount,
+                fromCurrency: link.currency,
+                toCurrency: "NGN",
+                destination: { accountName: input.momoName || payer.name, accountNumber: input.momoNumber, accountType: "momo", network: input.momoNetwork },
+                paymentLinkId,
+                payer,
+            }, owner.id);
+        }
+
         const isMomo = input.method === "momo";
         // Same as the dashboard's receive form: the owner is YellowCard's KYC
         // recipient and the payer's wallet or bank is the destination.
@@ -457,6 +486,8 @@ class PaymentLinkService {
                     await this.transactionService.pollGhsStatus(transaction.id);
                 } else if (transaction.detailType === DETAIL_TYPE.YELLOWCARD) {
                     await this.transactionService.pollYellowCardCollectionStatus(transaction.id);
+                } else if (transaction.detailType === DETAIL_TYPE.OGATEWAY) {
+                    await this.transactionService.pollOGatewayStatus(transaction.id);
                 }
             } catch (error: any) {
                 // Keep reporting the last known status; the webhook will catch up

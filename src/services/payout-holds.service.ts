@@ -10,7 +10,7 @@ import logger from "../utils/logger.utils";
 import attentionService from "./attention.service";
 import { hasPermission } from "../common/permissions";
 
-export type HoldKind = "yellowcard_send" | "ghs_send" | "withdrawal";
+export type HoldKind = "yellowcard_send" | "ghs_send" | "ogateway_send" | "withdrawal";
 export type PayoutHold = typeof payoutHolds.$inferSelect;
 
 const formatNgn = (n: number) => `₦${n.toLocaleString("en-NG", { maximumFractionDigits: 2 })}`;

@@ -292,7 +292,7 @@ export const payoutHolds = pgTable(
     "payout_holds",
     {
         id: id(),
-        kind: text("kind").$type<"yellowcard_send" | "ghs_send" | "withdrawal">().notNull(),
+        kind: text("kind").$type<"yellowcard_send" | "ghs_send" | "ogateway_send" | "withdrawal">().notNull(),
         user: uuid("user_id").notNull().references(() => users.id),
         transactionId: uuid("transaction_id"),
         walletTransactionId: uuid("wallet_transaction_id"),

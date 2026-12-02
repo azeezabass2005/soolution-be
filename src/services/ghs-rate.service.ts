@@ -86,8 +86,8 @@ class GhsRateService {
     /** The full price of sending or receiving `ghsAmount` GHS */
     async price(direction: RateDirection, ghsAmount: number): Promise<GhsPrice> {
         // Priced like every Fincra currency (one implementation)
-        const { default: fincraRateService } = await import("./fincra-rate.service");
-        const { currency: _c, amount: _a, ...price } = await fincraRateService.price(direction, "GHS", ghsAmount);
+        const { default: providerRateService } = await import("./provider-rate.service");
+        const { currency: _c, amount: _a, ...price } = await providerRateService.price(direction, "GHS", ghsAmount);
         return { ...price, ghsAmount };
     }
 

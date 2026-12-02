@@ -49,8 +49,9 @@ export const CAPABILITIES: Record<Provider, Record<Direction, readonly string[]>
         receive: ["GHS"],
     },
     ogateway: {
-        send: [],
-        receive: [],
+        // Mobile money, from our prefunded GHS and KES wallets at OGateway
+        send: ["GHS", "KES"],
+        receive: ["GHS", "KES"],
     },
 };
 

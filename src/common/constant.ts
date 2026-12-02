@@ -102,7 +102,8 @@ export const ycPaymentInflightCode = (currency: string): string => `YC_PAYMENT_I
 export const ycCollectionInflightCode = (currency: string): string => `YC_COLLECTION_INFLIGHT_${currency}`;
 
 // OGateway account codes (Ghana instant send + receive only, for now).
-export const OG_CURRENCIES = ['GHS'] as const;
+/** OGateway pays out and collects these from our prefunded wallets there */
+export const OG_CURRENCIES = ['GHS', 'KES'] as const;
 export const ogCashAccountCode = (currency: string): string => `CASH_OGATEWAY_${currency}`;
 export const ogPaymentInflightCode = (currency: string): string => `OGATEWAY_PAYMENT_INFLIGHT_${currency}`;
 export const ogCollectionInflightCode = (currency: string): string => `OGATEWAY_COLLECTION_INFLIGHT_${currency}`;

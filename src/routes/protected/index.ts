@@ -38,6 +38,7 @@ import adminMarketingController from "../../controllers/base/protected/admin/mar
 import pushController from "../../controllers/base/protected/push.controller";
 import providerRoutesController from "../../controllers/base/protected/provider-routes.controller";
 import fincraSendController from "../../controllers/base/protected/fincra-send.controller";
+import ogatewayPaymentsController from "../../controllers/base/protected/ogateway-payments.controller";
 import adminProviderRoutesController from "../../controllers/base/protected/admin/provider-routes.controller";
 import adminReceiveHoldsController from "../../controllers/base/protected/admin/receive-holds.controller";
 import supportController from "../../controllers/base/protected/support.controller";
@@ -101,6 +102,7 @@ protectedRouter.use(`${path}/admin/marketing`, adminMarketingController);
 protectedRouter.use(`${path}/push`, pushController);
 protectedRouter.use(`${path}/routes`, providerRoutesController);
 protectedRouter.use(`${path}/fincra`, fincraSendController);
+protectedRouter.use(`${path}/ogw`, ogatewayPaymentsController);
 protectedRouter.use(`${path}/admin/provider-routes`, adminProviderRoutesController);
 protectedRouter.use(`${path}/admin/receive-holds`, adminReceiveHoldsController);
 protectedRouter.use(`${path}/admin/support`, adminSupportController);

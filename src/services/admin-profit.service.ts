@@ -153,8 +153,23 @@ class AdminProfitService {
                     }
                     continue;
                 }
-                // GHS sends (Fincra or manual), and other currencies Fincra paid out
-                const fincraSend = t.detailType === "fincra" && t.currency !== "NGN";
+                // OGateway receives: the currency landed in our wallet there, worth OGateway's rate per unit
+                if (t.detailType === "ogateway" && t.currency === "NGN" && kinds.includes("receive")) {
+                    const credited = n(d?.fromAmount);
+                    const gross = credited + fee;
+                    const units = n(t.amount);
+                    const unitValue = n(d?.providerRate);
+                    const userRate = units > 0 && gross > 0 ? rate(gross / units) : null;
+                    if (!(units > 0 && unitValue > 0)) {
+                        out.push({ ...this.base(t, "receive"), feeNgn: fee, spreadNgn: null, profitNgn: null, userRate, providerRate: null, note: "Rate not recorded" });
+                        continue;
+                    }
+                    const profit = r2(units * unitValue - credited);
+                    out.push({ ...this.base(t, "receive"), feeNgn: fee, spreadNgn: r2(profit - fee), profitNgn: profit, userRate, providerRate: rate(unitValue), volumeNgn: r2(gross) });
+                    continue;
+                }
+                // GHS sends (Fincra or manual), and other currencies Fincra or OGateway paid out
+                const fincraSend = (t.detailType === "fincra" || t.detailType === "ogateway") && t.currency !== "NGN";
                 if (t.fromCurrency === "NGN" && (t.currency === "GHS" || fincraSend) && kinds.includes("send")) {
                     const charged = n(d?.fromAmount);
                     const cost = n(d?.providerCost);

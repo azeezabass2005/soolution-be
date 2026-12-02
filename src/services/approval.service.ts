@@ -4,7 +4,7 @@ import identityService from "./identity.service";
 import transactionRepository from "../repositories/transaction.repository";
 import transactionDetailRepository from "../repositories/transaction-detail.repository";
 import userRepository from "../repositories/user.repository";
-import { SYSTEM_ACCOUNT_CODES, TRANSACTION_STATUS, WEBHOOK_PROVIDER, fincraPayoutInflightCode } from "../common/constant";
+import { SYSTEM_ACCOUNT_CODES, TRANSACTION_STATUS, WEBHOOK_PROVIDER, fincraPayoutInflightCode, ogPaymentInflightCode } from "../common/constant";
 import type { TransactionStatus } from "../types/enums";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
 import providerHealthService from "./provider-health.service";
@@ -73,6 +73,9 @@ class ApprovalService {
                 await transactionDetailRepository.updateByTransactionId(hold.transactionId!, { ycSequenceId: ctx.sequenceId });
             }
             await transactions.submitYellowCardSend(ctx, kycPerson, transaction, details);
+        } else if (hold.kind === "ogateway_send") {
+            // Each try gets its own reference at OGateway (submitOGatewayPayout sets it)
+            await transactions.submitOGatewayPayout(ctx, transaction, details);
         } else {
             await transactions.submitGhsPayout(ctx, transaction, details);
         }
@@ -94,7 +97,7 @@ class ApprovalService {
                 if (result.outcome === "approved") {
                     sent += 1;
                     // The provider has funds again: new payments go back to it
-                    const provider = hold.payload?.provider === "fincra" ? "fincra" : "yellowcard";
+                    const provider = hold.payload?.provider === "fincra" ? "fincra" : hold.payload?.provider === "ogateway" ? "ogateway" : "yellowcard";
                     if (hold.currency) providerHealthService.clear(provider, "send", hold.currency);
                 }
                 else if (result.outcome === "waiting") { waiting += 1; break; } // still short: the rest will be too
@@ -123,6 +126,8 @@ class ApprovalService {
             await transactionDetailRepository.updateByTransactionId(hold.transactionId!, hold.kind === "yellowcard_send" ? { ycStatus: "failed" } as any : { providerStatus: "failed" });
             await walletSendService.refund(hold.walletTransactionId!, `Rejected: ${reason}`, hold.kind === "yellowcard_send"
                 ? { feeAmount: Number(hold.payload.ctx?.feeAmount) || 0, providerAccountCode: SYSTEM_ACCOUNT_CODES.YC_FLOAT_NGN, externalRef: { provider: WEBHOOK_PROVIDER.YELLOWCARD, id: hold.reference } }
+                : hold.kind === "ogateway_send"
+                ? { providerAccountCode: ogPaymentInflightCode(String(hold.payload.ctx?.currency || hold.currency)), externalRef: { provider: WEBHOOK_PROVIDER.OGATEWAY, id: hold.reference } }
                 // A Fincra payout's own currency (older holds are all GHS)
                 : { providerAccountCode: fincraPayoutInflightCode(String(hold.payload.ctx?.currency || "GHS")), externalRef: { provider: WEBHOOK_PROVIDER.FINCRA, id: hold.reference } });
         }

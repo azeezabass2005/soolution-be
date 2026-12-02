@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import BaseController from "../base-controller";
 import TransactionService from "../../../services/transaction.service";
 import transactionLimitService from "../../../services/transaction-limit.service";
-import fincraRateService from "../../../services/fincra-rate.service";
+import providerRateService from "../../../services/provider-rate.service";
 import TransactionRateLimitMiddleware from "../../../middlewares/transaction-rate-limit.middleware";
 import { validateCreateYellowCardTransaction } from "../../../validators/z-yellowcard-transaction";
 import { ycCountryFor } from "../../../common/payment-link.constants";
@@ -37,9 +37,9 @@ class FincraSendController extends BaseController {
                 const amount = req.query.amount !== undefined ? parseFloat(String(req.query.amount)) : 1;
                 if (!isFinite(amount) || amount <= 0) throw errorResponseMessage.createError(400, "amount must be a positive number", ErrorSeverity.LOW);
                 const asked = typeof req.query.country === "string" && /^[A-Za-z]{2}$/.test(req.query.country) ? req.query.country.toUpperCase() : null;
-                let price: Awaited<ReturnType<typeof fincraRateService.price>>;
+                let price: Awaited<ReturnType<typeof providerRateService.price>>;
                 try {
-                    price = await fincraRateService.price("send", currency, amount, asked ? ycCountryFor(currency, asked) : null);
+                    price = await providerRateService.price("send", currency, amount, asked ? ycCountryFor(currency, asked) : null);
                 } catch (error: any) {
                     // The partner's own error stays in the log; the user gets something to act on
                     logger.warn("Fincra quote failed", { currency, error: error?.message });

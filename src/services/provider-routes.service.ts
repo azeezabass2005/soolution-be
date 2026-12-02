@@ -95,6 +95,11 @@ class ProviderRoutesService {
                     : await fincra.quote({ sourceCurrency: cur, destinationCurrency: "NGN", amount: 100, action: "send", transactionType: "conversion", paymentDestination: "fliqpay_wallet" });
                 return Number(quote?.sourceAmount) > 0 ? { ok: true, note: "Fincra priced it" } : { ok: false, note: "Fincra didn't return a price" };
             }
+            if (provider === "ogateway") {
+                const { default: og } = await import("./ogateway.service");
+                const rate = await og.ngnPerUnit(cur, direction);
+                return rate > 0 ? { ok: true, note: `OGateway priced it (₦${Math.round(rate * 100) / 100} per ${cur}); payouts come from our ${cur} wallet there` } : { ok: false, note: "OGateway didn't return a rate" };
+            }
         } catch (error: any) {
             logger.warn("Provider check failed", { provider, direction, currency: cur, error: error?.message });
             return { ok: false, note: String(error?.message || "The provider didn't answer").slice(0, 160) };

@@ -5,6 +5,7 @@ import SmileId from "../../../services/smile-id.service";
 import identityService from "../../../services/identity.service";
 import yellowCardService from "../../../services/yellowcard.service";
 import fincraService from "../../../services/fincra.service";
+import ogatewayService from "../../../services/ogateway.service";
 import fincraWebhookService from "../../../services/fincra-webhook.service";
 import logger from "../../../utils/logger.utils";
 import webhookEventService from "../../../services/webhook-event.service";
@@ -29,6 +30,8 @@ class WebhookController extends BaseController {
         // Fincra: NGN deposits, virtual accounts, payouts and GHS payment links.
         // (Paystack and OGateway are no longer used.)
         this.router.post("/fincra", this.fincraCallback.bind(this));
+        // OGateway (GHS and KES mobile money); production's callback URL already points here
+        this.router.post("/ogateway", this.ogatewayCallback.bind(this));
         this.router.post("/spotflow", this.spotflowCallback.bind(this));
     }
 
@@ -187,6 +190,46 @@ class WebhookController extends BaseController {
             res.status(200).json({ received: true });
         } catch (error: any) {
             logger.error("Fincra webhook processing error", { event, error: error?.message || error });
+            if (eventId) await webhookEventService.markFailed(eventId, error);
+            if (!res.headersSent) res.status(500).json({ received: false, error: "Processing failed; please retry" });
+        }
+    }
+
+    /**
+     * OGateway: a payout or collection reached its final state. Signed with
+     * HMAC-SHA512 of the raw body (x-ogateway-signature); processed before
+     * answering, 500 on a failure so OGateway sends it again. Idempotent.
+     */
+    private async ogatewayCallback(req: Request, res: Response): Promise<void> {
+        const rawBody = (req as any).rawBody || JSON.stringify(req.body);
+        const signature = (req.headers["x-ogateway-signature"] as string | undefined) || undefined;
+        const payload = req.body ?? {};
+        const signatureValid = ogatewayService.verifyWebhookSignature(rawBody, signature);
+        const stored = await webhookEventService.record({
+            provider: WEBHOOK_PROVIDER.OGATEWAY,
+            req,
+            payload,
+            signature,
+            signatureValid,
+            event: payload?.status,
+            externalId: payload?.reference_business || payload?.id,
+        });
+        const eventId = stored?.id;
+        if (!signatureValid) {
+            logger.error("OGateway webhook: missing or invalid signature");
+            if (eventId) await webhookEventService.markFailed(eventId, signature ? "invalid signature" : "missing signature");
+            res.status(signature ? 401 : 400).json({ error: signature ? "Invalid signature" : "Missing signature" });
+            return;
+        }
+        try {
+            const result = await this.transactionService.handleOGatewayPayment(payload);
+            if (eventId) {
+                if (result.outcome === "ignored") await webhookEventService.markIgnored(eventId, result.note || "ignored");
+                else await webhookEventService.markProcessed(eventId);
+            }
+            res.status(200).json({ received: true });
+        } catch (error: any) {
+            logger.error("OGateway webhook processing error", { reference: payload?.reference_business, error: error?.message || error });
             if (eventId) await webhookEventService.markFailed(eventId, error);
             if (!res.headersSent) res.status(500).json({ received: false, error: "Processing failed; please retry" });
         }

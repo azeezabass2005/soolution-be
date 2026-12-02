@@ -84,6 +84,8 @@ import {
     fincraCashCode,
     spotflowCashCode,
     fincraPayoutInflightCode,
+    ogCashAccountCode,
+    ogPaymentInflightCode,
 } from "../common/constant";
 import WalletService from "./wallet.service";
 import WalletTransactionService from "./wallet-transaction.service";
@@ -96,7 +98,8 @@ import identityService from "./identity.service";
 import { COUNTRY_DIAL_CODE, CURRENCY_COUNTRY, ycCountryFor } from "../common/payment-link.constants";
 import ycRateService, { type YcPrice } from "./yc-rate.service";
 import currencyAccessService from "./currency-access.service";
-import fincraRateService, { FincraLimitError, type FincraPrice } from "./fincra-rate.service";
+import providerRateService, { FincraLimitError, type FincraPrice } from "./provider-rate.service";
+import ogatewayService, { OGATEWAY_WAYS, OGatewayError, ogOutcome, type OGatewayPayment } from "./ogateway.service";
 import providerRoutesService from "./provider-routes.service";
 import providerHealthService from "./provider-health.service";
 import inboxService from "./inbox.service";
@@ -233,7 +236,8 @@ export interface GhsPayoutContext {
 export const isLowBalanceError = (error: any): boolean => {
     const text = [error?.ycError?.code, error?.ycError?.message, error?.response?.data?.code, error?.response?.data?.message, error?.message, error?.code]
         .filter(Boolean).join(" ");
-    return /insufficient|not enough (funds|balance)|low balance|balance (is )?(too )?low|InsufficientBalance|InsufficientFunds/i.test(text);
+    // OGateway: "You do not have enough in your GHS wallet"
+    return /insufficient|not enough (funds|balance)|not have enough|low balance|balance (is )?(too )?low|InsufficientBalance|InsufficientFunds/i.test(text);
 };
 
 class TransactionService {
@@ -241,7 +245,7 @@ class TransactionService {
     private async checkFincraLimits(currency: string, amount: number, country?: string | null): Promise<void> {
         if (currency === 'GHS') return this.checkGhsLimits('send', amount);
         try {
-            await fincraRateService.assertWithinLimits('send', currency, amount, country);
+            await providerRateService.assertWithinLimits('send', currency, amount, country);
         } catch (err) {
             if (err instanceof FincraLimitError) {
                 throw errorResponseMessage.createError(400, err.message, ErrorSeverity.LOW, { code: "TX_LIMIT" });
@@ -1268,12 +1272,12 @@ class TransactionService {
      * wallet), the team is told once, and it's retried until it goes or an
      * admin decides. A retry that still finds too little goes back to waiting.
      */
-    private waitForLiquidity = async (provider: "yellowcard" | "fincra", kind: "yellowcard_send" | "ghs_send", ctx: any, transaction: any, error: any) => {
+    private waitForLiquidity = async (provider: "yellowcard" | "fincra" | "ogateway", kind: "yellowcard_send" | "ghs_send" | "ogateway_send", ctx: any, transaction: any, error: any) => {
         await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.AWAITING_APPROVAL as TransactionStatus });
         const reason = String(error?.ycError?.message || error?.response?.data?.message || error?.message || "Balance too low").slice(0, 200);
         const existing = await payoutHoldsService.openForTransaction(transaction.id);
         if (existing) {
-            await payoutHoldsService.backToWaiting(existing.id, `Still waiting for funds at ${provider === "fincra" ? "Fincra" : "YellowCard"}: ${reason}`);
+            await payoutHoldsService.backToWaiting(existing.id, `Still waiting for funds at ${provider === "fincra" ? "Fincra" : provider === "ogateway" ? "OGateway" : "YellowCard"}: ${reason}`);
         } else {
             await payoutHoldsService.hold({
                 kind,
@@ -1879,7 +1883,12 @@ class TransactionService {
         logger.info("Large receive held for checks", { transactionId: transaction.id, reference: transaction.reference, ngnAmount, limit });
     };
 
-    private creditWalletFromCollection = async (transaction: Transaction, detail: TransactionDetail) => {
+    private creditWalletFromCollection = async (
+        transaction: Transaction,
+        detail: TransactionDetail,
+        /** Where the money landed (YellowCard's float unless said otherwise) */
+        rail: { cashAccount: string; source: string; provider: string } = { cashAccount: SYSTEM_ACCOUNT_CODES.YC_FLOAT_NGN, source: JOURNAL_SOURCE.YC_COLLECT, provider: WEBHOOK_PROVIDER.YELLOWCARD },
+    ) => {
         const userId = transaction.user;
         // detail.fromAmount is the NET NGN amount credited to the user (fee
         // already deducted). The platform receives the GROSS = net + fee from
@@ -1908,7 +1917,7 @@ class TransactionService {
                 // user's wallet receives the net; the fee lands in FEES_NGN.
                 const userAccountCode = userWalletAccountCode(userId, wallet.currency);
                 const legs: Array<{ accountCode: string; direction: any; amount: number }> = [
-                    { accountCode: SYSTEM_ACCOUNT_CODES.YC_FLOAT_NGN, direction: JOURNAL_DIRECTION.DEBIT, amount: grossNgn },
+                    { accountCode: rail.cashAccount, direction: JOURNAL_DIRECTION.DEBIT, amount: grossNgn },
                     { accountCode: userAccountCode, direction: JOURNAL_DIRECTION.CREDIT, amount: ngnAmount },
                 ];
                 if (feeAmount > 0) {
@@ -1916,10 +1925,10 @@ class TransactionService {
                 }
                 await ledgerService.post({
                     legs,
-                    source: JOURNAL_SOURCE.YC_COLLECT,
+                    source: rail.source as any,
                     reference: transaction.reference,
                     description: `Collection settled — ${transaction.amount} ${transaction.fromCurrency} → ₦${ngnAmount.toFixed(2)} (fee ₦${feeAmount.toFixed(2)})`,
-                    externalRef: { provider: WEBHOOK_PROVIDER.YELLOWCARD, id: transaction.reference },
+                    externalRef: { provider: rail.provider as any, id: transaction.reference },
                     metadata: { fromAmount: transaction.amount, fromCurrency: transaction.fromCurrency, feeAmount, grossNgn },
                     tx,
                 });
@@ -2117,7 +2126,7 @@ class TransactionService {
         await this.checkFincraLimits(currency, amount, routeCountry);
         try {
             // The admin's pricing for NGN→currency: Fincra's rate plus the buffer, and the fees
-            price = await fincraRateService.price('send', currency, amount, routeCountry);
+            price = await providerRateService.price('send', currency, amount, routeCountry);
             ({ providerRate, userRate } = price);
         } catch (err: any) {
             logger.error("Fincra rate lookup failed during payout", { currency, error: err?.message });
@@ -3208,6 +3217,489 @@ class TransactionService {
     };
 
     /** Check a processing GHS transaction with Fincra (the UI, payment-link page and sweeper use this) */
+    // ───────────────────────── OGateway (GHS, KES; mobile money) ─────────────────────────
+    //
+    // Paid out from, and collected into, our prefunded GHS and KES wallets at
+    // OGateway. Money in flight waits in OGATEWAY_PAYMENT_INFLIGHT_<cur>
+    // (booked in NGN); settled payouts draw CASH_OGATEWAY_<cur> down at
+    // OGateway's rate, and the difference to what the user paid is revenue.
+
+    /** "254712345678" for a number typed as 0712345678, +254712345678 or 254712345678 */
+    private intlMobile = (number: string, country: string) => {
+        const dial = (COUNTRY_DIAL_CODE[country] || '').replace('+', '');
+        let digits = String(number || '').replace(/[\s-]+/g, '').replace(/^\+/, '');
+        if (dial && digits.startsWith(dial)) digits = digits.slice(dial.length);
+        if (digits.startsWith('0')) digits = digits.slice(1);
+        if (!dial || !/^\d{7,10}$/.test(digits)) throw errorResponseMessage.createError(400, "Enter a valid mobile money number", ErrorSeverity.LOW);
+        return `${dial}${digits}`;
+    };
+
+    /** The admin's per-transaction limits for OGateway, as a 400 the user can act on */
+    private async checkOGatewayLimits(direction: 'send' | 'receive', currency: string, amount: number): Promise<void> {
+        try {
+            await providerRateService.assertWithinLimits(direction, currency, amount, null, 'ogateway');
+        } catch (err) {
+            if (err instanceof FincraLimitError) throw errorResponseMessage.createError(400, err.message, ErrorSeverity.LOW, { code: "TX_LIMIT" });
+            throw err;
+        }
+    }
+
+    /**
+     * Send NGN → GHS or KES mobile money through OGateway: the wallet pays the
+     * NGN value (at the locked rate) plus the fee, and OGateway pays the
+     * recipient from our wallet in that currency.
+     */
+    public createOGatewayPayoutTransaction = async (
+        currency: string,
+        params: {
+            amount: number;
+            destination: { accountType?: string; accountName: string; accountNumber: string; network?: string };
+            pin: string;
+            idempotencyKey?: string;
+            walletCurrency?: string;
+            [key: string]: unknown;
+        },
+        userId: string,
+    ) => {
+        const purposeOf = paymentReasonOf(params, { required: true });
+        const cur = currency.toUpperCase();
+        const country = CURRENCY_COUNTRY[cur];
+        if (!OGATEWAY_WAYS[cur] || !country) throw errorResponseMessage.createError(400, `${cur} can't be sent this way`, ErrorSeverity.LOW);
+        await currencyAccessService.assertRouteOn(userId, 'send', cur);
+        await providerRoutesService.assertUses('ogateway', 'send', cur);
+        const { destination, idempotencyKey, pin } = params;
+        if (String(destination?.accountType || 'momo').toLowerCase() === 'bank') {
+            throw errorResponseMessage.createError(400, `${cur} goes to mobile money on this route. Choose mobile money.`, ErrorSeverity.LOW);
+        }
+        const amount = Math.round(Number(params.amount) * 100) / 100;
+        if (!(amount > 0)) throw errorResponseMessage.payloadIncorrect("Amount must be a positive number");
+        if (!pin) throw errorResponseMessage.payloadIncorrect("Transaction PIN is required");
+        await this.pinService.verifyPin(userId, pin);
+        const accountName = String(destination.accountName || '').trim();
+        if (!accountName) throw errorResponseMessage.createError(400, "Enter the recipient's name", ErrorSeverity.LOW);
+        const accountNumber = this.intlMobile(destination.accountNumber, country);
+        let network: string;
+        try {
+            network = ogatewayService.networkCode(cur, destination.network || '');
+        } catch (error: any) {
+            throw errorResponseMessage.createError(400, error?.message || "Choose a mobile money network", ErrorSeverity.LOW);
+        }
+        const walletCurrency = walletSendService.resolveWalletCurrency(params.walletCurrency, cur);
+
+        await this.checkOGatewayLimits('send', cur, amount);
+        let price: FincraPrice;
+        try {
+            price = await providerRateService.price('send', cur, amount, null, 'ogateway');
+        } catch (err: any) {
+            logger.error("OGateway rate lookup failed during payout", { currency: cur, error: err?.message });
+            throw errorResponseMessage.createError(400, `We couldn't get the NGN→${cur} exchange rate right now. Please try again in a few minutes.`, ErrorSeverity.HIGH);
+        }
+        const { providerRate, userRate, feeAmount, feePercent } = price;
+        const ngnAmount = price.subtotalNgn;
+        const totalDebit = price.totalNgn;
+        const providerFeePercent = ngnAmount > 0 ? Math.round((price.providerFee / ngnAmount) * 100 * 10_000) / 10_000 : 0;
+        const markupPercent = (await platformSettingsService.pairPricing('send', `NGN-${cur}`, null, 'ogateway'))?.rate.percent ?? 0;
+        // What the currency costs us at OGateway's rate (drawn from our prefunded wallet there)
+        const providerCost = Math.round(amount * providerRate * 100) / 100;
+
+        const { ngnValue: txNgnValue } = await transactionLimitService.assertAllowed(userId, [
+            { amount: totalDebit, currency: 'NGN' },
+            { amount, currency: cur },
+        ]);
+        await walletSendService.assertCanPay(
+            userId,
+            walletCurrency,
+            walletCurrency === 'NGN' ? totalDebit : Math.round((amount + walletSendService.walletFeeFor(amount, feePercent)) * 100) / 100,
+        );
+        if (idempotencyKey) {
+            const duplicate = await this.findDuplicate(idempotencyKey, userId);
+            if (duplicate) return duplicate;
+        }
+
+        const reference = this.generateGhsReference();
+        const { walletTransaction, walletDebit, walletFee } = await walletSendService.charge({
+            userId,
+            walletCurrency,
+            destinationCurrency: cur,
+            destinationAmount: amount,
+            ngnAmount,
+            ngnFee: feeAmount,
+            feePercent,
+            providerAccountCode: ogPaymentInflightCode(cur),
+            source: JOURNAL_SOURCE.OG_SEND,
+            reference,
+            description: `${cur} send — ${amount} ${cur} to ${accountName}`,
+            externalRef: { provider: WEBHOOK_PROVIDER.OGATEWAY, id: reference },
+            metadata: { destinationAmount: amount, destinationCurrency: cur, feeAmount, feePercent, providerFeePercent, markupPercent, providerRate, userRate },
+            walletTxDescription: `Transfer to ${accountName} (${amount} ${cur})`,
+        });
+
+        let transaction: any;
+        let transactionDetails: any;
+        try {
+            transaction = await transactionRepository.create({
+                reason: purposeOf.reason, narration: purposeOf.narration,
+                ngnValue: txNgnValue ?? undefined,
+                user: userId,
+                reference,
+                amount,
+                fromCurrency: 'NGN',
+                currency: cur,
+                detailType: DETAIL_TYPE.OGATEWAY as DetailType,
+                status: TRANSACTION_STATUS.PENDING,
+                initiatedAt: new Date(),
+                lockedRate: userRate,
+                lockedRateFromCurrency: 'NGN',
+                lockedRateToCurrency: cur,
+                lockedRateAt: new Date(),
+            });
+            await walletTransactionRepository.update(walletTransaction.id, { paystackReference: reference, transactionId: transaction.id });
+            if (idempotencyKey) await this.idempotencyService.updateKeyWithTransaction(idempotencyKey, transaction.id);
+            transactionDetails = await transactionDetailRepository.create({
+                transactionId: transaction.id,
+                type: DETAIL_TYPE.OGATEWAY as DetailType,
+                providerReference: reference,
+                providerStatus: 'pending',
+                fromAmount: totalDebit,
+                feeAmount,
+                feePercent,
+                providerCost,
+                providerRate,
+                fundingCurrency: walletCurrency,
+                fundingAmount: walletDebit,
+                fundingFee: walletFee,
+                providerFeePercent,
+                markupPercent,
+                accountName,
+                accountNumber,
+                momoName: accountName,
+                momoNumber: accountNumber,
+                momoNetwork: destination.network,
+                institutionType: 'momo',
+                country,
+            } as any);
+        } catch (dbError: any) {
+            logger.error("Failed to record OGateway payout, refunding wallet", { currency: cur, error: dbError?.message, reference });
+            if (transaction?.id) await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date() });
+            await this.refundOGatewayPayout(walletTransaction.id, walletTransaction.reference, "Transaction record creation failed", cur);
+            throw errorResponseMessage.createError(500, "We couldn't create this transaction. Please try again.", ErrorSeverity.CRITICAL);
+        }
+
+        const ctx = { transactionId: transaction.id, walletTransactionId: walletTransaction.id, walletTxRef: walletTransaction.reference, userId, reference, amount, totalDebit, currency: cur, network, accountName, accountNumber };
+
+        // Over the approval limit: the money stays held and OGateway isn't asked until an admin approves
+        if (await payoutHoldsService.needsApproval(userId, totalDebit)) {
+            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.AWAITING_APPROVAL as TransactionStatus });
+            await payoutHoldsService.hold({
+                kind: "ogateway_send", userId, transactionId: transaction.id, walletTransactionId: walletTransaction.id,
+                reference, amountNgn: totalDebit, amount, currency: cur, recipient: accountName,
+                payload: { ctx },
+            });
+            return { ...transaction, status: TRANSACTION_STATUS.AWAITING_APPROVAL, details: transactionDetails };
+        }
+        return this.submitOGatewayPayout(ctx, transaction, transactionDetails);
+    };
+
+    /** Refund a failed OGateway payout to the wallet that paid for it. Idempotent. */
+    private refundOGatewayPayout = async (walletTransactionId: string, originalRef: string, reason: string, currency: string) => {
+        try {
+            await walletSendService.refund(String(walletTransactionId), reason, {
+                providerAccountCode: ogPaymentInflightCode(currency),
+                externalRef: { provider: WEBHOOK_PROVIDER.OGATEWAY, id: originalRef },
+            });
+        } catch (refundError: any) {
+            logger.error("CRITICAL: OGateway payout refund failed", { walletTransactionId, originalRef, error: refundError?.message });
+        }
+    };
+
+    /**
+     * Asks OGateway to pay a send whose money is already taken. Each try has
+     * its own reference there (a retry after a short balance can't reuse the
+     * refused one); the latest is what its webhook names.
+     */
+    public submitOGatewayPayout = async (ctx: any, transaction: any, transactionDetails: any) => {
+        const currency = String(ctx.currency);
+        const attempt = transactionDetails?.providerStatus && transactionDetails.providerStatus !== 'pending'
+            ? `${ctx.reference}-r${Date.now().toString(36)}`
+            : ctx.reference;
+        if (attempt !== transactionDetails?.providerReference) {
+            await transactionDetailRepository.updateByTransactionId(transaction.id, { providerReference: attempt });
+        }
+        const failAndRefund = async (message: string) => {
+            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date() });
+            await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
+            await this.refundOGatewayPayout(ctx.walletTransactionId, ctx.walletTxRef, "Payment failed", currency);
+            logger.error("OGateway payout rejected", { currency, transactionId: transaction.id, providerMessage: message });
+            throw errorResponseMessage.createError(400, `${providerFailureMessage(message, "send")} Your wallet has not been charged.`, ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED" });
+        };
+
+        try {
+            const payment = await ogatewayService.payoutMobileMoney({
+                reference: attempt,
+                amount: ctx.amount,
+                currency,
+                network: ctx.network,
+                accountName: ctx.accountName,
+                accountNumber: ctx.accountNumber,
+                reason: (transaction.narration || 'Payment').slice(0, 100),
+            });
+            const outcome = ogOutcome(payment.status);
+            await transactionDetailRepository.updateByTransactionId(transaction.id, { providerId: payment.id ? String(payment.id) : undefined, providerStatus: String(payment.status || 'initiated').toLowerCase(), providerPayload: payment as any });
+            await this.claimStatus(transaction, TRANSACTION_STATUS.PROCESSING as TransactionStatus);
+            logger.info("Payout sent to OGateway", { currency, transactionId: transaction.id, reference: attempt, status: payment.status });
+            if (outcome !== 'processing') await this.handleOGatewayPayment({ ...payment, reference_business: attempt });
+            const view = await transactionRepository.findViewById(transaction.id);
+            return view ?? { ...transaction, status: TRANSACTION_STATUS.PROCESSING, details: transactionDetails };
+        } catch (error: any) {
+            if (error?.response_code) throw error;
+            // Short of funds in our wallet there: waits (in progress for the user) until it's topped up
+            if (isLowBalanceError(error)) {
+                await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'waiting_for_funds' });
+                await this.waitForLiquidity("ogateway", "ogateway_send", ctx, transaction, error);
+                return { ...transaction, status: TRANSACTION_STATUS.AWAITING_APPROVAL, details: transactionDetails };
+            }
+            const status = error instanceof OGatewayError ? error.status : undefined;
+            if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) return failAndRefund(error?.message || "Payout request failed");
+            // No answer (network, 5xx): it may have gone through, so it isn't refunded; a person checks it
+            await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'unknown' });
+            await this.claimStatus(transaction, TRANSACTION_STATUS.PROCESSING as TransactionStatus);
+            logger.error("CRITICAL: OGateway payout outcome unknown; check it in OGateway's dashboard", { currency, transactionId: transaction.id, reference: attempt, error: error?.message });
+            const view = await transactionRepository.findViewById(transaction.id);
+            return view ?? { ...transaction, status: TRANSACTION_STATUS.PROCESSING, details: transactionDetails };
+        }
+    };
+
+    /**
+     * Receive GHS or KES by mobile money through OGateway: the payer approves a
+     * prompt on their phone; once OGateway confirms, the user's NGN wallet
+     * gets the amount at the locked rate, less the fee. Same request shape as
+     * YellowCard's collections (destination = the payer's wallet).
+     */
+    public createOGatewayCollectionTransaction = async (
+        params: {
+            amount: number;
+            fromCurrency: string;
+            toCurrency?: string;
+            destination?: { accountName?: string; accountNumber?: string; accountType?: string; network?: string };
+            idempotencyKey?: string;
+            paymentLinkId?: string;
+            payer?: { name?: string; email?: string; phone?: string };
+            topUp?: boolean;
+            [key: string]: unknown;
+        },
+        userId: string,
+    ) => {
+        const purposeOf = paymentReasonOf(params, { required: false });
+        const cur = String(params.fromCurrency || '').toUpperCase();
+        const country = CURRENCY_COUNTRY[cur];
+        if (!OGATEWAY_WAYS[cur] || !country) throw errorResponseMessage.createError(400, `${cur} can't be received this way`, ErrorSeverity.LOW);
+        if (params.toCurrency && params.toCurrency !== 'NGN') throw errorResponseMessage.payloadIncorrect(`${cur} payments are credited to your NGN wallet.`);
+        await currencyAccessService.assertRouteOn(userId, 'receive', cur);
+        await providerRoutesService.assertUses('ogateway', 'receive', cur);
+        const { destination, idempotencyKey, paymentLinkId } = params;
+        const topUp = params.topUp === true && !paymentLinkId;
+        if (String(destination?.accountType || 'momo').toLowerCase() === 'bank') {
+            throw errorResponseMessage.createError(400, `${cur} is paid in by mobile money on this route.`, ErrorSeverity.LOW);
+        }
+        const amount = Math.round(Number(params.amount) * 100) / 100;
+        if (!(amount > 0)) throw errorResponseMessage.payloadIncorrect("Amount must be a positive number");
+        const accountName = String(destination?.accountName || params.payer?.name || '').trim();
+        if (!accountName) throw errorResponseMessage.createError(400, "Enter the payer's name", ErrorSeverity.LOW);
+        const accountNumber = this.intlMobile(String(destination?.accountNumber || ''), country);
+        let network: string;
+        try {
+            network = ogatewayService.networkCode(cur, destination?.network || '');
+        } catch (error: any) {
+            throw errorResponseMessage.createError(400, error?.message || "Choose a mobile money network", ErrorSeverity.LOW);
+        }
+
+        await this.checkOGatewayLimits('receive', cur, amount);
+        let price: FincraPrice;
+        try {
+            price = await providerRateService.price('receive', cur, amount, null, 'ogateway');
+        } catch (err: any) {
+            logger.error("OGateway rate lookup failed during collection", { currency: cur, error: err?.message });
+            throw errorResponseMessage.createError(400, `We couldn't get the ${cur}→NGN exchange rate right now. Please try again in a few minutes.`, ErrorSeverity.HIGH);
+        }
+        const ngnAmount = price.totalNgn;
+        if (!(ngnAmount > 0)) throw errorResponseMessage.createError(400, "Fee exceeds the converted amount. Please increase the amount.", ErrorSeverity.MEDIUM);
+        const { ngnValue: txNgnValue } = await transactionLimitService.assertAllowed(userId, [
+            { amount, currency: cur },
+            { amount: price.subtotalNgn, currency: 'NGN' },
+        ]);
+        if (idempotencyKey) {
+            const duplicate = await this.findDuplicate(idempotencyKey, userId);
+            if (duplicate) return duplicate;
+        }
+
+        const reference = this.generateGhsReference();
+        const transaction: any = await transactionRepository.create({
+            reason: purposeOf.reason, narration: purposeOf.narration,
+            ...(topUp ? { purpose: 'top_up' as const } : {}),
+            ngnValue: txNgnValue ?? undefined,
+            user: userId,
+            reference,
+            amount,
+            fromCurrency: cur,
+            currency: 'NGN',
+            detailType: DETAIL_TYPE.OGATEWAY as DetailType,
+            status: TRANSACTION_STATUS.PENDING,
+            initiatedAt: new Date(),
+            lockedRate: price.userRate,
+            lockedRateFromCurrency: cur,
+            lockedRateToCurrency: 'NGN',
+            lockedRateAt: new Date(),
+            ...(paymentLinkId ? { paymentLink: paymentLinkId, payer: params.payer } : {}),
+        });
+        if (idempotencyKey) await this.idempotencyService.updateKeyWithTransaction(idempotencyKey, transaction.id);
+        const providerFeePercent = price.subtotalNgn > 0 ? Math.round((price.providerFee / price.subtotalNgn) * 100 * 10_000) / 10_000 : 0;
+        const transactionDetails = await transactionDetailRepository.create({
+            transactionId: transaction.id,
+            type: DETAIL_TYPE.OGATEWAY as DetailType,
+            providerReference: reference,
+            providerStatus: 'pending',
+            fromAmount: ngnAmount,
+            feeAmount: price.feeAmount,
+            feePercent: price.feePercent,
+            providerFeePercent,
+            markupPercent: (await platformSettingsService.pairPricing('receive', `${cur}-NGN`, null, 'ogateway'))?.rate.percent ?? 0,
+            providerRate: price.providerRate,
+            accountName,
+            accountNumber,
+            momoName: accountName,
+            momoNumber: accountNumber,
+            momoNetwork: destination?.network,
+            institutionType: 'momo',
+            country,
+        } as any);
+
+        try {
+            const payment = await ogatewayService.collectMobileMoney({
+                reference, amount, currency: cur, network, accountName, accountNumber,
+                reason: (transaction.narration || (paymentLinkId ? 'Payment link' : 'Payment')).slice(0, 100),
+                email: params.payer?.email || undefined,
+            });
+            await transactionDetailRepository.updateByTransactionId(transaction.id, { providerId: payment.id ? String(payment.id) : undefined, providerStatus: String(payment.status || 'initiated').toLowerCase(), providerPayload: payment as any });
+            await this.claimStatus(transaction, TRANSACTION_STATUS.PROCESSING as TransactionStatus);
+            if (ogOutcome(payment.status) !== 'processing') await this.handleOGatewayPayment({ ...payment, reference_business: reference });
+        } catch (error: any) {
+            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date() });
+            await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
+            logger.error("OGateway collection rejected", { currency: cur, transactionId: transaction.id, providerMessage: error?.message });
+            throw errorResponseMessage.createError(400, providerFailureMessage(error?.message || "Collection request failed", "receive"), ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED" });
+        }
+        const view = await transactionRepository.findViewById(transaction.id);
+        return view ?? { ...transaction, status: TRANSACTION_STATUS.PROCESSING, details: transactionDetails };
+    };
+
+    /**
+     * An OGateway payment's final word (webhook or status check), matched by
+     * our reference. Idempotent: a repeat agrees and changes nothing.
+     */
+    public handleOGatewayPayment = async (payment: OGatewayPayment): Promise<{ outcome: 'processed' | 'ignored'; note?: string }> => {
+        const reference = String(payment.reference_business || '');
+        const detail = reference
+            ? await transactionDetailRepository.findByProviderReference(reference)
+            : payment.id ? await transactionDetailRepository.findByProviderId(String(payment.id), DETAIL_TYPE.OGATEWAY) : undefined;
+        if (!detail) return { outcome: 'ignored', note: 'no matching transaction' };
+        const transaction = await transactionRepository.findById(detail.transactionId);
+        if (!transaction) return { outcome: 'ignored', note: 'no matching transaction' };
+        const outcome = ogOutcome(payment.status);
+        const isSend = transaction.fromCurrency === 'NGN';
+        const currency = isSend ? transaction.currency : transaction.fromCurrency;
+
+        if (transaction.status === TRANSACTION_STATUS.COMPLETED || transaction.status === TRANSACTION_STATUS.FAILED) {
+            const agrees = (transaction.status === TRANSACTION_STATUS.COMPLETED && outcome === 'completed') || (transaction.status === TRANSACTION_STATUS.FAILED && outcome !== 'completed');
+            if (!agrees && outcome !== 'processing') {
+                logger.error("CRITICAL: OGateway status contradicts a settled transaction; left as is, reconcile manually", { transactionId: transaction.id, reference, ours: transaction.status, ogateway: payment.status });
+            }
+            // A failed send whose refund didn't finish (crash) is completed here; the refund is idempotent
+            if (isSend && transaction.status === TRANSACTION_STATUS.FAILED && outcome === 'failed') {
+                const walletTx = await walletTransactionRepository.findByPaystackReference(transaction.reference, WALLET_TRANSACTION_TYPE.TRANSFER as "transfer");
+                if (walletTx && walletTx.status !== WALLET_TRANSACTION_STATUS.FAILED && walletTx.status !== WALLET_TRANSACTION_STATUS.REVERSED) {
+                    await this.refundOGatewayPayout(walletTx.id, walletTx.reference, 'Payment failed', currency);
+                }
+            }
+            return { outcome: 'processed', note: 'already settled' };
+        }
+
+        await transactionDetailRepository.update(detail.id, {
+            providerStatus: String(payment.status || detail.providerStatus || '').toLowerCase(),
+            providerId: payment.id ? String(payment.id) : detail.providerId,
+            providerPayload: payment as any,
+        });
+
+        if (outcome === 'completed' && isSend) {
+            await withTransaction(async (tx) => {
+                if (!(await this.claimStatus(transaction, TRANSACTION_STATUS.COMPLETED as TransactionStatus, { completedAt: new Date() }, tx))) return;
+                const convertedNgn = Math.round(((detail.fromAmount || 0) - (detail.feeAmount || 0)) * 100) / 100;
+                const cost = Math.round(Number(detail.providerCost || 0) * 100) / 100;
+                if (convertedNgn > 0) {
+                    // Our wallet at OGateway paid it: drawn down at OGateway's rate; the rest is revenue
+                    const legs: Array<{ accountCode: string; direction: any; amount: number }> = [
+                        { accountCode: ogPaymentInflightCode(currency), direction: JOURNAL_DIRECTION.DEBIT, amount: convertedNgn },
+                        { accountCode: ogCashAccountCode(currency), direction: JOURNAL_DIRECTION.CREDIT, amount: cost > 0 ? cost : convertedNgn },
+                    ];
+                    const spread = cost > 0 ? Math.round((convertedNgn - cost) * 100) / 100 : 0;
+                    if (spread > 0) legs.push({ accountCode: SYSTEM_ACCOUNT_CODES.FEES_NGN, direction: JOURNAL_DIRECTION.CREDIT, amount: spread });
+                    if (spread < 0) legs.push({ accountCode: SYSTEM_ACCOUNT_CODES.FEES_NGN, direction: JOURNAL_DIRECTION.DEBIT, amount: -spread });
+                    await ledgerService.post({
+                        legs,
+                        source: JOURNAL_SOURCE.OG_SEND,
+                        reference: transaction.reference,
+                        description: `${currency} payout settled by OGateway`,
+                        externalRef: { provider: WEBHOOK_PROVIDER.OGATEWAY, id: transaction.reference },
+                        metadata: { providerCost: cost },
+                        tx,
+                    });
+                }
+                const walletTx = await walletTransactionRepository.findByPaystackReference(transaction.reference, WALLET_TRANSACTION_TYPE.TRANSFER as "transfer", tx);
+                if (walletTx) {
+                    const claimed = await walletTransactionRepository.claim(
+                        walletTx.id,
+                        [WALLET_TRANSACTION_STATUS.SUCCESSFUL as "successful", WALLET_TRANSACTION_STATUS.FAILED as "failed", WALLET_TRANSACTION_STATUS.REVERSED as "reversed"],
+                        { status: WALLET_TRANSACTION_STATUS.SUCCESSFUL as "successful" },
+                        tx,
+                    );
+                    if (claimed) await this.walletService.adjustLedgerBalance(claimed.wallet, -claimed.amount, tx);
+                }
+            });
+            providerHealthService.clear('ogateway', 'send', currency);
+            return { outcome: 'processed' };
+        }
+
+        if (outcome === 'completed') {
+            // Received into our wallet there: the user's NGN wallet is credited
+            if (await this.claimStatus(transaction, TRANSACTION_STATUS.COMPLETED as TransactionStatus, { completedAt: new Date() })) {
+                const fresh = (await transactionDetailRepository.findByTransactionId(transaction.id)) ?? detail;
+                await this.creditWalletFromCollection(transaction, fresh, { cashAccount: ogCashAccountCode(currency), source: JOURNAL_SOURCE.OG_COLLECT, provider: WEBHOOK_PROVIDER.OGATEWAY });
+            }
+            return { outcome: 'processed' };
+        }
+
+        if (outcome === 'failed') {
+            if (await this.claimStatus(transaction, TRANSACTION_STATUS.FAILED as TransactionStatus, { failedAt: new Date() })) {
+                if (isSend) {
+                    const walletTx = await walletTransactionRepository.findByPaystackReference(transaction.reference, WALLET_TRANSACTION_TYPE.TRANSFER as "transfer");
+                    if (walletTx) await this.refundOGatewayPayout(walletTx.id, walletTx.reference, 'Payment failed', currency);
+                }
+            }
+            return { outcome: 'processed' };
+        }
+        logger.info("OGateway intermediate status", { transactionId: transaction.id, status: payment.status });
+        return { outcome: 'processed', note: 'in progress' };
+    };
+
+    /** Asks OGateway how a payment stands (sweeper and the app's status check) */
+    public pollOGatewayStatus = async (transactionId: string) => {
+        const detail = await transactionDetailRepository.findByTransactionId(transactionId);
+        if (!detail?.providerId) return { providerStatus: detail?.providerStatus || 'unknown' };
+        const payment = await ogatewayService.getPayment(detail.providerId);
+        await this.handleOGatewayPayment({ ...payment, reference_business: payment.reference_business || detail.providerReference || undefined });
+        const transaction = await transactionRepository.findViewById(transactionId);
+        return { transaction, providerStatus: String(payment.status || '').toLowerCase() };
+    };
+
     public pollGhsStatus = async (transactionId: string): Promise<{ transaction?: any; providerStatus: string; message?: string }> => {
         const transaction = await transactionRepository.findById(transactionId);
         if (!transaction) return { providerStatus: "unknown", message: "Transaction not found" };

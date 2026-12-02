@@ -1,11 +1,15 @@
 import fincraService from "./fincra.service";
+import ogatewayService from "./ogateway.service";
 import platformSettingsService, { type RateDirection } from "./platform-settings.service";
 import { NO_LIMITS, applyRateRule, limitProblem, rulesForAmount, type TxLimits } from "../common/pricing";
 import { pairFees } from "./ghs-rate.service";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/** The pricing pair for a currency through Fincra: sends NGN-KES, receives KES-NGN */
+/** Providers priced here (YellowCard has its own, through USD: yc-rate.service) */
+export type RatedProvider = "fincra" | "ogateway";
+
+/** The pricing pair for a currency: sends NGN-KES, receives KES-NGN */
 export const fincraPair = (direction: RateDirection, currency: string) =>
     direction === "send" ? `NGN-${currency.toUpperCase()}` : `${currency.toUpperCase()}-NGN`;
 
@@ -36,30 +40,36 @@ export class FincraLimitError extends Error {
 }
 
 /**
- * Prices for anything Fincra moves: Fincra's rate with the admin's buffer
- * and fees for the pair (a Fincra-only price, e.g. NGN-KES@fincra, first).
- * GHS's prices come from here too.
+ * Prices for what Fincra and OGateway move: the provider's rate with the
+ * admin's buffer and fees for the pair (that provider's own price, e.g.
+ * NGN-KES@f, first). GHS's Fincra prices come from here too.
  */
-class FincraRateService {
-    private rules(direction: RateDirection, currency: string, country?: string | null) {
-        return platformSettingsService.pairPricing(direction, fincraPair(direction, currency), country ?? null, "fincra");
+class ProviderRateService {
+    private rules(direction: RateDirection, currency: string, country: string | null | undefined, provider: RatedProvider) {
+        return platformSettingsService.pairPricing(direction, fincraPair(direction, currency), country ?? null, provider);
     }
 
-    async limits(direction: RateDirection, currency: string, country?: string | null): Promise<TxLimits> {
-        return (await this.rules(direction, currency, country))?.limits ?? { ...NO_LIMITS };
+    async limits(direction: RateDirection, currency: string, country?: string | null, provider: RatedProvider = "fincra"): Promise<TxLimits> {
+        return (await this.rules(direction, currency, country, provider))?.limits ?? { ...NO_LIMITS };
     }
 
-    async assertWithinLimits(direction: RateDirection, currency: string, amount: number, country?: string | null): Promise<void> {
-        const problem = limitProblem(await this.limits(direction, currency, country), amount, currency.toUpperCase());
+    async assertWithinLimits(direction: RateDirection, currency: string, amount: number, country?: string | null, provider: RatedProvider = "fincra"): Promise<void> {
+        const problem = limitProblem(await this.limits(direction, currency, country, provider), amount, currency.toUpperCase());
         if (problem) throw new FincraLimitError(problem);
     }
 
-    async price(direction: RateDirection, currency: string, amount: number, country?: string | null): Promise<FincraPrice> {
+    /** The provider's own NGN per unit, before our buffer */
+    private async providerRate(provider: RatedProvider, direction: RateDirection, currency: string): Promise<number> {
+        if (provider === "ogateway") return ogatewayService.ngnPerUnit(currency, direction);
+        // Fincra: GHS keeps its own rate call (both ways); the rest are priced per unit
+        return currency === "GHS" ? fincraService.ngnPerGhs(direction) : fincraService.ngnPerUnit(currency, direction);
+    }
+
+    async price(direction: RateDirection, currency: string, amount: number, country?: string | null, provider: RatedProvider = "fincra"): Promise<FincraPrice> {
         const cur = currency.toUpperCase();
-        // GHS keeps its own rate call (both ways); the rest are priced per unit
-        const providerRate = cur === "GHS" ? await fincraService.ngnPerGhs(direction) : await fincraService.ngnPerUnit(cur, direction);
+        const providerRate = await this.providerRate(provider, direction, cur);
         // The admin's band for this amount, if there is one (its fees, and its buffer when set)
-        const rules = rulesForAmount(await this.rules(direction, cur, country), amount);
+        const rules = rulesForAmount(await this.rules(direction, cur, country, provider), amount);
         const userRate = applyRateRule(rules?.rate, providerRate, direction);
         const fees = pairFees(rules, amount, userRate);
         return {
@@ -81,4 +91,4 @@ class FincraRateService {
     }
 }
 
-export default new FincraRateService();
+export default new ProviderRateService();

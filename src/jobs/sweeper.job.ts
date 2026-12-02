@@ -107,6 +107,27 @@ async function sweepStaleGhs(): Promise<{ scanned: number; synced: number }> {
     return { scanned: stale.length, synced };
 }
 
+/** OGateway payouts and collections still in progress after a while: asked directly, in case a webhook went missing */
+async function sweepStaleOGateway(): Promise<{ scanned: number; synced: number }> {
+    const cutoff = new Date(Date.now() - STALE_GHS_AFTER_MS);
+    const stale = await transactionRepository.listStale(
+        DETAIL_TYPE.OGATEWAY as 'ogateway',
+        [TRANSACTION_STATUS.PENDING, TRANSACTION_STATUS.PROCESSING] as ('pending' | 'processing')[],
+        cutoff,
+        MAX_PER_RUN
+    );
+    let synced = 0;
+    for (const tx of stale) {
+        try {
+            await txService.pollOGatewayStatus(tx.id);
+            synced += 1;
+        } catch (error) {
+            logger.warn('Sweeper: OGateway poll failed', { transactionId: tx.id, error: error instanceof Error ? error.message : String(error) });
+        }
+    }
+    return { scanned: stale.length, synced };
+}
+
 /** One-time GHS accounts that were never paid: closed well after they expire */
 async function closeUnpaidGhsAccounts(): Promise<number> {
     try {
@@ -136,12 +157,13 @@ export async function runStaleTransactionSweep(): Promise<void> {
     // Payouts that waited for a provider's balance go out as soon as it's topped up
     await (await import('../services/approval.service')).default.retryWaitingForFunds()
         .catch((error) => logger.warn('Sweeper: retrying payouts waiting for funds failed', { error: error instanceof Error ? error.message : String(error) }));
-    const [yc, withdrawals, ghs, ghsAccountsClosed, ghsConversions] = await Promise.all([
+    const [yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions] = await Promise.all([
         sweepStaleYC(),
         sweepStaleWithdrawals(),
         sweepStaleGhs(),
+        sweepStaleOGateway(),
         closeUnpaidGhsAccounts(),
         convertReceivedGhs(),
     ]);
-    logger.info('Sweep complete', { yc, withdrawals, ghs, ghsAccountsClosed, ghsConversions });
+    logger.info('Sweep complete', { yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions });
 }
