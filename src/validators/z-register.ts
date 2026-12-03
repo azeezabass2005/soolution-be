@@ -45,7 +45,11 @@ export const HEAR_ABOUT_US_OPTIONS = ['friends', 'ads', 'search-engines', 'socia
  */
 const ZPostRegister = z.object({
     // Given on the first page now; only needed here if it wasn't
-    phoneNumber: z.string().trim().min(11, "Phone Number must be at least 11 digits").max(20, "Phone Number is too long").optional(),
+    // A blank one means "keep the number from the first page" (never wipes it); same rule as the first page
+    phoneNumber: z.preprocess(
+        (v) => (typeof v === "string" && !v.trim() ? undefined : v),
+        z.string().trim().regex(/^\+?[0-9 ()-]{7,20}$/, "Enter a valid WhatsApp number").optional(),
+    ),
     countryOfResidence: z.string().trim().min(2, "Country of residence is required").max(56),
     purpose: z.enum(SIGNUP_PURPOSES, {
         errorMap: () => ({message: "Please select a valid purpose"})
