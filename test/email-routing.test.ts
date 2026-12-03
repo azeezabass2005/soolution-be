@@ -57,15 +57,15 @@ describe("Email routing", () => {
 });
 
 describe("Sender details (ZeptoMail terms)", () => {
-    it("puts the company, address, contact and complaints address in both parts of every email", async () => {
+    it("puts the company, address, email contact (no phone) and complaints address in both parts of every email", async () => {
         sent.main.length = 0;
         await new EmailService().sendNotificationEmail("a@x.com", { title: "Your code", message: "123456" });
         const mail = sent.main[0];
         for (const part of [mail.html, mail.text]) {
             expect(part).toContain("Soolution Technologies Ltd.");
-            expect(part).toContain("8 Osapaul Street, Thomas Estate, Ajah, Lagos State, Nigeria");
+            expect(part).toContain("10 Admiralty Way, Lekki, Lagos, Nigeria");
             expect(part).toContain("support@solutionpay.co");
-            expect(part).toContain("+234 816 003 0330");
+            expect(part).not.toContain("+234");
             expect(part).toContain("Report abuse or make a complaint");
         }
     });

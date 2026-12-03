@@ -108,6 +108,35 @@ function fundingAsRow(row: WalletTransaction): HistoryRow {
     };
 }
 
+/** A withdrawal to the user's bank, in the same shape (shown with their sends) */
+function withdrawalAsRow(row: WalletTransaction): HistoryRow {
+    const status = row.status === "successful" ? "completed" : row.status === "reversed" ? "failed" : row.status;
+    return {
+        id: row.id,
+        reference: row.reference,
+        fromCurrency: row.currency || "NGN",
+        currency: row.currency || "NGN",
+        amount: toNumber(row.amount as any),
+        detailType: "withdrawal",
+        details: stripNulls({
+            type: "withdrawal",
+            institutionType: "bank",
+            accountName: row.recipientAccountName ?? null,
+            accountNumber: row.recipientAccountNumber ?? null,
+            bankName: row.recipientBankName ?? null,
+            fee: (row as any).fee != null ? toNumber((row as any).fee) : null,
+            failureReason: row.failureReason ?? null,
+            balanceAfter: toNumber(row.balanceAfter as any),
+        }),
+        status,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        // A wallet entry, not a transaction: no transaction receipt or status checks
+        isFunding: true,
+        isWithdrawal: true,
+    };
+}
+
 /**
  * Filters users pick from, each covering the statuses behind it:
  * "in_progress" is anything not finished yet, "unsuccessful" is failed or cancelled.
@@ -392,8 +421,9 @@ class TransactionRepository {
         const window = pageWindow(request);
         if (filter.user !== undefined && !isUuid(filter.user)) return toPage([], 0, window);
 
+        // Deposits, and (in a user's own list) withdrawals to their bank
         const fundingWhere: SQL[] = [
-            eq(walletTransactions.type, "funding"),
+            filter.user ? inArray(walletTransactions.type, ["funding", "withdrawal"]) : eq(walletTransactions.type, "funding"),
             isNull(walletTransactions.transactionId),
         ];
         if (filter.user) fundingWhere.push(eq(walletTransactions.user, filter.user));
@@ -433,7 +463,8 @@ class TransactionRepository {
             ? new Map((await exec().select().from(users).where(inArray(users.id, [...new Set(fundingRows.map((r) => r.user))]))).map((row) => [row.id, toPublicUser(toUser(row))]))
             : null;
         const funded = new Map(fundingRows.map((row) => {
-            const view = fundingAsRow(stripNulls(row) as WalletTransaction);
+            const entry = stripNulls(row) as WalletTransaction;
+            const view = row.type === "withdrawal" ? withdrawalAsRow(entry) : fundingAsRow(entry);
             return [row.id, fundingOwners ? { ...view, user: fundingOwners.get(row.user) ?? row.user } as HistoryRow : view];
         }));
         const rows = page

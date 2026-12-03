@@ -606,7 +606,7 @@ class YellowCardService {
             const data = await this.get("/rates");
             const ratesArr = data?.rates || data || [];
             const codes = Array.isArray(ratesArr) ? ratesArr.map((r: any) => r.code || r.currency || r.currencyCode).filter(Boolean) : [];
-            logger.info("YellowCard: getRates success", { count: codes.length, currencies: codes });
+            logger.debug("YellowCard: getRates success", { count: codes.length });
             return data;
         } catch (error: any) {
             logger.error("YellowCard: getRates failed", { status: error?.response?.status, error: error?.response?.data || error?.message || error });

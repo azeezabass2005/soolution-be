@@ -257,7 +257,7 @@ const loadEnvConfig = (): EnvConfig => {
         MAIL_FALLBACK_FROM: process.env.MAIL_FALLBACK_FROM || '',
         MAIL_BULK_DAILY_LIMIT: process.env.MAIL_BULK_DAILY_LIMIT || '300',
         COMPANY_LEGAL_NAME: process.env.COMPANY_LEGAL_NAME || 'Soolution Technologies Ltd.',
-        COMPANY_ADDRESS: process.env.COMPANY_ADDRESS || '8 Osapaul Street, Thomas Estate, Ajah, Lagos State, Nigeria',
+        COMPANY_ADDRESS: process.env.COMPANY_ADDRESS || '10 Admiralty Way, Lekki, Lagos, Nigeria',
         SUPPORT_EMAIL: process.env.SUPPORT_EMAIL || 'support@solutionpay.co',
         SUPPORT_PHONE: process.env.SUPPORT_PHONE || '+234 816 003 0330',
         COMPLAINTS_EMAIL: process.env.COMPLAINTS_EMAIL || process.env.SUPPORT_EMAIL || 'support@solutionpay.co',

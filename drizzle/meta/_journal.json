@@ -218,6 +218,20 @@
       "when": 1796155516911,
       "tag": "0030_push",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796258595186,
+      "tag": "0031_provider_message",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796259054539,
+      "tag": "0032_support_attachments",
+      "breakpoints": true
     }
   ]
 }

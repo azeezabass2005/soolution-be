@@ -118,6 +118,8 @@ describe("TransactionService", () => {
             const page = await transactionService.listTransactions({ user: user.id }, {});
             expect(page.data).toHaveLength(1);
             expect(page.data[0].status).toBe("failed");
+            // What YellowCard said is kept for super admins
+            expect((await transactionRepository.findById(page.data[0].id))?.providerMessage).toBe("invalid account — rejected");
             await expectLedgerClean();
         });
 
@@ -127,13 +129,14 @@ describe("TransactionService", () => {
             yc.submitPaymentRequest.mockResolvedValue({ id: "pay-2", status: "processing" });
             const created: any = await send(user.id);
 
-            yc.lookupPaymentBySequenceId.mockResolvedValue({ status: "failed" });
+            yc.lookupPaymentBySequenceId.mockResolvedValue({ status: "failed", errorCode: "PAYMENT_LIMIT", errorMessage: "Recipient daily limit reached" });
             await Promise.all([
                 transactionService.handleYellowCardWebhook({ event: "PAYMENT.FAILED", sequenceId: created.reference }),
                 transactionService.handleYellowCardWebhook({ event: "PAYMENT.FAILED", sequenceId: created.reference }),
             ]);
             expect(await walletBalance(user.id)).toBe(50_000);
             expect((await transactionRepository.findById(created.id))?.status).toBe("failed");
+            expect((await transactionRepository.findById(created.id))?.providerMessage).toBe("status failed — PAYMENT_LIMIT — Recipient daily limit reached");
             await expectLedgerClean();
         });
 

@@ -10,6 +10,15 @@ import { hasPermission, type Permission } from "../common/permissions";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
 import config from "../config/env.config";
 import logger from "../utils/logger.utils";
+import crypto from "crypto";
+import { StorageService } from "./storage.service";
+import type { SupportAttachment } from "../db/schema/content";
+
+/** An image the user picked (multer's in-memory file) */
+export type UploadedImage = { buffer: Buffer; mimetype: string; originalname: string; size: number };
+export const SUPPORT_IMAGE_TYPES: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif", "image/heic": "heic", "image/heif": "heif" };
+export const SUPPORT_MAX_IMAGES = 3;
+export const SUPPORT_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 export type TicketKind = "support" | "dispute";
 export type TicketStatus = "open" | "answered" | "investigating" | "resolved" | "rejected";
@@ -28,10 +37,14 @@ const notFound = () => errorResponseMessage.resourceNotFound("Conversation");
 const ZOpen = z.object({
     kind: z.enum(["support", "dispute"]).default("support"),
     subject: z.string({ required_error: "Add a subject" }).trim().min(3, "Add a short subject").max(140, "Keep the subject under 140 characters"),
-    body: z.string({ required_error: "Tell us what's going on" }).trim().min(5, "Tell us a little more").max(5000, "Keep it under 5,000 characters"),
+    body: z.string().trim().max(5000, "Keep it under 5,000 characters").default(""),
     transactionId: z.string().uuid("Choose the transaction").optional(),
 });
-const ZBody = z.string({ required_error: "Write a message" }).trim().min(1, "Write a message").max(5000, "Keep it under 5,000 characters");
+const ZBody = z.string().trim().max(5000, "Keep it under 5,000 characters").default("");
+
+/** "…", plus how many screenshots came with it (for notifications) */
+const withImages = (text: string, attachments: SupportAttachment[]) =>
+    attachments.length ? `${text ? `${text} ` : ""}[${attachments.length} screenshot${attachments.length > 1 ? "s" : ""} attached]` : text;
 
 const parse = <T>(schema: z.ZodType<T, any, any>, value: unknown): T => {
     const result = schema.safeParse(value);
@@ -46,6 +59,33 @@ const parse = <T>(schema: z.ZodType<T, any, any>, value: unknown): T => {
  */
 class SupportService {
     private notifications = new NotificationService();
+    private storage = new StorageService();
+
+    /** Checks the images (kind, size, count) and stores them privately under the conversation */
+    private async storeImages(ticketId: string, files: UploadedImage[] = []): Promise<SupportAttachment[]> {
+        if (files.length > SUPPORT_MAX_IMAGES) throw bad(`Attach up to ${SUPPORT_MAX_IMAGES} images`);
+        for (const f of files) {
+            if (!SUPPORT_IMAGE_TYPES[f.mimetype]) throw bad("Attach images only (PNG, JPG, WEBP, GIF or HEIC)");
+            if (f.size > SUPPORT_MAX_IMAGE_BYTES) throw bad("Each image must be 5 MB or smaller");
+        }
+        const stored: SupportAttachment[] = [];
+        for (const f of files) {
+            const key = `support/${ticketId}/${crypto.randomUUID()}.${SUPPORT_IMAGE_TYPES[f.mimetype]}`;
+            const name = (f.originalname || "screenshot").replace(/[^\w.\- ]+/g, "_").slice(0, 120);
+            const result = await this.storage.uploadFile(key, f.buffer, f.mimetype, name, false);
+            if (!result.success) {
+                logger.error("Support: image upload failed", { ticketId, error: result.error });
+                throw errorResponseMessage.createError(503, "We couldn't upload your image. Please try again.", ErrorSeverity.MEDIUM);
+            }
+            stored.push({ key, name, mimeType: f.mimetype, size: f.size });
+        }
+        return stored;
+    }
+
+    /** A message needs words or at least one image */
+    private requireContent(text: string, files: UploadedImage[] = [], min = 1) {
+        if (!files.length && text.length < min) throw bad(min > 1 ? "Tell us a little more" : "Write a message");
+    }
 
     private view(t: Ticket, extra: Record<string, unknown> = {}) {
         return {
@@ -56,13 +96,20 @@ class SupportService {
 
     private async messages(ticketId: string) {
         const rows = await exec().select().from(supportMessages).where(eq(supportMessages.ticket, ticketId)).orderBy(asc(supportMessages.createdAt));
-        return rows.map((m) => ({ id: m.id, fromTeam: m.fromTeam, body: m.body, createdAt: m.createdAt }));
+        return Promise.all(rows.map(async (m) => ({
+            id: m.id, fromTeam: m.fromTeam, body: m.body, createdAt: m.createdAt,
+            attachments: await Promise.all((m.attachments ?? []).map(async (a) => ({
+                name: a.name, mimeType: a.mimeType, size: a.size,
+                url: await this.storage.getFileUrl(a.key, 60 * 60).catch(() => null),
+            }))),
+        })));
     }
 
     // ─────────────── Users ───────────────
 
-    async open(userId: string, body: unknown) {
+    async open(userId: string, body: unknown, files: UploadedImage[] = []) {
         const data = parse(ZOpen, body ?? {});
+        this.requireContent(data.body, files, 5);
         if (data.kind === "dispute") {
             if (!data.transactionId) throw bad("Choose the transaction you're disputing");
             const [tx] = await exec().select({ id: transactions.id, reference: transactions.reference }).from(transactions)
@@ -75,8 +122,15 @@ class SupportService {
         const [ticket] = await exec().insert(supportTickets).values({
             user: userId, kind: data.kind, subject: data.subject, transactionId: data.kind === "dispute" ? data.transactionId : null,
         }).returning();
-        await exec().insert(supportMessages).values({ ticket: ticket.id, author: userId, fromTeam: false, body: data.body });
-        await this.tellTeam(ticket, `New ${ticket.kind === "dispute" ? "dispute" : "support request"}: ${ticket.subject}`, data.body);
+        let attachments: SupportAttachment[];
+        try {
+            attachments = await this.storeImages(ticket.id, files);
+        } catch (error) {
+            await exec().delete(supportTickets).where(eq(supportTickets.id, ticket.id));
+            throw error;
+        }
+        await exec().insert(supportMessages).values({ ticket: ticket.id, author: userId, fromTeam: false, body: data.body, attachments: attachments.length ? attachments : null });
+        await this.tellTeam(ticket, `New ${ticket.kind === "dispute" ? "dispute" : "support request"}: ${ticket.subject}`, withImages(data.body, attachments));
         return this.view(ticket, { messages: await this.messages(ticket.id) });
     }
 
@@ -93,16 +147,18 @@ class SupportService {
         return this.view(ticket, { messages: await this.messages(ticket.id) });
     }
 
-    async replyAsUser(userId: string, id: string, body: unknown) {
+    async replyAsUser(userId: string, id: string, body: unknown, files: UploadedImage[] = []) {
         const text = parse(ZBody, body);
+        this.requireContent(text, files);
         const ticket = await this.find(id);
         if (!ticket || ticket.user !== userId) throw notFound();
         if (CLOSED.includes(ticket.status)) throw errorResponseMessage.createError(409, "This conversation is closed. Start a new one if you still need help.", ErrorSeverity.LOW);
-        await exec().insert(supportMessages).values({ ticket: ticket.id, author: userId, fromTeam: false, body: text });
+        const attachments = await this.storeImages(ticket.id, files);
+        await exec().insert(supportMessages).values({ ticket: ticket.id, author: userId, fromTeam: false, body: text, attachments: attachments.length ? attachments : null });
         // Back with the team
         const status: TicketStatus = ticket.kind === "support" ? "open" : ticket.status;
         const [updated] = await exec().update(supportTickets).set({ status, lastMessageAt: new Date() }).where(eq(supportTickets.id, ticket.id)).returning();
-        await this.tellTeam(updated, `Reply from the customer: ${ticket.subject}`, text);
+        await this.tellTeam(updated, `Reply from the customer: ${ticket.subject}`, withImages(text, attachments));
         return this.view(updated, { messages: await this.messages(ticket.id) });
     }
 
@@ -153,6 +209,7 @@ class SupportService {
 
     async replyAsTeam(kinds: TicketKind[], adminId: string, id: string, body: unknown) {
         const text = parse(ZBody, body);
+        this.requireContent(text);
         const ticket = await this.find(id);
         if (!ticket || !kinds.includes(ticket.kind)) throw notFound();
         await exec().insert(supportMessages).values({ ticket: ticket.id, author: adminId, fromTeam: true, body: text });

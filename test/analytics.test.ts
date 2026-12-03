@@ -70,4 +70,25 @@ describe("Stats & Analytics", () => {
         expect(all.signups.age[0]).toMatchObject({ label: "Unknown" });
         expect(all.health.retention.at(-1)).toMatchObject({ size: 1, months: [100, 0, 0, 0] });
     });
+
+    it("reports any dates picked: totals, the same stretch before, day by day", async () => {
+        const user = await createUser();
+        const [wallet] = await exec().select().from(wallets).where(eq(wallets.user, user.id));
+        const on = (iso: string, amount: number) => exec().insert(walletTransactions).values({
+            wallet: wallet.id, user: user.id, type: "transfer", status: "successful", amount, currency: "NGN",
+            reference: `R-${Math.random().toString(36).slice(2)}`, balanceBefore: 0, balanceAfter: 0, createdAt: new Date(`${iso}T10:00:00Z`),
+        });
+        await on("2026-11-10", 1000);
+        await on("2026-11-11", 2000);
+        await on("2026-11-11", 500);
+        await on("2026-11-08", 700);   // the two days before
+        const r = await analyticsService.range("2026-11-10", "2026-11-11");
+        expect(r.days).toBe(2);
+        expect([r.previousFrom, r.previousTo]).toEqual(["2026-11-08", "2026-11-09"]);
+        expect(r.totals.transactions).toEqual({ current: 3, previous: 1, change: 200 });
+        expect(r.totals.volumeNgn.current).toBe(3500);
+        expect(r.daily.map((d) => [d.label, d.transactions])).toEqual([["2026-11-10", 1], ["2026-11-11", 2]]);
+        await expect(analyticsService.range("2026-11-11", "2026-11-10")).rejects.toThrow(RangeError);
+        await expect(analyticsService.range("2025-01-01", "2026-11-10")).rejects.toThrow(/a year/);
+    });
 });

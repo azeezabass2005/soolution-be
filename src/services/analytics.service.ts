@@ -155,6 +155,72 @@ class AnalyticsService {
         return list.map((r) => ({ currency: String(r.currency), country: String(r.country || ""), count: n(r.count), volumeNgn: n(r.volume), share: pct(n(r.count), total) }));
     }
 
+    /**
+     * Any dates an admin picks (Lagos days, `from` to `to` inclusive): the totals,
+     * the same length of time just before for comparison, day by day, and where
+     * the money went. At most a year at a time.
+     */
+    async range(from: string, to: string) {
+        const day = /^\d{4}-\d{2}-\d{2}$/;
+        if (!day.test(from) || !day.test(to)) throw new RangeError("Pick dates like 2026-12-01");
+        const start = new Date(`${from}T00:00:00Z`), end = new Date(`${to}T00:00:00Z`);
+        if (isNaN(+start) || isNaN(+end) || end < start) throw new RangeError("The end date must be on or after the start date");
+        const days = Math.round((+end - +start) / 86_400_000) + 1;
+        if (days > 366) throw new RangeError("Pick up to a year at a time");
+        const totals = async (a: string, b: string) => {
+            const [r] = await rows(sql`
+                with ev as (${EVENTS}),
+                w as (select ${a}::date as s, (${b}::date + 1) as e)
+                select
+                    (select count(*) from users, w where role <> ${ADMIN} and (created_at at time zone ${TZ})::date >= w.s and (created_at at time zone ${TZ})::date < w.e) as signups,
+                    (select count(*) from users, w where role <> ${ADMIN} and identity_verified_at is not null and (identity_verified_at at time zone ${TZ})::date >= w.s and (identity_verified_at at time zone ${TZ})::date < w.e) as kyc,
+                    (select count(*) from ev, w where (created_at at time zone ${TZ})::date >= w.s and (created_at at time zone ${TZ})::date < w.e) as events,
+                    (select coalesce(sum(amount), 0) from ev, w where (created_at at time zone ${TZ})::date >= w.s and (created_at at time zone ${TZ})::date < w.e) as volume,
+                    (select count(distinct user_id) from ev, w where (created_at at time zone ${TZ})::date >= w.s and (created_at at time zone ${TZ})::date < w.e) as active
+            `);
+            return { signups: n(r?.signups), kyc: n(r?.kyc), transactions: n(r?.events), volumeNgn: n(r?.volume), activeUsers: n(r?.active) };
+        };
+        const iso = (d: Date) => d.toISOString().slice(0, 10);
+        const prevEnd = new Date(+start - 86_400_000), prevStart = new Date(+start - days * 86_400_000);
+        const [current, previous, daily, countries] = await Promise.all([
+            totals(from, to),
+            totals(iso(prevStart), iso(prevEnd)),
+            rows(sql`
+                with slots as (select generate_series(${from}::date, ${to}::date, interval '1 day')::date as d),
+                ev as (${EVENTS})
+                select to_char(s.d, 'YYYY-MM-DD') as label,
+                    (select count(*) from users u where u.role <> ${ADMIN} and (u.created_at at time zone ${TZ})::date = s.d) as signups,
+                    (select count(*) from ev where (ev.created_at at time zone ${TZ})::date = s.d) as transactions,
+                    (select coalesce(sum(amount), 0) from ev where (ev.created_at at time zone ${TZ})::date = s.d) as volume,
+                    (select count(distinct user_id) from ev where (ev.created_at at time zone ${TZ})::date = s.d) as active
+                from slots s order by s.d
+            `),
+            rows(sql`
+                select case when t.from_currency = 'NGN' then t.currency else t.from_currency end as currency,
+                    coalesce(d.country, '') as country, count(*) as count,
+                    coalesce(sum(coalesce(t.ngn_value, d.from_amount)), 0) as volume
+                from transactions t
+                join users u on u.id = t.user_id and u.role <> ${ADMIN}
+                left join transaction_details d on d.transaction_id = t.id
+                where t.status = 'completed' and (t.from_currency = 'NGN') <> (t.currency = 'NGN')
+                  and (t.created_at at time zone ${TZ})::date between ${from}::date and ${to}::date
+                group by 1, 2 order by count(*) desc
+            `),
+        ]);
+        const change = (c: number, p: number) => (p > 0 ? r1(((c - p) / p) * 100) : c > 0 ? null : 0);
+        const compare = Object.fromEntries(Object.entries(current).map(([k, c]) => {
+            const p = (previous as Record<string, number>)[k];
+            return [k, { current: c, previous: p, change: change(c, p) }];
+        }));
+        const total = countries.reduce((sum, r) => sum + n(r.count), 0);
+        return {
+            from, to, days, previousFrom: iso(prevStart), previousTo: iso(prevEnd),
+            totals: compare,
+            daily: daily.map((r) => ({ label: String(r.label), signups: n(r.signups), transactions: n(r.transactions), volumeNgn: n(r.volume), activeUsers: n(r.active) })),
+            countries: countries.map((r) => ({ currency: String(r.currency), country: String(r.country || ""), count: n(r.count), volumeNgn: n(r.volume), share: pct(n(r.count), total) })),
+        };
+    }
+
     /** Sign-ups by country, Nigerian state, age band and gender (from the ID record, when known) */
     async signups() {
         const by = async (expr: ReturnType<typeof sql>) => (await rows(sql`

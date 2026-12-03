@@ -80,7 +80,7 @@ class UserNoticesService {
         if (w.type !== "withdrawal") return null;
         const to = w.recipientAccountName ? ` to ${w.recipientAccountName}${w.recipientBankName ? ` (${w.recipientBankName})` : ""}` : "";
         if (w.status === "successful") {
-            return { type: "withdrawal.completed", title: "Withdrawal paid", message: `${amount(cur, w.amount)}${to} has been paid. Reference: ${w.reference}.`, link };
+            return { type: "withdrawal.completed", title: "Withdrawal successful", message: `Your withdrawal of ${amount(cur, w.amount)}${to} was successful. Reference: ${w.reference}.`, link };
         }
         const reason = w.failureReason ? ` Reason: ${w.failureReason}.` : "";
         return { type: "withdrawal.failed", title: "Your withdrawal didn't go through", message: `${amount(cur, w.amount)}${to} couldn't be paid.${reason} The money is back in your wallet. Reference: ${w.reference}.`, link };

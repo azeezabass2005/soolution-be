@@ -55,6 +55,8 @@ export const transactions = pgTable(
         completedAt: timestamptz("completed_at"),
         failedAt: timestamptz("failed_at"),
         cancelReason: text("cancel_reason"),
+        /** What the provider said when it refused or failed the payment (super admins only; redacted for everyone else) */
+        providerMessage: text("provider_message"),
         /**
          * A large receive's naira, credited but held for checks: the amount
          * held, and when / by whom it was released for withdrawal.

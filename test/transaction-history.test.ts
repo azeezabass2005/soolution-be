@@ -59,6 +59,32 @@ describe("transaction history with wallet fundings", () => {
         expect(w2.details).toMatchObject({ type: "funding", fee: 75, balanceAfter: 4950 });
     });
 
+    it("lists the user's withdrawals to their bank with their sends, but not in admins' everyone-list", async () => {
+        const owner = (await createUser()).id;
+        const [wallet] = await exec().select().from(wallets).where(eq(wallets.user, owner));
+        await exec().insert(walletTransactions).values({
+            wallet: wallet.id, user: owner, type: "withdrawal", status: "successful", amount: 20000, fee: 100, currency: "NGN",
+            reference: "WD-1", balanceBefore: 50000, balanceAfter: 29900, recipientAccountName: "Ada Obi", recipientBankName: "GTBank", recipientAccountNumber: "0123456789",
+            createdAt: at(30),
+        });
+        await exec().insert(walletTransactions).values({
+            wallet: wallet.id, user: owner, type: "withdrawal", status: "reversed", amount: 5000, currency: "NGN",
+            reference: "WD-2", balanceBefore: 29900, balanceAfter: 29900, failureReason: "Account not found", createdAt: at(31),
+        });
+        const mine = await transactionRepository.paginateHistory({ user: owner }, { page: 1, limit: 10 });
+        expect(mine.data.map((r: any) => r.reference)).toEqual(["WD-2", "WD-1"]);
+        expect(mine.data[1]).toMatchObject({
+            isWithdrawal: true, detailType: "withdrawal", status: "completed", amount: 20000,
+            details: { type: "withdrawal", accountName: "Ada Obi", bankName: "GTBank", accountNumber: "0123456789", fee: 100 },
+        });
+        expect(mine.data[0]).toMatchObject({ status: "failed", details: { failureReason: "Account not found" } });
+        // The "Completed" filter finds the paid one only
+        const done = await transactionRepository.paginateHistory({ user: owner, status: "completed" }, { page: 1, limit: 10 });
+        expect(done.data.map((r: any) => r.reference)).toEqual(["WD-1"]);
+        const everyone = await transactionRepository.paginateHistory({ createdFrom: at(29), createdTo: at(32) }, { page: 1, limit: 20 });
+        expect(everyone.data.map((r: any) => r.reference)).not.toContain("WD-1");
+    });
+
     it("leaves failed receives out of the user's history but keeps failed sends", async () => {
         const owner = (await createUser()).id;
         const make = async (reference: string, currency: string, fromCurrency: string, status: string, fundingCurrency?: string) => {

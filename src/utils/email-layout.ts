@@ -272,7 +272,7 @@ export const attachmentsBlock = (attachments: EmailAttachmentSummary[]): string 
 export const senderDetailsText = (): string =>
     [
         `Solution Pay is operated by ${config.COMPANY_LEGAL_NAME}, ${config.COMPANY_ADDRESS}.`,
-        `Contact us: ${[config.SUPPORT_EMAIL, config.SUPPORT_PHONE].filter(Boolean).join(" · ")}`,
+        `Contact us: ${config.SUPPORT_EMAIL}`,
         `Report abuse or make a complaint: ${config.COMPLAINTS_EMAIL}`,
     ].join("\n");
 
@@ -280,10 +280,9 @@ export const senderDetailsText = (): string =>
 const senderDetails = (): string => {
     const line = (html: string) => `<p style="margin:0;font-family:${F.sans};font-size:11px;line-height:1.6;color:${C.dim};">${html}</p>`;
     const mail = (address: string) => `<a href="mailto:${escapeHtml(address)}" style="color:${C.dim};text-decoration:underline;">${escapeHtml(address)}</a>`;
-    const contact = [mail(config.SUPPORT_EMAIL), config.SUPPORT_PHONE ? `<a href="tel:${escapeHtml(config.SUPPORT_PHONE.replace(/\s/g, ""))}" style="color:${C.dim};text-decoration:underline;">${escapeHtml(config.SUPPORT_PHONE)}</a>` : ""].filter(Boolean).join(" · ");
     return [
         line(`Solution Pay is operated by ${escapeHtml(config.COMPANY_LEGAL_NAME)}, ${escapeHtml(config.COMPANY_ADDRESS)}.`),
-        line(`Contact us: ${contact}`),
+        line(`Contact us: ${mail(config.SUPPORT_EMAIL)}`),
         line(`Report abuse or make a complaint: ${mail(config.COMPLAINTS_EMAIL)}`),
     ].join("");
 };

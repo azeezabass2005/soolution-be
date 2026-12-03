@@ -119,6 +119,9 @@ export const notifications = pgTable(
  *   support: open (waiting on us) → answered (waiting on the user) → resolved
  *   dispute: open → investigating → resolved | rejected
  */
+/** A file stored with a support message */
+export type SupportAttachment = { key: string; name: string; mimeType: string; size: number };
+
 export const supportTickets = pgTable(
     "support_tickets",
     {
@@ -151,6 +154,8 @@ export const supportMessages = pgTable(
         /** Written by the team (shown as "Solution Pay"), not the user */
         fromTeam: boolean("from_team").notNull().default(false),
         body: text("body").notNull(),
+        /** Screenshots sent with the message (private files; shown through short-lived links) */
+        attachments: jsonb("attachments").$type<SupportAttachment[]>(),
         ...timestamps(),
     },
     (t) => [index("support_messages_ticket_idx").on(t.ticket, t.createdAt)]

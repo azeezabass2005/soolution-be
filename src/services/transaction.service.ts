@@ -150,6 +150,18 @@ const splitFullName = (full: string) => {
     return { firstName: parts[0], lastName: parts.slice(1).join(" ") };
 };
 
+/** The provider's own words for a failure, kept on the transaction for super admins (stripped from everyone else's responses) */
+const providerText = (body: any, error?: any): string | null => {
+    const parts = [body?.code, body?.message || body?.error, error?.message].filter((v) => typeof v === "string" && v.trim());
+    const text = [...new Set(parts)].join(" — ") || (body ? JSON.stringify(body) : "");
+    return text ? text.slice(0, 1000) : null;
+};
+
+/** Why YellowCard says a payment ended badly: its error code and reason when it gives them, else the status */
+const ycFailureText = (record: any, status: string): string =>
+    [`status ${status}`, record?.errorCode, record?.errorMessage || record?.reason || record?.message || record?.statusReason]
+        .filter((v) => typeof v === "string" && v.trim()).join(" — ").slice(0, 1000);
+
 const providerFailureMessage = (providerMessage: string, flow: "send" | "receive"): string => {
     const m = (providerMessage || "").toLowerCase();
     if (/channel|not supported|unsupported/.test(m)) {
@@ -1373,9 +1385,11 @@ class TransactionService {
         }
 
         // YellowCard rejected the payment — mark transaction as failed and REFUND wallet
+        const rejection = lastError?.ycError || lastError?.response?.data || lastError?.data;
         await transactionRepository.update(transaction.id, {
             status: TRANSACTION_STATUS.FAILED,
             failedAt: new Date(),
+            providerMessage: providerText(rejection, lastError),
         });
         await transactionDetailRepository.updateByTransactionId(transaction.id, { ycStatus: YELLOWCARD_STATUS.FAILED }
         );
@@ -1515,7 +1529,7 @@ class TransactionService {
             }
         } else if (ycStatus === "failed" || ycStatus === "expired" || ycStatus === "refunded" || ycStatus === "cancelled") {
             const newStatus = ycStatus === "cancelled" ? TRANSACTION_STATUS.CANCELLED : TRANSACTION_STATUS.FAILED;
-            const claimed = await this.claimStatus(transaction, newStatus, newStatus === TRANSACTION_STATUS.FAILED ? { failedAt: new Date() } : {});
+            const claimed = await this.claimStatus(transaction, newStatus, { ...(newStatus === TRANSACTION_STATUS.FAILED ? { failedAt: new Date() } : {}), providerMessage: ycFailureText(rawPayment, ycStatus) });
             if (claimed) {
                 // Refund wallet on failure
                 const walletTx = await walletTransactionRepository.findByPaystackReference(transaction.reference, WALLET_TRANSACTION_TYPE.TRANSFER as "transfer");
@@ -1781,7 +1795,7 @@ class TransactionService {
         }
 
         // YellowCard rejected the collection
-        await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date() });
+        await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date(), providerMessage: providerText(lastError?.ycError || lastError?.response?.data || lastError?.data, lastError) });
         await transactionDetailRepository.updateByTransactionId(transaction.id, { ycStatus: YELLOWCARD_STATUS.FAILED });
 
         const ycError = lastError?.ycError || lastError?.response?.data || lastError?.data;
@@ -1855,7 +1869,7 @@ class TransactionService {
             }
         } else if (ycStatus === "failed" || ycStatus === "expired" || ycStatus === "cancelled") {
             const newStatus = ycStatus === "cancelled" ? TRANSACTION_STATUS.CANCELLED : TRANSACTION_STATUS.FAILED;
-            await this.claimStatus(transaction, newStatus, newStatus === TRANSACTION_STATUS.FAILED ? { failedAt: new Date() } : {});
+            await this.claimStatus(transaction, newStatus, { ...(newStatus === TRANSACTION_STATUS.FAILED ? { failedAt: new Date() } : {}), providerMessage: ycFailureText(rawCollection, ycStatus) });
         }
 
         const updatedTransaction = await transactionRepository.findViewById(transactionId);
@@ -2023,7 +2037,7 @@ class TransactionService {
      * Returns false when a webhook, status check or the sweeper got there
      * first, so the caller skips the wallet movement that goes with it.
      */
-    private claimStatus = async (transaction: Transaction, to: TransactionStatus, extra: { completedAt?: Date; failedAt?: Date } = {}, tx?: Executor) => {
+    private claimStatus = async (transaction: Transaction, to: TransactionStatus, extra: { completedAt?: Date; failedAt?: Date; cancelReason?: string; providerMessage?: string | null } = {}, tx?: Executor) => {
         if (!transactionStateMachine.canTransition(transaction.status, to)) return false;
         const claimed = await transactionRepository.updateIfStatus(transaction.id, transaction.status, { status: to, ...extra }, tx);
         return !!claimed;
@@ -2309,7 +2323,7 @@ class TransactionService {
         const walletTransaction = { id: ctx.walletTransactionId, reference: ctx.walletTxRef };
 
         const failAndRefund = async (message: string) => {
-            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date() });
+            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date(), providerMessage: providerText(null, { message }) });
             await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
             await this.refundGhsPayout(walletTransaction.id, walletTransaction.reference, "Payment failed", currency);
             logger.error("Fincra payout rejected", { currency, transactionId: transaction.id, providerMessage: message });
@@ -2779,7 +2793,7 @@ class TransactionService {
                 checkoutUrl: checkout.link,
             };
         } catch (error: any) {
-            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date() });
+            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date(), providerMessage: providerText(error?.response?.data, error) });
             await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
             const message = error?.message || "Collection request failed";
             logger.error("GHS checkout rejected", { transactionId: transaction.id, providerMessage: message });
@@ -2953,7 +2967,7 @@ class TransactionService {
             logger.info("GHS account created", { transactionId: transaction.id, reference });
             return { ...transaction, status: TRANSACTION_STATUS.PROCESSING, payTo, ngnAmount, feeAmount: price.feeAmount, rate: price.userRate };
         } catch (error: any) {
-            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date() });
+            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date(), providerMessage: providerText(error?.response?.data, error) });
             await transactionDetailRepository.update(detail.id, { providerStatus: 'failed' });
             logger.error("GHS account could not be created", { transactionId: transaction.id, error: error?.message });
             throw errorResponseMessage.createError(400, "We couldn't create a Ghana account number right now. Please try again in a few minutes.", ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED" });
@@ -3426,7 +3440,7 @@ class TransactionService {
             await transactionDetailRepository.updateByTransactionId(transaction.id, { providerReference: attempt });
         }
         const failAndRefund = async (message: string) => {
-            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date() });
+            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date(), providerMessage: providerText(null, { message }) });
             await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
             await this.refundOGatewayPayout(ctx.walletTransactionId, ctx.walletTxRef, "Payment failed", currency);
             logger.error("OGateway payout rejected", { currency, transactionId: transaction.id, providerMessage: message });
@@ -3583,7 +3597,7 @@ class TransactionService {
             await this.claimStatus(transaction, TRANSACTION_STATUS.PROCESSING as TransactionStatus);
             if (ogOutcome(payment.status) !== 'processing') await this.handleOGatewayPayment({ ...payment, reference_business: reference });
         } catch (error: any) {
-            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date() });
+            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date(), providerMessage: providerText(error?.response?.data, error) });
             await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
             logger.error("OGateway collection rejected", { currency: cur, transactionId: transaction.id, providerMessage: error?.message });
             throw errorResponseMessage.createError(400, providerFailureMessage(error?.message || "Collection request failed", "receive"), ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED" });
