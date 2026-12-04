@@ -91,9 +91,12 @@ class ProviderRoutesService {
             if (provider === "fincra") {
                 const { default: fincra } = await import("./fincra.service");
                 const quote = direction === "send"
-                    ? await fincra.quote({ sourceCurrency: "NGN", destinationCurrency: cur, amount: cur === "UGX" || cur === "TZS" || cur === "XAF" || cur === "XOF" ? 10_000 : 100, action: "receive", transactionType: "disbursement", paymentDestination: cur === "ZAR" ? "bank_account" : "mobile_money_wallet" })
-                    : await fincra.quote({ sourceCurrency: cur, destinationCurrency: "NGN", amount: 100, action: "send", transactionType: "conversion", paymentDestination: "fliqpay_wallet" });
-                return Number(quote?.sourceAmount) > 0 ? { ok: true, note: "Fincra priced it" } : { ok: false, note: "Fincra didn't return a price" };
+                    ? await fincra.quote({ sourceCurrency: "NGN", destinationCurrency: cur, amount: ["UGX", "TZS", "XAF", "XOF", "RWF"].includes(cur) ? 10_000 : 100, action: "receive", transactionType: "disbursement", paymentDestination: cur === "ZAR" ? "bank_account" : "mobile_money_wallet" })
+                    : await fincra.quote({ sourceCurrency: cur, destinationCurrency: "NGN", amount: ["UGX", "TZS", "XAF", "XOF"].includes(cur) ? 10_000 : 100, action: "send", transactionType: "conversion", paymentDestination: "fliqpay_wallet" });
+                if (!(Number(quote?.sourceAmount) > 0)) return { ok: false, note: "Fincra didn't return a price" };
+                return direction === "receive" && cur !== "GHS"
+                    ? { ok: true, note: `Fincra priced it; payers pay on Fincra's page${["XOF", "XAF"].includes(cur) ? " (they pick their country there)" : ""}, then it's converted to naira` }
+                    : { ok: true, note: "Fincra priced it" };
             }
             if (provider === "ogateway") {
                 const { default: og } = await import("./ogateway.service");

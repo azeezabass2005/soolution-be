@@ -232,6 +232,13 @@
       "when": 1796259054539,
       "tag": "0032_support_attachments",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796415807286,
+      "tag": "0033_known_accounts",
+      "breakpoints": true
     }
   ]
 }

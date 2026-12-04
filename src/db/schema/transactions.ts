@@ -314,3 +314,29 @@ export const payoutHolds = pgTable(
     },
     (t) => [index("payout_holds_status_idx").on(t.status, t.createdAt)]
 );
+
+/**
+ * Account holders' names we've seen paid or paid from successfully: a mobile
+ * money number (or bank account) and the name on it. Filled in automatically
+ * when the same number is typed again (always editable). Only learned from
+ * completed transactions, so the name is known to be right.
+ */
+export const knownAccounts = pgTable(
+    "known_accounts",
+    {
+        id: id(),
+        currency: text("currency").notNull(),
+        /** "momo" or "bank" */
+        kind: text("kind").notNull(),
+        /** Digits only; mobile numbers in international form (233…, 254…) */
+        accountNumber: text("account_number").notNull(),
+        /** The network or bank code it was used with, when known */
+        network: text("network"),
+        accountName: text("account_name").notNull(),
+        /** The completed transaction it was last confirmed by */
+        transactionId: uuid("transaction_id"),
+        confirmedAt: timestamptz("confirmed_at").notNull().defaultNow(),
+        ...timestamps(),
+    },
+    (t) => [uniqueIndex("known_accounts_number_key").on(t.currency, t.kind, t.accountNumber)]
+);

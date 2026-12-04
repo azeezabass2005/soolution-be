@@ -1,4 +1,4 @@
-import { YC_CURRENCIES } from "./constant";
+import { FINCRA_EXTRA_COLLECT_CURRENCIES, YC_CURRENCIES } from "./constant";
 
 /**
  * Which payment provider moves each currency, each way. The admin picks a
@@ -44,9 +44,11 @@ export const CAPABILITIES: Record<Provider, Record<Direction, readonly string[]>
         receive: YC_CURRENCIES.filter((c) => c !== "NGN"),
     },
     fincra: {
-        // Its payout docs: GHS, KES, UGX, TZS (mobile money and bank), XAF, XOF (mobile money), ZAR (bank)
-        send: ["GHS", "KES", "UGX", "TZS", "XAF", "XOF", "ZAR"],
-        receive: ["GHS"],
+        // Its payout docs: GHS, KES, UGX, TZS (mobile money and bank), XAF, XOF, ZMW, RWF (mobile money), ZAR (bank)
+        send: ["GHS", "KES", "UGX", "TZS", "XAF", "XOF", "ZAR", "ZMW", "RWF"],
+        // Its hosted checkout: GHS (mobile money), and these, converted to naira once paid.
+        // XOF and XAF are one checkout each: the payer picks their country on Fincra's page.
+        receive: ["GHS", ...FINCRA_EXTRA_COLLECT_CURRENCIES],
     },
     ogateway: {
         // Mobile money, from our prefunded GHS and KES wallets at OGateway

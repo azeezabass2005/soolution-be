@@ -134,12 +134,12 @@ class PaymentLinkService {
         const provider = await this.receiveProvider(data.currency, data.country);
         const viaFincra = provider === "fincra";
         if (provider === "yellowcard") await identityService.assertTransferDetails(userId);
-        // Fincra's GHS checkout takes whole cedis
+        // Fincra's checkout takes whole amounts (cedis, shillings, francs…)
         if (viaFincra && data.amount !== undefined && !Number.isInteger(data.amount)) {
-            throw badRequest("GHS links are in whole cedis. Enter an amount without pesewas.", { issues: [{ path: "amount", message: "Use a whole number" }] });
+            throw badRequest(data.currency === "GHS" ? "GHS links are in whole cedis. Enter an amount without pesewas." : `${data.currency} links are in whole units. Enter an amount without decimals.`, { issues: [{ path: "amount", message: "Use a whole number" }] });
         }
         if (provider !== "yellowcard" && data.amount !== undefined) {
-            const problem = limitProblem(await this.receiveLimits(provider, data.currency), data.amount, data.currency);
+            const problem = limitProblem(await this.receiveLimits(provider, data.currency, data.country), data.amount, data.currency);
             if (problem) throw badRequest(problem, { issues: [{ path: "amount", message: problem }] });
         }
 
@@ -283,14 +283,14 @@ class PaymentLinkService {
         return (await providerRoutesService.providerFor("receive", currency, ycCountryFor(currency, country) ?? country)) ?? "yellowcard";
     }
 
-    /** Whether this currency's receives go through Fincra's GHS checkout */
+    /** Whether this currency's receives go through Fincra's checkout (GHS, or KES, XOF… when routed there) */
     private async viaFincra(currency: string, country?: string | null): Promise<boolean> {
         return (await this.receiveProvider(currency, country)) === "fincra";
     }
 
     /** The per-payment range for receiving a currency through Fincra or OGateway (YellowCard's apply when paying) */
-    private async receiveLimits(provider: string, currency: string) {
-        if (provider === "fincra") return ghsRateService.limits("receive");
+    private async receiveLimits(provider: string, currency: string, country?: string | null) {
+        if (provider === "fincra") return currency === "GHS" ? ghsRateService.limits("receive") : providerRateService.limits("receive", currency, ycCountryFor(currency, country) || null, "fincra");
         if (provider === "ogateway") return providerRateService.limits("receive", currency, null, "ogateway");
         return { min: 0, max: 0 };
     }
@@ -321,7 +321,7 @@ class PaymentLinkService {
             /** Why it can't be paid, so the page can say so */
             unavailableReason: used ? "used" : !link.active ? "off" : paused ? "paused" : payable ? null : "unavailable",
             /** The per-payment minimum and maximum (0 = none), so a payer typing the amount knows the range */
-            limits: await this.receiveLimits(await this.receiveProvider(link.currency, link.country), link.currency),
+            limits: await this.receiveLimits(await this.receiveProvider(link.currency, link.country), link.currency, link.country),
             /** Paid on Fincra's checkout page (GHS by default): whole units, mobile money, confirmed after */
             checkout: await this.viaFincra(link.currency, link.country),
         };
@@ -374,8 +374,13 @@ class PaymentLinkService {
         // The per-payment range applies to whoever typed the amount; a payer can be told it
         const provider = await this.receiveProvider(link.currency, link.country);
         if (!link.amount && provider !== "yellowcard") {
-            const problem = limitProblem(await this.receiveLimits(provider, link.currency), amount, link.currency);
+            const problem = limitProblem(await this.receiveLimits(provider, link.currency, link.country), amount, link.currency);
             if (problem) throw badRequest(problem.replace("you can do in one transaction", "this link accepts in one payment"), { issues: [{ path: "amount", message: problem }] });
+        }
+        // Paying on the provider's page only works where the provider hosts it
+        const hosted = provider === "fincra" && link.currency !== "GHS";
+        if ((input.method === "checkout") !== hosted) {
+            throw badRequest(hosted ? "Continue to the payment page to pay" : "Choose how you'll pay", { issues: [{ path: "method", message: "Choose how you'll pay" }] });
         }
         if (input.method === "bank" && PAYMENT_LINK_MOMO_ONLY.includes(link.currency)) {
             throw badRequest(`${link.currency} payments are by mobile money only`, { issues: [{ path: "method", message: "Pay by mobile money" }] });
@@ -412,7 +417,26 @@ class PaymentLinkService {
         });
     }
 
+    /**
+     * Starts the payment with the currency's provider; if that provider refuses
+     * it outright, quietly with the route's backup (the payer just sees it go
+     * on; a Fincra backup sends them to its payment page).
+     */
     private async startCollection(link: IPaymentLink, owner: IUser, input: PayPaymentLinkInput, amount: number) {
+        const main = await this.receiveProvider(link.currency, link.country);
+        try {
+            return await this.collectWith(main, link, owner, input, amount);
+        } catch (error) {
+            // A backup that needs the payer's wallet details can't take a payment made on a hosted page
+            const backup = await this.transactionService.backupForRefusal(error, main, "receive", link.currency, ycCountryFor(link.currency, link.country));
+            if (!backup || (input.method === "checkout" && backup !== "fincra")) throw error;
+            await this.transactionService.hideRefused(error);
+            const hostedBackup = backup === "fincra" && link.currency !== "GHS";
+            return this.collectWith(backup, link, owner, hostedBackup ? { ...input, method: "checkout" } : input, amount);
+        }
+    }
+
+    private async collectWith(provider: string, link: IPaymentLink, owner: IUser, input: PayPaymentLinkInput, amount: number) {
         const country = ycCountryFor(link.currency, link.country);
         const paymentLinkId = link.id;
         const payer = {
@@ -421,8 +445,18 @@ class PaymentLinkService {
             phone: input.payerPhone,
         };
 
-        if (await this.viaFincra(link.currency, link.country)) {
-            // Fincra's checkout page takes the payment; the payer comes back here after
+        if (provider === "fincra") {
+            // Fincra's checkout page takes the payment; the payer comes back here after.
+            // Other currencies: one checkout per currency (XOF/XAF payers pick their country on Fincra's page)
+            if (link.currency !== "GHS") {
+                return this.transactionService.createFincraCollectionTransaction(link.currency, {
+                    amount,
+                    country: link.country ?? undefined,
+                    payer,
+                    paymentLinkId,
+                    redirectUrl: `${config.FRONTEND_URL}/pay/${encodeURIComponent(link.slug)}`,
+                }, owner.id);
+            }
             return this.transactionService.createGhsCollectionTransaction({
                 amount,
                 fromCurrency: "GHS",
@@ -440,7 +474,7 @@ class PaymentLinkService {
         }
 
         // OGateway: the payer approves a prompt on their phone
-        if ((await this.receiveProvider(link.currency, link.country)) === "ogateway") {
+        if (provider === "ogateway") {
             return this.transactionService.createOGatewayCollectionTransaction({
                 amount,
                 fromCurrency: link.currency,

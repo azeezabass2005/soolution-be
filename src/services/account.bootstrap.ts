@@ -10,6 +10,7 @@ import {
     OG_CURRENCIES,
     FINCRA_CURRENCIES,
     FINCRA_EXTRA_PAYOUT_CURRENCIES,
+    FINCRA_EXTRA_COLLECT_CURRENCIES,
     fincraCashCode,
     spotflowCashCode,
     SPOTFLOW_COLLECT_CURRENCIES,
@@ -153,6 +154,17 @@ function buildSystemAccountList(): SystemAccountSpec[] {
             currency,
             name: `Fincra payouts in flight (${currency})`,
             description: `${currency} payouts sent to Fincra and awaiting its webhook (booked in NGN).`,
+        });
+    }
+
+    // Fincra collections in other currencies (its checkout), held until converted to naira
+    for (const currency of FINCRA_EXTRA_COLLECT_CURRENCIES) {
+        accounts.push({
+            code: fincraCashCode(currency),
+            type: ACCOUNT_TYPE.ASSET,
+            currency,
+            name: `Fincra ${currency} balance`,
+            description: `${currency} paid in through Fincra's checkout, waiting to be converted to naira (booked at NGN value).`,
         });
     }
 

@@ -1,9 +1,9 @@
-import { and, asc, count, desc, eq, gte, ilike, inArray, isNull, lte, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, ilike, inArray, isNull, lte, ne, notInArray, sql, type SQL } from "drizzle-orm";
 import { fxConversions, paymentLinks, transactionDetails, transactions, users, walletTransactions } from "../db/schema";
 import type { Executor } from "../db/client";
 import type { PublicUser, Transaction, TransactionDetail, TransactionView, WalletTransaction } from "../types/entities";
 import type { DetailType, TransactionStatus, WalletTransactionStatus } from "../types/enums";
-import { TRANSACTION_STATUS } from "../common/constant";
+import { TRANSACTION_STATUS, REROUTED_REASON } from "../common/constant";
 import { pageWindow, toPage, type PageRequest, type Paginated } from "../db/pagination";
 import { definedOnly, escapeLike, exec, isUuid, stripNulls, toNumber, upper } from "./utils";
 import { toPublicUser, toUser } from "./user.repository";
@@ -157,6 +157,8 @@ function listWhere(filter: TransactionListFilter): SQL | undefined {
     if (filter.createdTo) where.push(lte(transactions.createdAt, filter.createdTo));
     if (filter.search) where.push(ilike(transactions.reference, `%${escapeLike(filter.search)}%`));
     if (filter.hideFailedReceives) where.push(sql`not (${transactions.status} in ('failed', 'cancelled') and ${isReceive})`);
+    // The user's own lists: a payment rerouted to the backup provider shows only as the backup's payment
+    if (filter.hideFailedReceives) where.push(sql`coalesce(${transactions.cancelReason}, '') <> ${REROUTED_REASON}`);
     return where.length ? and(...where) : undefined;
 }
 
@@ -481,7 +483,8 @@ class TransactionRepository {
             .leftJoin(fxConversions, eq(fxConversions.transactionId, transactions.id))
             .where(and(
                 eq(transactions.detailType, "fincra"),
-                eq(transactions.fromCurrency, "GHS"),
+                // GHS, and the other currencies Fincra collects (KES, XOF…)
+                ne(transactions.fromCurrency, "NGN"),
                 eq(transactions.currency, "NGN"),
                 eq(transactions.status, "completed"),
                 gte(transactions.completedAt, since),
@@ -499,6 +502,7 @@ class TransactionRepository {
                 reference: transactions.reference,
                 status: transactions.status,
                 amount: transactions.amount,
+                currency: transactions.fromCurrency,
                 createdAt: transactions.createdAt,
                 completedAt: transactions.completedAt,
                 purpose: transactions.purpose,
@@ -513,7 +517,7 @@ class TransactionRepository {
             .leftJoin(users, eq(users.id, transactions.user))
             .leftJoin(transactionDetails, eq(transactionDetails.transactionId, transactions.id))
             .leftJoin(fxConversions, eq(fxConversions.transactionId, transactions.id))
-            .where(and(eq(transactions.detailType, "fincra"), eq(transactions.fromCurrency, "GHS"), eq(transactions.currency, "NGN")))
+            .where(and(eq(transactions.detailType, "fincra"), ne(transactions.fromCurrency, "NGN"), eq(transactions.currency, "NGN")))
             .orderBy(desc(transactions.createdAt))
             .limit(Math.min(Math.max(limit, 1), 200));
         return rows.map(({ conversion, ...row }) => ({

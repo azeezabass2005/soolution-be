@@ -20,14 +20,28 @@ import logger from "../utils/logger.utils";
  * Docs: https://docs.fincra.com/docs/authentication
  */
 
-export const FINCRA_CHECKOUT_CURRENCIES = ["GHS", "NGN"] as const;
+export const FINCRA_CHECKOUT_CURRENCIES = ["GHS", "NGN", "KES", "UGX", "TZS", "ZMW", "XAF", "XOF", "ZAR"] as const;
 export type FincraCheckoutCurrency = (typeof FINCRA_CHECKOUT_CURRENCIES)[number];
-/** Methods a payer can use, per currency (GHS has no cards) */
+/**
+ * Methods a payer can use, per currency (Fincra's checkout table). For XOF and
+ * XAF the payer picks their country and operator on Fincra's page. A method
+ * Fincra has turned off is dropped and the checkout retried (createCheckout).
+ * https://docs.fincra.com/docs/checkout-redirect
+ */
 export const FINCRA_CHECKOUT_METHODS: Record<FincraCheckoutCurrency, string[]> = {
     // Fincra no longer takes bank transfers for GHS checkouts ("bank_transfer is not available for GHS")
     GHS: ["mobile_money"],
     NGN: ["bank_transfer", "card"],
+    KES: ["mobile_money", "bank_transfer"],
+    UGX: ["mobile_money", "bank_transfer"],
+    TZS: ["mobile_money"],
+    ZMW: ["mobile_money", "card"],
+    XAF: ["mobile_money"],
+    XOF: ["mobile_money"],
+    ZAR: ["bank_transfer", "card"],
 };
+export const isFincraCheckoutCurrency = (currency: string): currency is FincraCheckoutCurrency =>
+    (FINCRA_CHECKOUT_CURRENCIES as readonly string[]).includes(currency);
 /** Statuses after which a checkout won't change */
 export const FINCRA_CHECKOUT_FINAL = new Set(["success", "successful", "failed", "expired"]);
 
@@ -54,11 +68,14 @@ export const FINCRA_PAYOUT_WAYS: Record<string, { momo: boolean; bank: boolean }
     XAF: { momo: true, bank: false },
     XOF: { momo: true, bank: false },
     ZAR: { momo: false, bank: true },
+    // Zambia (its mobile money example) and Rwanda (its payout list): mobile money
+    ZMW: { momo: true, bank: false },
+    RWF: { momo: true, bank: false },
 };
 export { FINCRA_EXTRA_PAYOUT_CURRENCIES } from "../common/constant";
 
 /** A typical amount to price a currency's rate with (prices are per unit) */
-const RATE_SAMPLE: Record<string, number> = { KES: 1_000, UGX: 100_000, TZS: 100_000, XAF: 50_000, XOF: 50_000, ZAR: 500, GHS: 1_000 };
+const RATE_SAMPLE: Record<string, number> = { KES: 1_000, UGX: 100_000, TZS: 100_000, XAF: 50_000, XOF: 50_000, ZAR: 500, GHS: 1_000, ZMW: 1_000, RWF: 50_000 };
 
 /** Mobile money operators: the names people pick (ours) and how Fincra names them */
 const MOMO_PATTERNS: Array<[RegExp, RegExp]> = [
@@ -484,7 +501,7 @@ class FincraService {
     async ngnPerUnit(currency: string, direction: "send" | "receive" = "send"): Promise<number> {
         const cur = currency.toUpperCase();
         if (cur === "GHS") return this.ngnPerGhs(direction);
-        if (direction !== "send") throw new FincraError(`Fincra doesn't take ${cur} in here`, 422);
+        if (direction === "receive") return this.ngnPerUnitReceived(cur);
         const key = `unit:${cur}`;
         const cached = this.unitRates.get(key);
         if (cached && Date.now() - cached.at < 60_000) return cached.rate;
@@ -494,6 +511,25 @@ class FincraService {
         // action "receive": `amount` arrives; sourceAmount is the naira it takes (Fincra's fee is separate)
         const rate = Number(quote.sourceAmount) / amount;
         if (!(rate > 0)) throw new FincraError(`Fincra didn't return a usable NGN/${cur} rate`, 502, quote);
+        this.unitRates.set(key, { at: Date.now(), rate });
+        return rate;
+    }
+
+    /**
+     * NGN we get for 1 unit collected (a conversion quote of a typical amount
+     * into naira, cached a minute). Read from the quote's two amounts, never
+     * flipped: some currencies are worth less than ₦1 (UGX, TZS).
+     */
+    private async ngnPerUnitReceived(cur: string): Promise<number> {
+        const key = `in:${cur}`;
+        const cached = this.unitRates.get(key);
+        if (cached && Date.now() - cached.at < 60_000) return cached.rate;
+        const amount = RATE_SAMPLE[cur] ?? 1_000;
+        const quote = await this.quote({ sourceCurrency: cur, destinationCurrency: "NGN", amount, action: "send", transactionType: "conversion", paymentDestination: "fliqpay_wallet" });
+        const source = Number(quote.sourceAmount) || amount;
+        const naira = Number(quote.destinationAmount ?? quote.amountToReceive);
+        const rate = naira > 0 && source > 0 ? naira / source : NaN;
+        if (!(rate > 0)) throw new FincraError(`Fincra didn't return a usable ${cur}/NGN rate`, 502, quote);
         this.unitRates.set(key, { at: Date.now(), rate });
         return rate;
     }

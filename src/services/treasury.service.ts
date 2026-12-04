@@ -5,9 +5,10 @@ import { exec, isUuid } from "../repositories/utils";
 import platformSettingsService from "./platform-settings.service";
 import ycRateService from "./yc-rate.service";
 import fincraService from "./fincra.service";
+import ogatewayService from "./ogateway.service";
 import yellowCardService from "./yellowcard.service";
 import NotificationService from "../utils/notification.utils";
-import { SYSTEM_ACCOUNT_CODES } from "../common/constant";
+import { OG_CURRENCIES, SYSTEM_ACCOUNT_CODES } from "../common/constant";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
 import config from "../config/env.config";
 import logger from "../utils/logger.utils";
@@ -27,7 +28,7 @@ const ZExpense = z.object({
 });
 
 export interface LiquidityLine {
-    provider: "yellowcard" | "fincra";
+    provider: "yellowcard" | "fincra" | "ogateway";
     currency: string;
     /** What the provider says it holds now; null when it couldn't be reached */
     live: number | null;
@@ -210,9 +211,10 @@ class TreasuryService {
         // Fincra NGN pays withdrawals and GHS sends; GHS received is on its way to naira
         const [withdrawals] = await exec().select({ total: sql<string>`coalesce(sum(${walletTransactions.amount}), 0)` }).from(walletTransactions)
             .where(and(eq(walletTransactions.type, "withdrawal" as any), inArray(walletTransactions.status, ["pending", "processing"] as any)));
+        // Fincra pays every currency it sends (GHS, KES, XOF…) from its naira balance
         const [ghsSends] = await exec().select({ total: sql<string>`coalesce(sum(coalesce(${transactionDetails.providerCost}, ${transactionDetails.fromAmount})), 0)` })
             .from(transactions).leftJoin(transactionDetails, eq(transactionDetails.transactionId, transactions.id))
-            .where(and(eq(transactions.detailType, "fincra" as any), eq(transactions.currency, "GHS"), inArray(transactions.status, inProgress as any)));
+            .where(and(eq(transactions.detailType, "fincra" as any), eq(transactions.fromCurrency, "NGN"), sql`${transactions.currency} <> 'NGN'`, inArray(transactions.status, inProgress as any)));
         const [converting] = await exec().select({ total: sql<string>`coalesce(sum(${fxConversions.bookedNgn}), 0)` }).from(fxConversions)
             .where(inArray(fxConversions.status, ["pending", "processing"]));
         let fincraLive: number | null = null;
@@ -228,9 +230,31 @@ class TreasuryService {
             const projected = live === null ? null : r2(live - out + inn);
             return { provider, currency, live, committedOut: out, expectedIn: inn, projected, minimum, low: minimum > 0 && projected !== null && projected < minimum };
         };
+        // OGateway pays GHS and KES from our prefunded wallets there, and collections land in them
+        const ogLines: LiquidityLine[] = [];
+        if (config.OGATEWAY_API_KEY) {
+            let ogLive: Array<{ currency: string; available: number }> | null = null;
+            try {
+                ogLive = await ogatewayService.getBalances();
+            } catch (error: any) {
+                logger.warn("Liquidity: OGateway balance unavailable", { error: error?.message });
+            }
+            for (const currency of OG_CURRENCIES) {
+                const [moving] = await exec()
+                    .select({
+                        out: sql<string>`coalesce(sum(case when ${transactions.fromCurrency} = 'NGN' then ${transactions.amount} end), 0)`,
+                        in: sql<string>`coalesce(sum(case when ${transactions.currency} = 'NGN' then ${transactions.amount} end), 0)`,
+                    })
+                    .from(transactions)
+                    .where(and(eq(transactions.detailType, "ogateway" as any), sql`(${transactions.currency} = ${currency} or ${transactions.fromCurrency} = ${currency})`, inArray(transactions.status, inProgress as any)));
+                const live = ogLive ? r2(ogLive.find((b) => b.currency === currency)?.available ?? 0) : null;
+                ogLines.push(line("ogateway", currency, live, r2(n(moving?.out)), r2(n(moving?.in)), 0));
+            }
+        }
         return [
             { ...line("yellowcard", "USD", ycLive, ycOut, ycIn, liquidity.yellowcardUsdMin), ngnLive: ycNgnLive },
             line("fincra", "NGN", fincraLive, fincraOut, fincraIn, liquidity.fincraNgnMin),
+            ...ogLines,
         ];
     }
 
@@ -244,7 +268,7 @@ class TreasuryService {
             if (Date.now() - (this.lastAlert.get(key) ?? 0) < ALERT_EVERY_MS) continue;
             this.lastAlert.set(key, Date.now());
             alerted += 1;
-            const name = l.provider === "yellowcard" ? "YellowCard" : "Fincra";
+            const name = l.provider === "yellowcard" ? "YellowCard" : l.provider === "ogateway" ? "OGateway" : "Fincra";
             const fmt = (v: number) => `${l.currency} ${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
             await this.notifications.notifyAdmins(config.ADMIN_EMAILS, {
                 title: `${name} ${l.currency} balance is running low`,

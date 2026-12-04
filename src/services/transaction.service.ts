@@ -1,5 +1,6 @@
 import { paymentReasonOf, yellowCardReasonOf } from "../common/payment-reasons";
 import userNoticesService from "./user-notices.service";
+import accountNamesService from "./account-names.service";
 import { canonicalBankKey } from '../common/ghana-banks.constants';
 import transactionRepository, { type TransactionListFilter } from "../repositories/transaction.repository";
 import transactionDetailRepository from "../repositories/transaction-detail.repository";
@@ -13,7 +14,8 @@ import type { Transaction, TransactionDetail, TransactionView } from "../types/e
 import type { DetailType, TransactionStatus } from "../types/enums";
 import {FileUploadFactory} from "./file-upload.factory";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
-import {DETAIL_TYPE, TRANSACTION_STATUS} from "../common/constant";
+import {DETAIL_TYPE, REROUTED_REASON, TRANSACTION_STATUS} from "../common/constant";
+import type { Provider } from "../common/provider-routes";
 import RateUtils from "../utils/rate.utils";
 import BankAccountDetailsService from "./bank-account-details.service";
 import NotificationService from "../utils/notification.utils";
@@ -26,7 +28,7 @@ import IdempotencyService from "./idempotency.service";
 import AuditLogService from "./audit-log.service";
 import { validateTransactionAmount, getTransactionLimits } from "../config/transaction-limits.config";
 import yellowCardService, { YellowCardChannelType, YellowCardCountryConfig } from "./yellowcard.service";
-import fincraService, { FINCRA_CHECKOUT_METHODS, FINCRA_PAYOUT_WAYS, FincraError, ghanaIntl, ghsMomoOperator } from "./fincra.service";
+import fincraService, { FINCRA_CHECKOUT_METHODS, FINCRA_PAYOUT_WAYS, FincraError, ghanaIntl, ghsMomoOperator, isFincraCheckoutCurrency } from "./fincra.service";
 import spotflowService from "./spotflow.service";
 
 /** How long a one-time GHS account takes payments (Spotflow's default) */
@@ -1412,7 +1414,7 @@ class TransactionService {
             400,
             `${providerFailureMessage(ycMessage, "send")} Your wallet has not been charged.`,
             ErrorSeverity.HIGH,
-            { code: "PROVIDER_REJECTED" }
+            { code: "PROVIDER_REJECTED", transactionId: transaction.id }
         );
     };
 
@@ -1801,7 +1803,7 @@ class TransactionService {
         const ycError = lastError?.ycError || lastError?.response?.data || lastError?.data;
         const ycMessage = ycError?.message || ycError?.code || lastError?.message || "Collection request failed";
         logger.error("YellowCard collection rejected", { transactionId: transaction.id, sequenceId, providerMessage: ycMessage });
-        throw errorResponseMessage.createError(400, providerFailureMessage(ycMessage, "receive"), ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED" });
+        throw errorResponseMessage.createError(400, providerFailureMessage(ycMessage, "receive"), ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED", transactionId: transaction.id });
     };
 
     /**
@@ -2040,6 +2042,8 @@ class TransactionService {
     private claimStatus = async (transaction: Transaction, to: TransactionStatus, extra: { completedAt?: Date; failedAt?: Date; cancelReason?: string; providerMessage?: string | null } = {}, tx?: Executor) => {
         if (!transactionStateMachine.canTransition(transaction.status, to)) return false;
         const claimed = await transactionRepository.updateIfStatus(transaction.id, transaction.status, { status: to, ...extra }, tx);
+        // Remember the name on the account it paid (or was paid from), once the change is committed
+        if (claimed && to === TRANSACTION_STATUS.COMPLETED) setTimeout(() => accountNamesService.learnFromTransaction(transaction.id), tx ? 3_000 : 0).unref?.();
         return !!claimed;
     };
 
@@ -2327,7 +2331,7 @@ class TransactionService {
             await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
             await this.refundGhsPayout(walletTransaction.id, walletTransaction.reference, "Payment failed", currency);
             logger.error("Fincra payout rejected", { currency, transactionId: transaction.id, providerMessage: message });
-            throw errorResponseMessage.createError(400, `${providerFailureMessage(message, "send")} Your wallet has not been charged.`, ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED" });
+            throw errorResponseMessage.createError(400, `${providerFailureMessage(message, "send")} Your wallet has not been charged.`, ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED", transactionId: transaction.id });
         };
 
         let quote = givenQuote;
@@ -2797,7 +2801,265 @@ class TransactionService {
             await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
             const message = error?.message || "Collection request failed";
             logger.error("GHS checkout rejected", { transactionId: transaction.id, providerMessage: message });
-            throw errorResponseMessage.createError(400, providerFailureMessage(message, "receive"), ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED" });
+            throw errorResponseMessage.createError(400, providerFailureMessage(message, "receive"), ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED", transactionId: transaction.id });
+        }
+    };
+
+    /**
+     * Receive a currency through Fincra's hosted checkout (KES, UGX, TZS, ZMW,
+     * XAF, XOF, ZAR; GHS keeps its own flow above). The payer pays on Fincra's
+     * page (for XOF and XAF they pick their country there); once Fincra
+     * confirms it, the owner's naira wallet is credited at the locked rate less
+     * the fee, and the money is converted to naira at Fincra, like GHS.
+     */
+    public createFincraCollectionTransaction = async (
+        currency: string,
+        params: {
+            amount: number;
+            country?: string;
+            payer?: { name?: string; email?: string; phone?: string };
+            sender?: { accountName?: string; accountNumber?: string; network?: string; email?: string };
+            idempotencyKey?: string;
+            paymentLinkId?: string;
+            redirectUrl?: string;
+            topUp?: boolean;
+            reason?: string;
+            narration?: string;
+        },
+        userId: string,
+    ) => {
+        const cur = String(currency || '').toUpperCase();
+        if (cur === 'GHS') {
+            return this.createGhsCollectionTransaction({ ...params, fromCurrency: 'GHS', toCurrency: 'NGN' } as any, userId);
+        }
+        if (cur === 'NGN' || !isFincraCheckoutCurrency(cur)) {
+            throw errorResponseMessage.createError(400, `${cur} can't be received this way`, ErrorSeverity.LOW);
+        }
+        const purposeOf = paymentReasonOf(params, { required: false });
+        const country = ycCountryFor(cur, params.country) || null;
+        await currencyAccessService.assertRouteOn(userId, 'receive', cur, country);
+        await providerRoutesService.assertUses('fincra', 'receive', cur, country);
+        const { idempotencyKey, paymentLinkId } = params;
+        const amount = Number(params.amount);
+        if (!amount || amount <= 0) throw errorResponseMessage.payloadIncorrect("Amount must be a positive number");
+        // Fincra's checkout takes whole amounts
+        if (!Number.isInteger(amount)) {
+            throw errorResponseMessage.createError(400, `${cur} payments here are in whole units. Enter an amount without decimals.`, ErrorSeverity.LOW);
+        }
+        try {
+            await providerRateService.assertWithinLimits('receive', cur, amount, country, 'fincra');
+        } catch (err) {
+            if (err instanceof FincraLimitError) throw errorResponseMessage.createError(400, err.message, ErrorSeverity.LOW, { code: "TX_LIMIT" });
+            throw err;
+        }
+
+        let price: FincraPrice;
+        try {
+            price = await providerRateService.price('receive', cur, amount, country, 'fincra');
+        } catch (err: any) {
+            logger.error("Fincra receive rate lookup failed", { currency: cur, error: err?.message });
+            throw errorResponseMessage.createError(503, `We couldn't get the ${cur} rate right now. Please try again in a few minutes.`, ErrorSeverity.MEDIUM, { code: "RATE_UNAVAILABLE" });
+        }
+        const grossNgn = price.subtotalNgn;
+        const ngnAmount = price.totalNgn;
+        if (!(grossNgn > 0)) throw errorResponseMessage.createError(400, "We couldn't work out the NGN amount from the current rate. Please try again.", ErrorSeverity.HIGH);
+        if (!(ngnAmount > 0)) throw errorResponseMessage.createError(400, "Fee exceeds the converted amount. Please increase the amount.", ErrorSeverity.MEDIUM);
+
+        const { ngnValue: txNgnValue } = await transactionLimitService.assertAllowed(userId, [
+            { amount, currency: cur },
+            { amount: grossNgn, currency: 'NGN' },
+        ]);
+
+        if (idempotencyKey) {
+            const duplicate = await this.findDuplicate(idempotencyKey, userId);
+            if (duplicate) return duplicate;
+        }
+
+        const owner = await userRepository.findById(userId);
+        const reference = this.generateGhsReference();
+        const payerName = (params.payer?.name || params.sender?.accountName || (params.topUp ? `${owner?.firstName ?? ''} ${owner?.lastName ?? ''}` : '')).trim() || 'Customer';
+        const payerEmail = params.payer?.email || params.sender?.email || owner?.email;
+        if (!payerEmail) throw errorResponseMessage.payloadIncorrect("Enter the payer's email address");
+        const providerFeePercent = grossNgn > 0 ? Math.round((price.providerFee / grossNgn) * 100 * 10_000) / 10_000 : 0;
+        const markupPercent = (await platformSettingsService.pairPricing('receive', `${cur}-NGN`, country, 'fincra'))?.rate.percent ?? 0;
+
+        const transaction = await transactionRepository.create({
+            reason: purposeOf.reason, narration: purposeOf.narration,
+            ngnValue: txNgnValue ?? undefined,
+            user: userId,
+            reference,
+            amount,
+            fromCurrency: cur,
+            currency: 'NGN',
+            detailType: DETAIL_TYPE.FINCRA,
+            status: TRANSACTION_STATUS.PENDING,
+            initiatedAt: new Date(),
+            lockedRate: price.userRate,
+            lockedRateFromCurrency: cur,
+            lockedRateToCurrency: 'NGN',
+            lockedRateAt: new Date(),
+            ...(paymentLinkId ? { paymentLink: paymentLinkId, payer: params.payer } : {}),
+            ...(params.topUp ? { purpose: 'top_up' as const } : {}),
+        });
+        if (idempotencyKey) await this.idempotencyService.updateKeyWithTransaction(idempotencyKey, transaction.id);
+
+        const transactionDetails = await transactionDetailRepository.create({
+            transactionId: transaction.id,
+            type: DETAIL_TYPE.FINCRA,
+            providerReference: reference,
+            providerStatus: 'pending',
+            fromAmount: ngnAmount,
+            feeAmount: price.feeAmount,
+            feePercent: price.feePercent,
+            providerFeePercent,
+            markupPercent,
+            momoName: params.sender?.accountName || params.payer?.name,
+            momoNumber: params.sender?.accountNumber,
+            institutionType: 'momo',
+            // XOF / XAF: the payer picks their country on Fincra's page; this is the one asked for
+            ...(country ? { country } : {}),
+        });
+
+        try {
+            const checkout = await fincraService.createCheckout({
+                currency: cur,
+                amount,
+                customer: { name: payerName, email: payerEmail, ...(params.payer?.phone ? { phoneNumber: params.payer.phone } : {}) },
+                paymentMethods: FINCRA_CHECKOUT_METHODS[cur],
+                feeBearer: 'business',
+                reference,
+                redirectUrl: params.redirectUrl,
+                metadata: { reference, transactionId: transaction.id },
+            });
+            await transactionDetailRepository.updateByTransactionId(transaction.id, {
+                checkoutUrl: checkout.link,
+                providerId: checkout.reference,
+                providerStatus: 'initiated',
+                providerPayload: checkout,
+            });
+            await this.claimStatus(transaction, TRANSACTION_STATUS.PROCESSING as TransactionStatus);
+            logger.info("Fincra checkout created", { transactionId: transaction.id, reference, currency: cur });
+            return {
+                ...transaction,
+                status: TRANSACTION_STATUS.PROCESSING,
+                details: { ...transactionDetails, checkoutUrl: checkout.link, providerStatus: 'initiated' },
+                checkoutUrl: checkout.link,
+            };
+        } catch (error: any) {
+            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date(), providerMessage: providerText(error?.response?.data ?? error?.fincra, error) });
+            await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
+            logger.error("Fincra checkout rejected", { transactionId: transaction.id, currency: cur, providerMessage: error?.message });
+            throw errorResponseMessage.createError(400, providerFailureMessage(error?.message || "Collection request failed", "receive"), ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED", transactionId: transaction.id });
+        }
+    };
+
+    // ───────────────────────── Backup provider ─────────────────────────
+    //
+    // When the route's main provider refuses a new payment outright (rejects
+    // it, has the channel off, or can't price it), the payment is made again
+    // through the route's backup, quietly: the refused attempt is kept for the
+    // team (marked rerouted) but left out of the user's lists and notices, so
+    // the user only ever sees one payment, in progress.
+
+    /** The route's backup when `failed` is its main provider, and the backup can be used */
+    private backupAfter = async (failed: Provider, direction: 'send' | 'receive', currency: string, country?: string | null): Promise<Provider | null> => {
+        const route = await providerRoutesService.resolve(direction, currency, country);
+        const backup = route.main === failed ? route.backup : null;
+        return backup && backup !== failed && providerRoutesService.usable(backup) ? backup : null;
+    };
+
+    /** Hides the refused attempt (if one was created) from the user: no list entry, no notice */
+    private markRerouted = async (error: any) => {
+        const id = error?.details?.transactionId;
+        if (!id) return;
+        await transactionRepository.update(id, { cancelReason: REROUTED_REASON });
+        await userNoticesService.markTold('transaction', id, 'failed').catch(() => undefined);
+    };
+
+    /** For other flows (payment links): the backup to retry with when `error` is a refusal by `main`, else null */
+    public backupForRefusal = async (error: any, main: string, direction: 'send' | 'receive', currency: string, country?: string | null): Promise<Provider | null> => {
+        if (!TransactionService.isRefusal(error)) return null;
+        return this.backupAfter(main as Provider, direction, currency, country);
+    };
+
+    /** Leaves a refused attempt out of the user's lists and notices */
+    public hideRefused = (error: any) => this.markRerouted(error);
+
+    private static isRefusal = (error: any) => ['PROVIDER_REJECTED', 'CHANNEL_UNAVAILABLE', 'RATE_UNAVAILABLE'].includes(error?.details?.code);
+
+    /** A send in the app's one shape (YellowCard's), through one provider */
+    private sendVia = (provider: Provider, currency: string, country: string, body: any, userId: string, ipAddress?: string, userAgent?: string) => {
+        if (provider === 'yellowcard') return this.createYellowCardTransaction({ ...body, toCurrency: currency }, userId, ipAddress, userAgent);
+        if (provider === 'ogateway') return this.createOGatewayPayoutTransaction(currency, body, userId);
+        const isBank = String(body.destination?.accountType || '').toLowerCase() === 'bank';
+        return this.createFincraPayoutTransaction(currency, country, {
+            ...body,
+            amount: Number(body.amount),
+            destination: {
+                accountType: isBank ? 'bank' : 'momo',
+                accountName: String(body.destination?.accountName ?? ''),
+                accountNumber: String(body.destination?.accountNumber ?? ''),
+                ...(isBank
+                    ? { bank: body.destination?.bankCode || body.destination?.network || body.destination?.bankName, bankName: body.destination?.bankName }
+                    : { network: body.destination?.network }),
+            },
+        }, userId);
+    };
+
+    /**
+     * A send through `provider` (the endpoint the app called), falling back to
+     * the route's backup when that provider refuses it outright.
+     */
+    public sendThroughRoute = async (provider: Provider, body: any, userId: string, ipAddress?: string, userAgent?: string) => {
+        const currency = String(body?.toCurrency || '').toUpperCase();
+        const country = ycCountryFor(currency, body?.destination?.country) || CURRENCY_COUNTRY[currency];
+        try {
+            return await this.sendVia(provider, currency, country, body, userId, ipAddress, userAgent);
+        } catch (error: any) {
+            if (!TransactionService.isRefusal(error)) throw error;
+            const backup = await this.backupAfter(provider, 'send', currency, country);
+            if (!backup) throw error;
+            await this.markRerouted(error);
+            logger.warn("Main provider refused a send; making it through the backup", { userId, currency, country, main: provider, backup, refusedTransactionId: error?.details?.transactionId, reason: error?.message });
+            return this.sendVia(backup, currency, country, { ...body, idempotencyKey: body?.idempotencyKey ? `${body.idempotencyKey}:backup` : undefined }, userId, ipAddress, userAgent);
+        }
+    };
+
+    /** A receive in the app's one shape, through one provider (Fincra answers with its checkout page) */
+    private collectVia = (provider: Provider, currency: string, country: string | undefined, body: any, userId: string) => {
+        if (provider === 'yellowcard') return this.createYellowCardCollectionTransaction({ ...body, fromCurrency: currency }, userId);
+        if (provider === 'ogateway') return this.createOGatewayCollectionTransaction({ ...body, fromCurrency: currency }, userId);
+        return this.createFincraCollectionTransaction(currency, {
+            amount: Number(body.amount),
+            country,
+            payer: body.payer,
+            sender: body.destination ? { accountName: body.destination.accountName, accountNumber: body.destination.accountNumber, network: body.destination.network } : undefined,
+            paymentLinkId: body.paymentLinkId,
+            topUp: body.topUp,
+            redirectUrl: body.redirectUrl ?? (body.topUp ? `${config.FRONTEND_URL}/dashboard/user/wallet?topup=done` : undefined),
+            idempotencyKey: body.idempotencyKey,
+            reason: body.reason,
+            narration: body.narration,
+        }, userId);
+    };
+
+    /**
+     * A receive through `provider`, falling back to the route's backup when it's
+     * refused outright. A Fincra backup answers with its checkout page
+     * (checkoutUrl), where the app sends the payer.
+     */
+    public collectThroughRoute = async (provider: Provider, body: any, userId: string) => {
+        const currency = String(body?.fromCurrency || body?.currency || '').toUpperCase();
+        const country = ycCountryFor(currency, body?.sender?.country || body?.country) || undefined;
+        try {
+            return await this.collectVia(provider, currency, country, body, userId);
+        } catch (error: any) {
+            if (!TransactionService.isRefusal(error)) throw error;
+            const backup = await this.backupAfter(provider, 'receive', currency, country);
+            if (!backup) throw error;
+            await this.markRerouted(error);
+            logger.warn("Main provider refused a receive; making it through the backup", { userId, currency, country, main: provider, backup, refusedTransactionId: error?.details?.transactionId, reason: error?.message });
+            return this.collectVia(backup, currency, country, { ...body, idempotencyKey: body?.idempotencyKey ? `${body.idempotencyKey}:backup` : undefined }, userId);
         }
     };
 
@@ -2812,14 +3074,16 @@ class TransactionService {
         walletId: string,
         tx: Executor,
         // Where the GHS is held: Fincra's checkout by default, or a Spotflow account
-        rail: { cash: string; source: string; provider: string } = { cash: fincraCashCode('GHS'), source: JOURNAL_SOURCE.FINCRA_COLLECT, provider: WEBHOOK_PROVIDER.FINCRA },
+        rail?: { cash: string; source: string; provider: string },
     ) => {
+        // Fincra's checkout by default, in the currency collected (GHS, KES, XOF…)
+        rail = rail ?? { cash: fincraCashCode(String(transaction.fromCurrency || 'GHS').toUpperCase()), source: JOURNAL_SOURCE.FINCRA_COLLECT, provider: WEBHOOK_PROVIDER.FINCRA };
         const userId = transaction.user;
         const ngnAmount = detail.fromAmount || 0;
         const feeAmount = detail.feeAmount || 0;
         const grossNgn = Math.round((ngnAmount + feeAmount) * 100) / 100;
         if (!(ngnAmount > 0)) {
-            throw errorResponseMessage.createError(500, `GHS collection ${transaction.id} has no NGN amount to credit`, ErrorSeverity.CRITICAL);
+            throw errorResponseMessage.createError(500, `${transaction.fromCurrency} collection ${transaction.id} has no NGN amount to credit`, ErrorSeverity.CRITICAL);
         }
 
         const credited = await this.walletService.creditBalance(walletId, ngnAmount, tx);
@@ -2835,9 +3099,9 @@ class TransactionService {
             legs,
             source: rail.source as any,
             reference: transaction.reference,
-            description: `GHS received — ${transaction.amount} GHS → ₦${ngnAmount.toFixed(2)} (fee ₦${feeAmount.toFixed(2)})`,
+            description: `${transaction.fromCurrency} received — ${transaction.amount} ${transaction.fromCurrency} → ₦${ngnAmount.toFixed(2)} (fee ₦${feeAmount.toFixed(2)})`,
             externalRef: { provider: rail.provider as any, id: transaction.reference },
-            metadata: { fromAmount: transaction.amount, fromCurrency: 'GHS', feeAmount, grossNgn },
+            metadata: { fromAmount: transaction.amount, fromCurrency: transaction.fromCurrency, feeAmount, grossNgn },
             tx,
         });
 
@@ -2851,7 +3115,7 @@ class TransactionService {
             reference: this.walletTransactionService.generateReference('COL'),
             balanceBefore: Math.round((credited.balance - ngnAmount) * 100) / 100,
             balanceAfter: credited.balance,
-            description: `Received ${transaction.amount} GHS → ₦${ngnAmount.toLocaleString()}`,
+            description: `Received ${transaction.amount} ${transaction.fromCurrency} → ₦${ngnAmount.toLocaleString()}`,
             currency: credited.currency,
             paystackReference: transaction.reference,
             transactionId: transaction.id,
@@ -2970,7 +3234,7 @@ class TransactionService {
             await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date(), providerMessage: providerText(error?.response?.data, error) });
             await transactionDetailRepository.update(detail.id, { providerStatus: 'failed' });
             logger.error("GHS account could not be created", { transactionId: transaction.id, error: error?.message });
-            throw errorResponseMessage.createError(400, "We couldn't create a Ghana account number right now. Please try again in a few minutes.", ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED" });
+            throw errorResponseMessage.createError(400, "We couldn't create a Ghana account number right now. Please try again in a few minutes.", ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED", transactionId: transaction.id });
         }
     };
 
@@ -3190,8 +3454,9 @@ class TransactionService {
 
         if (status === 'success' || status === 'successful') {
             const paid = Number(checkout?.amount ?? checkout?.amountReceived ?? 0);
-            if (String(checkout?.currency || 'GHS').toUpperCase() !== 'GHS' || paid + 0.001 < transaction.amount) {
-                logger.error("CRITICAL: GHS checkout paid a different amount; not credited", { reference, expected: transaction.amount, paid, currency: checkout?.currency });
+            const collected = String(transaction.fromCurrency || 'GHS').toUpperCase();
+            if (String(checkout?.currency || collected).toUpperCase() !== collected || paid + 0.001 < transaction.amount) {
+                logger.error("CRITICAL: Fincra checkout paid a different amount; not credited", { reference, expected: transaction.amount, paid, currency: checkout?.currency, collected });
                 await transactionDetailRepository.update(detail.id, { providerStatus: status, providerPayload: checkout });
                 return true;
             }
@@ -3211,6 +3476,7 @@ class TransactionService {
                 // Turn the cedis into naira at Fincra (booked against the NGN value credited above)
                 await ghsConversionService.queueForReceipt({
                     transactionId: transaction.id,
+                    currency: transaction.fromCurrency,
                     ghsAmount: settledGhs,
                     bookedNgn: Math.round(((detail.fromAmount || 0) + (detail.feeAmount || 0)) * 100) / 100,
                 }, tx);
@@ -3444,7 +3710,7 @@ class TransactionService {
             await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
             await this.refundOGatewayPayout(ctx.walletTransactionId, ctx.walletTxRef, "Payment failed", currency);
             logger.error("OGateway payout rejected", { currency, transactionId: transaction.id, providerMessage: message });
-            throw errorResponseMessage.createError(400, `${providerFailureMessage(message, "send")} Your wallet has not been charged.`, ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED" });
+            throw errorResponseMessage.createError(400, `${providerFailureMessage(message, "send")} Your wallet has not been charged.`, ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED", transactionId: transaction.id });
         };
 
         try {
@@ -3600,7 +3866,7 @@ class TransactionService {
             await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date(), providerMessage: providerText(error?.response?.data, error) });
             await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
             logger.error("OGateway collection rejected", { currency: cur, transactionId: transaction.id, providerMessage: error?.message });
-            throw errorResponseMessage.createError(400, providerFailureMessage(error?.message || "Collection request failed", "receive"), ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED" });
+            throw errorResponseMessage.createError(400, providerFailureMessage(error?.message || "Collection request failed", "receive"), ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED", transactionId: transaction.id });
         }
         const view = await transactionRepository.findViewById(transaction.id);
         return view ?? { ...transaction, status: TRANSACTION_STATUS.PROCESSING, details: transactionDetails };

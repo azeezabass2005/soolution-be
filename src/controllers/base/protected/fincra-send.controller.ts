@@ -6,14 +6,18 @@ import providerRateService from "../../../services/provider-rate.service";
 import TransactionRateLimitMiddleware from "../../../middlewares/transaction-rate-limit.middleware";
 import { validateCreateYellowCardTransaction } from "../../../validators/z-yellowcard-transaction";
 import { ycCountryFor } from "../../../common/payment-link.constants";
-import { FINCRA_PAYOUT_WAYS } from "../../../services/fincra.service";
+import { FINCRA_CHECKOUT_METHODS, FINCRA_PAYOUT_WAYS, isFincraCheckoutCurrency } from "../../../services/fincra.service";
+import featuresService from "../../../services/features.service";
 import errorResponseMessage, { ErrorSeverity } from "../../../common/messages/error-response-message";
 import logger from "../../../utils/logger.utils";
+import config from "../../../config/env.config";
 
 /**
- * Sends through Fincra for currencies an admin routes there (KES, UGX, TZS,
- * XAF, XOF, ZAR). Same request and quote shapes as YellowCard's, so the app
- * uses one form and only switches the endpoint. GHS keeps its own endpoint.
+ * Sends and receives through Fincra for currencies an admin routes there.
+ * Sends (KES, UGX, TZS, XAF, XOF, ZAR, ZMW, RWF): same request and quote
+ * shapes as YellowCard's, so the app uses one form and only switches the
+ * endpoint. Receives (KES, UGX, TZS, ZMW, XAF, XOF, ZAR): Fincra's hosted
+ * checkout, then converted to naira. GHS keeps its own endpoints.
  */
 class FincraSendController extends BaseController {
     private transactionService = new TransactionService();
@@ -29,10 +33,50 @@ class FincraSendController extends BaseController {
         return currency;
     }
 
+    /** A currency Fincra's checkout collects (not naira, and not GHS: that has its own flow) */
+    private collectCurrencyOf(raw: unknown): string {
+        const currency = String(raw ?? "").toUpperCase();
+        if (currency === "NGN" || currency === "GHS" || !isFincraCheckoutCurrency(currency)) {
+            throw errorResponseMessage.createError(400, "This currency can't be received this way", ErrorSeverity.LOW);
+        }
+        return currency;
+    }
+
     protected setupRoutes(): void {
         // The price of sending `amount` (in the currency), same shape as YellowCard's /quote
         this.router.get("/quote", async (req: Request, res: Response, next: NextFunction) => {
             try {
+                // Receives: the price of `amount` paid in through Fincra's checkout
+                if (req.query.direction === "receive") {
+                    const currency = this.collectCurrencyOf(req.query.currency ?? req.query.from);
+                    const amount = req.query.amount !== undefined ? parseFloat(String(req.query.amount)) : 1;
+                    if (!isFinite(amount) || amount <= 0) throw errorResponseMessage.createError(400, "amount must be a positive number", ErrorSeverity.LOW);
+                    const asked = typeof req.query.country === "string" && /^[A-Za-z]{2}$/.test(req.query.country) ? req.query.country.toUpperCase() : null;
+                    let price: Awaited<ReturnType<typeof providerRateService.price>>;
+                    try {
+                        price = await providerRateService.price("receive", currency, amount, ycCountryFor(currency, asked) || null, "fincra");
+                    } catch (error: any) {
+                        logger.warn("Fincra receive quote failed", { currency, error: error?.message });
+                        throw errorResponseMessage.createError(503, `We couldn't get the ${currency}→NGN rate right now. Please try again in a few minutes.`, ErrorSeverity.MEDIUM, { code: "RATE_UNAVAILABLE" });
+                    }
+                    return this.sendSuccess(res, {
+                        from: currency, to: "NGN", direction: "receive", amount,
+                        providerRate: price.providerRate,
+                        userRate: price.userRate,
+                        rate: price.userRate,
+                        convertedAmount: price.subtotalNgn,
+                        feeAmount: price.feeAmount,
+                        feeInCurrency: price.feeInFeeCurrency,
+                        feeCurrency: price.feeCurrency,
+                        feePercent: price.feePercent,
+                        providerFeePercent: price.subtotalNgn > 0 ? Math.round((price.providerFee / price.subtotalNgn) * 100 * 10_000) / 10_000 : 0,
+                        totalAmount: price.totalNgn,
+                        limits: price.limits,
+                        /** Paid on Fincra's page: these methods, whole amounts */
+                        checkout: true,
+                        methods: FINCRA_CHECKOUT_METHODS[currency as keyof typeof FINCRA_CHECKOUT_METHODS],
+                    });
+                }
                 const currency = this.currencyOf(req.query.currency ?? req.query.to);
                 const amount = req.query.amount !== undefined ? parseFloat(String(req.query.amount)) : 1;
                 if (!isFinite(amount) || amount <= 0) throw errorResponseMessage.createError(400, "amount must be a positive number", ErrorSeverity.LOW);
@@ -71,23 +115,47 @@ class FincraSendController extends BaseController {
                 const user = res.locals.user;
                 const body = req.body ?? {};
                 const currency = this.currencyOf(body.toCurrency);
-                const country = ycCountryFor(currency, body.destination?.country);
-                const isBank = String(body.destination?.accountType || "").toLowerCase() === "bank";
                 const idempotencyKey = body.idempotencyKey || (req.headers["idempotency-key"] as string);
-                const transaction = await transactionLimitService.withUserLock(user.id, () => this.transactionService.createFincraPayoutTransaction(currency, country, {
-                    ...body,
-                    amount: Number(body.amount),
-                    destination: {
-                        accountType: isBank ? "bank" : "momo",
-                        accountName: String(body.destination.accountName),
-                        accountNumber: String(body.destination.accountNumber),
-                        ...(isBank
-                            ? { bank: body.destination.bankCode || body.destination.network || body.destination.bankName, bankName: body.destination.bankName }
-                            : { network: body.destination.network }),
-                    },
-                    idempotencyKey,
-                }, user.id));
+                // Fincra, or the route's backup if Fincra refuses it
+                const transaction = await transactionLimitService.withUserLock(user.id, () =>
+                    this.transactionService.sendThroughRoute("fincra", { ...body, toCurrency: currency, idempotencyKey }, user.id));
                 this.sendSuccess(res, { transaction, message: "Payment initiated successfully." }, 201);
+            } catch (error) {
+                next(error);
+            }
+        });
+
+        // Top up the naira wallet by paying the currency yourself on Fincra's page (the app sends the user there)
+        this.router.post("/collect", TransactionRateLimitMiddleware.checkTransactionRateLimit, async (req: Request, res: Response, next: NextFunction) => {
+            try {
+                const user = res.locals.user;
+                const body = req.body ?? {};
+                const currency = this.collectCurrencyOf(body.currency ?? body.fromCurrency);
+                await featuresService.assertReceive(user, currency);
+                const idempotencyKey = body.idempotencyKey || (req.headers["idempotency-key"] as string);
+                const transaction = await transactionLimitService.withUserLock(user.id, () => this.transactionService.createFincraCollectionTransaction(currency, {
+                    amount: Number(body.amount),
+                    country: typeof body.country === "string" ? body.country : undefined,
+                    topUp: true,
+                    // Fincra sends the user back to their wallet once they've paid
+                    redirectUrl: `${config.FRONTEND_URL}/dashboard/user/wallet?topup=done`,
+                    idempotencyKey,
+                    reason: body.reason,
+                    narration: body.narration,
+                }, user.id));
+                this.sendSuccess(res, { transaction, message: "Continue on the payment page to pay." }, 201);
+            } catch (error) {
+                next(error);
+            }
+        });
+
+        // How a Fincra receive stands (the app asks when the user comes back from the payment page)
+        this.router.post("/poll-status/:transactionId", async (req: Request, res: Response, next: NextFunction) => {
+            try {
+                const view: any = await this.transactionService.findView(req.params.transactionId);
+                const owner = typeof view?.user === "string" ? view.user : view?.user?.id;
+                if (!view || owner !== res.locals.user.id) throw errorResponseMessage.resourceNotFound("Transaction");
+                this.sendSuccess(res, await this.transactionService.pollGhsStatus(req.params.transactionId));
             } catch (error) {
                 next(error);
             }

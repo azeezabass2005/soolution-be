@@ -98,7 +98,10 @@ class AdminProfitService {
                 ))
                 .orderBy(desc(tx.createdAt))
                 .limit(5_000);
-            const receiveIds = rows.filter((r) => r.t.fromCurrency === "GHS").map((r) => r.t.id);
+            // Receipts converted to naira at Fincra: GHS, and the other currencies its checkout takes
+            const isFincraReceipt = (t: { fromCurrency: string; currency: string; detailType: string }) =>
+                t.currency === "NGN" && (t.fromCurrency === "GHS" || (t.detailType === "fincra" && t.fromCurrency !== "NGN"));
+            const receiveIds = rows.filter((r) => isFincraReceipt(r.t)).map((r) => r.t.id);
             const conversions = receiveIds.length
                 ? await exec().select().from(fxConversions).where(inArray(fxConversions.transactionId, receiveIds))
                 : [];
@@ -193,7 +196,7 @@ class AdminProfitService {
                         unitRate = cost / (units + feeGhs);
                     }
                     out.push({ ...this.base(t, "send"), feeNgn: fee, spreadNgn: r2(profit - platformFee), profitNgn: profit, userRate, providerRate: unitRate > 0 ? rate(unitRate) : null, volumeNgn: r2(charged) });
-                } else if (t.fromCurrency === "GHS" && t.currency === "NGN" && kinds.includes("receive")) {
+                } else if (isFincraReceipt(t) && kinds.includes("receive")) {
                     const credited = n(d?.fromAmount);
                     const gross = credited + fee;
                     const providerFee = gross * n(d?.providerFeePercent) / 100;

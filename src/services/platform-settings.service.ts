@@ -200,13 +200,14 @@ class PlatformSettingsService {
     /** A pair's rules (fees, rate, fee currency, limits), or undefined when the pair isn't priced */
     public async pairPricing(operation: "send" | "receive", pair: string, country?: string | null, provider?: string | null): Promise<FxPricing | undefined> {
         const pricing = (await this.getPricing())[operation];
-        // Most specific first: the country's for this provider, the currency's for this provider,
-        // then the country's (e.g. NGN-XOF-BF) and the currency's for any provider
+        // Most specific first: the country's for this provider, then the country's own (e.g.
+        // NGN-XOF-BJ: a country is always priced on its own, whatever a currency-wide row says),
+        // then the currency's for this provider, then the currency's
         const market = country ? `${pair}-${String(country).toUpperCase()}` : null;
         const keys = [
             provider && market ? providerPair(market, provider) : null,
-            provider ? providerPair(pair, provider) : null,
             market,
+            provider ? providerPair(pair, provider) : null,
             pair,
         ];
         for (const key of keys) if (key && pricing[key]) return pricing[key];

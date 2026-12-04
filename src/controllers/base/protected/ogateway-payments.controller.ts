@@ -79,8 +79,9 @@ class OGatewayPaymentsController extends BaseController {
             const feature = featuresService.sendFeatureFor(currency);
             if (feature) await featuresService.assert(feature, user);
             const idempotencyKey = body.idempotencyKey || (req.headers["idempotency-key"] as string);
+            // OGateway, or the route's backup if OGateway refuses it
             const transaction = await transactionLimitService.withUserLock(user.id, () =>
-                this.transactionService.createOGatewayPayoutTransaction(currency, { ...body, idempotencyKey }, user.id));
+                this.transactionService.sendThroughRoute("ogateway", { ...body, toCurrency: currency, idempotencyKey }, user.id));
             return { transaction, message: "Payment initiated successfully." };
         }, 201));
 
@@ -92,7 +93,7 @@ class OGatewayPaymentsController extends BaseController {
             await featuresService.assertReceive(user, currency);
             const idempotencyKey = body.idempotencyKey || (req.headers["idempotency-key"] as string);
             const transaction = await transactionLimitService.withUserLock(user.id, () =>
-                this.transactionService.createOGatewayCollectionTransaction({ ...body, idempotencyKey }, user.id));
+                this.transactionService.collectThroughRoute("ogateway", { ...body, fromCurrency: currency, idempotencyKey }, user.id));
             return { transaction, message: "Payment request sent. The payer approves it on their phone." };
         }, 201));
 

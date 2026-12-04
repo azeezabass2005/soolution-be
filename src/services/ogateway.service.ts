@@ -87,9 +87,11 @@ class OGatewayService {
     }
 
     /**
-     * NGN per 1 unit (GHS or KES), cached 30 seconds. OGateway quotes the more
-     * valuable currency per unit of the other; GHS and KES are both worth more
-     * than ₦1, so the value is taken as NGN per unit whichever way it comes.
+     * NGN per 1 unit (GHS or KES), cached 30 seconds. OGateway's /rates gives
+     * `rate` as destination units per 1 source unit; GHS and KES are both worth
+     * more than ₦1, so the value is taken as NGN per unit whichever way it comes.
+     * If OGateway won't quote the pair directly (its docs don't promise NGN↔KES),
+     * it's worked out through USDT, which it does quote for every currency.
      */
     async ngnPerUnit(currency: string, direction: "send" | "receive"): Promise<number> {
         const cur = currency.toUpperCase();
@@ -97,12 +99,32 @@ class OGatewayService {
         const key = `${source}-${destination}`;
         const cached = this.rates.get(key);
         if (cached && Date.now() - cached.at < 30_000) return cached.rate;
-        const data = await this.request<{ rate?: number | string }>("get", "/rates", undefined, { source, destination, amount: 1 });
-        const raw = Number(data?.rate);
-        if (!(raw > 0)) throw new OGatewayError(`OGateway didn't return a usable NGN/${cur} rate`, 502, data);
-        const rate = raw >= 1 ? raw : 1 / raw;
+        let rate: number;
+        try {
+            const raw = await this.quoteRate(source, destination);
+            rate = raw >= 1 ? raw : 1 / raw;
+        } catch (direct: any) {
+            logger.warn("OGateway: no direct rate; working it out through USDT", { pair: key, status: direct?.status, error: direct?.message, data: direct?.data });
+            try {
+                // NGN per USDT, and units of the currency per USDT
+                const [ngnPerUsdt, curPerUsdt] = await Promise.all([this.quoteRate("USDT", "NGN"), this.quoteRate("USDT", cur)]);
+                rate = ngnPerUsdt / curPerUsdt;
+            } catch (cross: any) {
+                logger.error("OGateway: no rate for this pair, directly or through USDT", { pair: key, direct: direct?.message, cross: cross?.message, data: cross?.data });
+                throw direct instanceof OGatewayError ? direct : new OGatewayError(`OGateway didn't return a usable NGN/${cur} rate`, 502);
+            }
+        }
+        if (!(rate > 0) || !isFinite(rate)) throw new OGatewayError(`OGateway didn't return a usable NGN/${cur} rate`, 502);
         this.rates.set(key, { rate, at: Date.now() });
         return rate;
+    }
+
+    /** OGateway's `rate` for a pair: destination units per 1 source unit (throws when it has none) */
+    private async quoteRate(source: string, destination: string): Promise<number> {
+        const data = await this.request<{ rate?: number | string; convertedAmount?: number | string }>("get", "/rates", undefined, { source, destination, amount: 1 });
+        const raw = Number(data?.rate);
+        if (!(raw > 0) || !isFinite(raw)) throw new OGatewayError(`OGateway returned no ${source}→${destination} rate`, 502, data);
+        return raw;
     }
 
     /** Pays a mobile money wallet from our wallet in `currency`; OGateway refuses a repeated reference */
@@ -121,6 +143,78 @@ class OGatewayService {
         const data = await this.request<OGatewayPayment | OGatewayPayment[]>("post", "/collections/mobilemoney", {
             ...input,
             callbackURL: config.OGATEWAY_CALLBACK_URL || undefined,
+        });
+        return Array.isArray(data) ? data[0] ?? {} : data ?? {};
+    }
+
+    /**
+     * The name on a mobile money wallet or bank account (GET /accountquery).
+     * Its docs list GHS and NGN; a not-found or rate-limit answers 400.
+     */
+    async accountName(input: { currency: string; accountCode: string; accountNumber: string }): Promise<{ accountName?: string; accountNumber?: string; isBank?: boolean }> {
+        return this.request("get", "/accountquery", undefined, { currency: input.currency, accountCode: input.accountCode, accountNumber: input.accountNumber });
+    }
+
+    /**
+     * Our wallet balances at OGateway (GET /balance). Its docs show the call
+     * but not the answer, so the common shapes are read: a list of
+     * { currency, balance | available | amount }, the same under `data`, or a
+     * { GHS: 120.5, KES: 3000 } map.
+     */
+    async getBalances(): Promise<Array<{ currency: string; available: number }>> {
+        const data: any = await this.request("get", "/balance");
+        const body = data?.data ?? data?.balances ?? data;
+        const amount = (v: any) => {
+            const n = Number(typeof v === "object" && v !== null ? (v.available ?? v.availableBalance ?? v.balance ?? v.amount) : v);
+            return isFinite(n) ? n : NaN;
+        };
+        const out: Array<{ currency: string; available: number }> = [];
+        if (Array.isArray(body)) {
+            for (const row of body) {
+                const currency = String(row?.currency ?? row?.code ?? "").toUpperCase();
+                const value = amount(row);
+                if (/^[A-Z]{3,4}$/.test(currency) && !isNaN(value)) out.push({ currency, available: value });
+            }
+        } else if (body && typeof body === "object") {
+            for (const [key, v] of Object.entries(body)) {
+                const value = amount(v);
+                if (/^[A-Z]{3,4}$/.test(key.toUpperCase()) && !isNaN(value)) out.push({ currency: key.toUpperCase(), available: value });
+            }
+        }
+        if (!out.length) logger.warn("OGateway: balance answer not understood", { keys: body && typeof body === "object" ? Object.keys(body).slice(0, 10) : typeof body });
+        return out;
+    }
+
+    /**
+     * A temporary NGN account to fund our NGN wallet at OGateway (POST
+     * /virtual-accounts). It closes after one transfer or 25 minutes.
+     */
+    async createFundingAccount(input: { amount: number; reference: string; email: string; firstName: string; lastName: string; phone: string }) {
+        return this.request<{ type?: string; bank_code?: string; bank_name?: string; account_name?: string; account_number?: string }>("post", "/virtual-accounts", {
+            email: input.email,
+            amount: input.amount,
+            currency: "NGN",
+            first_name: input.firstName,
+            last_name: input.lastName,
+            phone_number: input.phone,
+            reference: input.reference,
+        });
+    }
+
+    /** Banks (or networks) OGateway can pay in a currency (GET /payment-methods/{currency}) */
+    async payoutBanks(currency: string): Promise<Array<{ code: string; name: string }>> {
+        const data: any = await this.request("get", `/payment-methods/${encodeURIComponent(currency)}`, undefined, { type: "CREDIT", channel: "BANK" });
+        const list: any[] = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : [];
+        return list.filter((b) => b?.code && b?.name).map((b) => ({ code: String(b.code), name: String(b.name).trim() })).sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    /** Pays a bank account from our wallet in that currency (POST /disbursements/bank, one recipient) */
+    async payoutBank(input: { reference: string; senderName: string; amount: number; currency: string; bank: string; accountName: string; accountNumber: string }): Promise<OGatewayPayment> {
+        const data = await this.request<OGatewayPayment | OGatewayPayment[]>("post", "/disbursements/bank", {
+            senderName: input.senderName,
+            reference: input.reference,
+            callbackURL: config.OGATEWAY_CALLBACK_URL || undefined,
+            recipients: [{ amount: input.amount, bank: input.bank, accountName: input.accountName, accountNumber: input.accountNumber, currency: input.currency }],
         });
         return Array.isArray(data) ? data[0] ?? {} : data ?? {};
     }

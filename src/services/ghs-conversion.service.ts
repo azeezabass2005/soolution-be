@@ -5,7 +5,10 @@ import transactionDetailRepository from "../repositories/transaction-detail.repo
 import ledgerService from "./ledger.service";
 import { withTransaction } from "../db/transaction";
 import type { Executor } from "../db/client";
-import { JOURNAL_DIRECTION, JOURNAL_SOURCE, SYSTEM_ACCOUNT_CODES, WEBHOOK_PROVIDER, fincraCashCode } from "../common/constant";
+import { FINCRA_EXTRA_COLLECT_CURRENCIES, JOURNAL_DIRECTION, JOURNAL_SOURCE, SYSTEM_ACCOUNT_CODES, WEBHOOK_PROVIDER, fincraCashCode } from "../common/constant";
+
+/** Currencies Fincra collects for us, each converted to naira once confirmed */
+const COLLECTED = new Set<string>(["GHS", ...FINCRA_EXTRA_COLLECT_CURRENCIES]);
 import NotificationService from "../utils/notification.utils";
 import config from "../config/env.config";
 import logger from "../utils/logger.utils";
@@ -63,12 +66,13 @@ class GhsConversionService {
     }
 
     /** Queues the conversion for a receipt, in the same database transaction as the credit */
-    async queueForReceipt(input: { transactionId: string; ghsAmount: number; bookedNgn: number }, tx: Executor): Promise<void> {
+    async queueForReceipt(input: { transactionId: string; ghsAmount: number; bookedNgn: number; currency?: string }, tx: Executor): Promise<void> {
         if (!this.enabled || !(input.ghsAmount > 0)) return;
         await fxConversionRepository.queue({
             transactionId: input.transactionId,
             provider: WEBHOOK_PROVIDER.FINCRA,
-            sourceCurrency: "GHS",
+            // GHS, or another currency Fincra collected (KES, XOF…): all converted to naira
+            sourceCurrency: (input.currency || "GHS").toUpperCase(),
             destinationCurrency: "NGN",
             sourceAmount: round2(input.ghsAmount),
             bookedNgn: round2(input.bookedNgn),
@@ -149,7 +153,7 @@ class GhsConversionService {
             if (attempt > RETRY_DELAYS_MIN.length) {
                 await fxConversionRepository.update(conversion.id, { status: "failed", lastError: message.slice(0, 500) });
                 logger.error("CRITICAL: GHS conversion gave up; convert it on the Fincra dashboard", { conversionId: conversion.id, transactionId: conversion.transactionId, error: message });
-                this.alert(conversion, `Converting GHS ${conversion.sourceAmount} to NGN kept failing (${message}). Please convert it on the Fincra dashboard.`);
+                this.alert(conversion, `Converting ${conversion.sourceCurrency} ${conversion.sourceAmount} to NGN kept failing (${message}). Please convert it on the Fincra dashboard.`);
                 return;
             }
             const delay = RETRY_DELAYS_MIN[attempt - 1];
@@ -205,7 +209,7 @@ class GhsConversionService {
     /** Queues a conversion for a credited GHS receipt that has none; false if it can't */
     private async queueCredited(transactionId: string): Promise<boolean> {
         const transaction = await transactionRepository.findById(transactionId);
-        if (!transaction || transaction.status !== "completed" || transaction.fromCurrency !== "GHS") return false;
+        if (!transaction || transaction.status !== "completed" || !COLLECTED.has(transaction.fromCurrency)) return false;
         const detail = await transactionDetailRepository.findByTransactionId(transactionId);
         if (!detail) return false;
         const ghsAmount = round2(settledGhsFromCheckout(detail.providerPayload, Number(transaction.amount), Number(detail.providerFeePercent) || 0));
@@ -213,7 +217,7 @@ class GhsConversionService {
         const row = await fxConversionRepository.queue({
             transactionId,
             provider: WEBHOOK_PROVIDER.FINCRA,
-            sourceCurrency: "GHS",
+            sourceCurrency: transaction.fromCurrency,
             destinationCurrency: "NGN",
             sourceAmount: ghsAmount,
             bookedNgn: bookedNgnFor(detail),
@@ -229,7 +233,7 @@ class GhsConversionService {
         let conversion = await fxConversionRepository.findByTransaction(transactionId);
         if (!conversion) {
             if (!(await this.queueCredited(transactionId))) {
-                throw new Error("Only a credited GHS receipt can be converted here");
+                throw new Error("Only a credited Fincra receipt (GHS, KES, XOF…) can be converted here");
             }
             conversion = await fxConversionRepository.findByTransaction(transactionId);
         } else if (conversion.status === "failed") {
@@ -276,7 +280,7 @@ class GhsConversionService {
                 lastError: `Fincra ${status}${result?.message ? `: ${result.message}` : ""}`.slice(0, 500),
                 nextAttemptAt: new Date(now.getTime() + (RETRY_DELAYS_MIN[Math.min(conversion.attempts, RETRY_DELAYS_MIN.length) - 1] ?? 5) * MINUTE),
             });
-            if (tooMany) this.alert(conversion, `Fincra kept refusing to convert GHS ${conversion.sourceAmount} to NGN. Please convert it on the Fincra dashboard.`);
+            if (tooMany) this.alert(conversion, `Fincra kept refusing to convert ${conversion.sourceCurrency} ${conversion.sourceAmount} to NGN. Please convert it on the Fincra dashboard.`);
             return;
         }
 
@@ -284,7 +288,7 @@ class GhsConversionService {
         const startedAt = new Date(conversion.createdAt).getTime();
         if (now.getTime() - startedAt > GIVE_UP_CHECKING_MS) {
             await fxConversionRepository.updateIfStatus(conversion.id, "processing", { status: "failed", lastError: `Still ${status || "unknown"} at Fincra after 4 days` });
-            this.alert(conversion, `A GHS → NGN conversion (${conversion.providerReference}) has been pending at Fincra for 4 days. Please check it on the Fincra dashboard.`);
+            this.alert(conversion, `A ${conversion.sourceCurrency} → NGN conversion (${conversion.providerReference}) has been pending at Fincra for 4 days. Please check it on the Fincra dashboard.`);
             return;
         }
         await fxConversionRepository.update(conversion.id, { nextAttemptAt: new Date(now.getTime() + CHECK_EVERY_MIN * MINUTE) });
@@ -305,7 +309,7 @@ class GhsConversionService {
             if (!claimed) return;
             const legs = [
                 { accountCode: fincraCashCode("NGN"), direction: JOURNAL_DIRECTION.DEBIT, amount: receivedNgn },
-                { accountCode: fincraCashCode("GHS"), direction: JOURNAL_DIRECTION.CREDIT, amount: booked },
+                { accountCode: fincraCashCode(conversion.sourceCurrency), direction: JOURNAL_DIRECTION.CREDIT, amount: booked },
             ];
             if (difference > 0) legs.push({ accountCode: SYSTEM_ACCOUNT_CODES.FX_CONVERSION_NGN, direction: JOURNAL_DIRECTION.CREDIT, amount: difference });
             if (difference < 0) legs.push({ accountCode: SYSTEM_ACCOUNT_CODES.FX_CONVERSION_NGN, direction: JOURNAL_DIRECTION.DEBIT, amount: -difference });
@@ -313,7 +317,7 @@ class GhsConversionService {
                 legs,
                 source: JOURNAL_SOURCE.FX_CONVERSION,
                 reference: conversion.customerReference || conversion.id,
-                description: `GHS ${conversion.sourceAmount} converted to ₦${receivedNgn.toLocaleString("en-US")} at Fincra`,
+                description: `${conversion.sourceCurrency} ${conversion.sourceAmount} converted to ₦${receivedNgn.toLocaleString("en-US")} at Fincra`,
                 externalRef: { provider: WEBHOOK_PROVIDER.FINCRA, id: `conversion:${conversion.providerReference}` },
                 metadata: { conversionId: conversion.id, transactionId: conversion.transactionId, ghs: conversion.sourceAmount, booked, received: receivedNgn, rate },
                 tx,
@@ -324,7 +328,7 @@ class GhsConversionService {
 
     private alert(conversion: FxConversion, message: string) {
         Promise.resolve().then(() => this.notifications.notifyAdmins(config.ADMIN_EMAILS, {
-            title: "GHS conversion needs attention",
+            title: `${conversion.sourceCurrency} conversion needs attention`,
             type: "conversion.alert",
             permission: "technical",
             actionUrl: `${config.FRONTEND_URL}/dashboard/admin/conversions`,

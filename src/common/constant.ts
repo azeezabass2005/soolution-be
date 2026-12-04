@@ -114,7 +114,13 @@ export const ogCollectionInflightCode = (currency: string): string => `OGATEWAY_
 // Payouts in flight wait for Fincra's webhook.
 export const FINCRA_CURRENCIES = ['NGN', 'GHS'] as const;
 /** Currencies Fincra pays out besides GHS (when an admin routes them there); in-flight accounts only */
-export const FINCRA_EXTRA_PAYOUT_CURRENCIES = ['KES', 'UGX', 'TZS', 'XAF', 'XOF', 'ZAR'] as const;
+export const FINCRA_EXTRA_PAYOUT_CURRENCIES = ['KES', 'UGX', 'TZS', 'XAF', 'XOF', 'ZAR', 'ZMW', 'RWF'] as const;
+/**
+ * Currencies Fincra collects besides GHS (its hosted checkout; the payer picks
+ * their country there for XOF and XAF). The money lands in CASH_FINCRA_<cur>
+ * (booked at NGN value) and is converted to naira, like GHS.
+ */
+export const FINCRA_EXTRA_COLLECT_CURRENCIES = ['KES', 'UGX', 'TZS', 'ZMW', 'XAF', 'XOF', 'ZAR'] as const;
 export const fincraCashCode = (currency: string): string => `CASH_FINCRA_${currency}`;
 export const fincraPayoutInflightCode = (currency: string): string => `FINCRA_PAYOUT_INFLIGHT_${currency}`;
 
@@ -278,3 +284,8 @@ export const WALLET_STATUS = {
     FROZEN: 'frozen',
     CLOSED: 'closed',
 }
+/**
+ * A payment the main provider refused, quietly retried with the route's backup
+ * provider: kept for the team (cancel_reason), left out of the user's lists.
+ */
+export const REROUTED_REASON = "Rerouted to the backup provider";

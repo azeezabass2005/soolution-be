@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import accountNamesService from "./account-names.service";
 import { paymentLinks, transactionDetails, transactions, walletTransactions } from "../db/schema";
 import { exec } from "../repositories/utils";
 import userRepository from "../repositories/user.repository";
@@ -109,6 +110,8 @@ class UserNoticesService {
                 const [t] = await exec().update(transactions).set({ notifiedStatus: sql`${transactions.status}` as any })
                     .where(and(eq(transactions.id, id), or(isNull(transactions.notifiedStatus), ne(transactions.notifiedStatus, transactions.status)))).returning();
                 if (!t) continue;
+                // A completed payment confirms the name on the account it paid (or was paid from)
+                if (t.status === "completed") await accountNamesService.learnFromTransaction(id);
                 const [d] = await exec().select().from(transactionDetails).where(eq(transactionDetails.transactionId, id)).limit(1);
                 const [link] = t.paymentLink ? await exec().select({ title: paymentLinks.title }).from(paymentLinks).where(eq(paymentLinks.id, t.paymentLink)).limit(1) : [];
                 if (await this.send(t.user, this.transactionNotice(t, d ?? null, link?.title ?? null), { transactionId: id, status: t.status })) sent += 1;

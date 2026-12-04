@@ -5,6 +5,7 @@ import type { WalletTransaction } from "../types/entities";
 import type { WalletTransactionStatus, WalletTransactionType } from "../types/enums";
 import { pageWindow, toPage, type PageRequest, type Paginated } from "../db/pagination";
 import { definedOnly, exec, isUuid, stripNulls, toNumber, upper } from "./utils";
+import { REROUTED_REASON } from "../common/constant";
 
 export type NewWalletTransaction = typeof walletTransactions.$inferInsert;
 export type WalletTransactionUpdate = Partial<
@@ -165,6 +166,9 @@ class WalletTransactionRepository {
             )!);
         }
         if (filter.wallet) where.push(eq(walletTransactions.wallet, filter.wallet));
+        // A send the main provider refused and the backup then made: its refunded debit isn't shown
+        where.push(sql`not (${walletTransactions.status} = 'failed' and exists (
+            select 1 from transactions t where t.user_id = ${walletTransactions.user} and t.reference = ${walletTransactions.paystackReference} and t.cancel_reason = ${REROUTED_REASON}))`);
         const condition = and(...where);
         const [rows, [{ n }]] = await Promise.all([
             exec().select().from(walletTransactions).where(condition).orderBy(desc(walletTransactions.createdAt), desc(walletTransactions.id)).limit(window.limit).offset(window.offset),

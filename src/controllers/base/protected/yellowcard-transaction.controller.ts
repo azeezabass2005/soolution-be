@@ -76,7 +76,9 @@ class YellowCardTransactionController extends BaseController {
 
             const idempotencyKey = req.body.idempotencyKey || req.headers["idempotency-key"] as string;
 
-            const transaction = await transactionLimitService.withUserLock(user.id, () => this.transactionService.createYellowCardTransaction(
+            // YellowCard, or the route's backup if YellowCard refuses it (the user just sees it in progress)
+            const transaction = await transactionLimitService.withUserLock(user.id, () => this.transactionService.sendThroughRoute(
+                "yellowcard",
                 { ...req.body, idempotencyKey },
                 user.id,
                 req.ip,
@@ -293,7 +295,9 @@ class YellowCardTransactionController extends BaseController {
             const user = res.locals.user;
             const idempotencyKey = req.body.idempotencyKey || req.headers["idempotency-key"] as string;
 
-            const transaction = await transactionLimitService.withUserLock(user.id, () => this.transactionService.createYellowCardCollectionTransaction(
+            // YellowCard, or the route's backup if YellowCard refuses it (a Fincra backup answers with its payment page)
+            const transaction = await transactionLimitService.withUserLock(user.id, () => this.transactionService.collectThroughRoute(
+                "yellowcard",
                 { ...req.body, idempotencyKey },
                 user.id,
             ));

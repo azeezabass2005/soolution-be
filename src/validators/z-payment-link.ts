@@ -51,7 +51,8 @@ export const ZUpdatePaymentLink = z.object({
 export const ZPayPaymentLink = z
     .object({
         amount: optionalAmount,
-        method: z.enum(["momo", "bank"], { errorMap: () => ({ message: "Choose how you'll pay" }) }),
+        // "checkout": paid on the provider's page, which asks for the wallet (Fincra, any currency but GHS)
+        method: z.enum(["momo", "bank", "checkout"], { errorMap: () => ({ message: "Choose how you'll pay" }) }),
         momoNetwork: optionalText(60),
         momoNumber: optionalText(30),
         momoName: optionalText(),
@@ -67,6 +68,7 @@ export const ZPayPaymentLink = z
     })
     .superRefine((data, ctx) => {
         const issue = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
+        if (data.method === "checkout") return;
         if (data.method === "momo") {
             if (!data.momoNetwork) issue("momoNetwork", "Choose your provider");
             if (!data.momoNumber) issue("momoNumber", "Enter your mobile money number");
