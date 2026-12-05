@@ -183,3 +183,28 @@ export const adminActivity = pgTable(
     },
     (t) => [index("admin_activity_admin_idx").on(t.adminId, t.createdAt), index("admin_activity_created_idx").on(t.createdAt)]
 );
+
+/**
+ * Warnings and errors from the backend, kept 90 days (the console logs are
+ * lost on every restart). Searchable by super admins under Technical → Events.
+ * `context` is the log's details with secrets and ID numbers removed.
+ */
+export const appEvents = pgTable(
+    "app_events",
+    {
+        id: id(),
+        level: text("level").$type<"warn" | "error">().notNull(),
+        message: text("message").notNull(),
+        /** yellowcard, fincra, ogateway, … when the event names one */
+        provider: text("provider"),
+        transactionId: uuid("transaction_id"),
+        reference: text("reference"),
+        context: jsonb("context").$type<Record<string, unknown>>(),
+        createdAt: timestamptz("created_at").notNull().defaultNow(),
+    },
+    (t) => [
+        index("app_events_created_idx").on(t.createdAt),
+        index("app_events_transaction_idx").on(t.transactionId),
+        index("app_events_reference_idx").on(t.reference),
+    ]
+);

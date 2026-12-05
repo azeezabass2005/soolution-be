@@ -1,4 +1,5 @@
 import express, { Express, Request, Response } from 'express';
+import notFoundCounter from './utils/not-found-counter';
 import type { Server } from 'http';
 import { environmentMismatch } from "./utils/environment-check.utils";
 import cors from 'cors';
@@ -188,7 +189,6 @@ class App {
                 database,
             };
 
-            logger.debug('Health check requested', health);
             res.status(database ? 200 : 503).json(health);
         });
 
@@ -207,7 +207,9 @@ class App {
 
         // Handle 404 errors
         this.app.use((req: Request, res: Response) => {
-            logger.warn('Route not found', {
+            // Mostly bots probing for /index.php, /wp-admin…: counted, and summed up once a day
+            notFoundCounter.count(req.method, req.path);
+            logger.debug('Route not found', {
                 method: req.method,
                 path: req.path,
                 ip: req.ip

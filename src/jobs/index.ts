@@ -16,10 +16,10 @@ let timers: NodeJS.Timeout[] = [];
 function safe(name: string, fn: () => Promise<void>): () => Promise<void> {
     return async () => {
         const start = Date.now();
-        logger.info(`Job started: ${name}`);
+        logger.debug(`Job started: ${name}`);
         try {
             await fn();
-            logger.info(`Job finished: ${name}`, { durationMs: Date.now() - start });
+            logger.debug(`Job finished: ${name}`, { durationMs: Date.now() - start });
         } catch (error) {
             logger.error(`Job failed: ${name}`, {
                 durationMs: Date.now() - start,

@@ -68,7 +68,7 @@ class OGatewayService {
             if (error instanceof OGatewayError) throw error;
             const data = error?.response?.data;
             const status = error?.response?.status;
-            logger.error("OGateway request failed", { method, path, status, message: data?.message || error?.message });
+            logger.error("OGateway request failed", { method, path, status, reason: data?.message || error?.message, data });
             // Network trouble has no status: the caller decides whether the request may have gone through
             throw new OGatewayError(data?.message || data?.error || error?.message || `OGateway ${method.toUpperCase()} ${path} failed`, status, data);
         }

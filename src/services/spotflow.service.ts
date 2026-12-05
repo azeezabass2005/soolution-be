@@ -111,7 +111,7 @@ class SpotflowService {
         } catch (error: any) {
             const data = error?.response?.data;
             const status = error?.response?.status || 502;
-            logger.error("Spotflow request failed", { method, path, status, data, message: error?.message });
+            logger.error("Spotflow request failed", { method, path, status, data, reason: error?.message });
             const message = data?.errorMessage || data?.message || data?.error || data?.detail || (error?.response ? `Spotflow returned ${status}` : `Spotflow unreachable: ${error?.message}`);
             throw new SpotflowError(Array.isArray(message) ? message.join(", ") : String(message), status, data);
         }

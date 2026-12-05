@@ -1,6 +1,10 @@
 import winston from 'winston';
 import path from 'path';
 import DailyRotateFile from 'winston-daily-rotate-file';
+import { EventStoreTransport } from './event-store.transport';
+
+/** Warnings and errors, stored in the database (see event-store.transport) */
+export const eventStore = new EventStoreTransport();
 
 /**
  * Custom log levels with associated severity
@@ -51,7 +55,9 @@ const consoleTransport: winston.transports.ConsoleTransportInstance = new winsto
         winston.format.colorize({ all: true }),
         logFormat
     ),
-    level: 'debug'
+    // Production prints from "http" up (requests, info, warnings, errors); debug lines only elsewhere.
+    // LOG_LEVEL overrides it (e.g. LOG_LEVEL=debug while chasing a problem).
+    level: process.env.LOG_LEVEL || (process.env.NODE_ENV === 'production' ? 'http' : 'debug')
 });
 
 /**
@@ -101,7 +107,9 @@ const logger: winston.Logger = winston.createLogger({
         consoleTransport,
         errorFileTransport,
         httpFileTransport,
-        combinedFileTransport
+        combinedFileTransport,
+        // Warnings and errors kept in the database for 90 days (not in tests)
+        ...(process.env.NODE_ENV === 'test' || process.env.VITEST ? [] : [eventStore]),
     ],
     exceptionHandlers: [
         new winston.transports.File({

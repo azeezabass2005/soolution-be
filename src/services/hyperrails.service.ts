@@ -89,7 +89,7 @@ class HyperRailsService {
         } catch (error: any) {
             const data = error?.response?.data;
             const status = error?.response?.status || 502;
-            logger.error("HyperRails request failed", { method, path, status, data, message: error?.message });
+            logger.error("HyperRails request failed", { method, path, status, data, reason: error?.message });
             const message = data?.errorMessage || data?.message || data?.error?.message || (typeof data?.error === "string" ? data.error : "")
                 || (error?.response ? `HyperRails returned ${status}${status === 401 && !data ? " with an empty body (check the key and path)" : ""}` : `HyperRails unreachable: ${error?.message}`);
             throw new HyperRailsError(Array.isArray(message) ? message.join(", ") : String(message), status, data);

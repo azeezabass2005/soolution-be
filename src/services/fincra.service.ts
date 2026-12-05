@@ -195,7 +195,7 @@ class FincraService {
         } catch (error: any) {
             const data = error?.response?.data;
             const status = error?.response?.status || 502;
-            logger.error("Fincra request failed", { method, path, status, data: maskDeep(data), message: error?.message });
+            logger.error("Fincra request failed", { method, path, status, data: maskDeep(data), reason: error?.message });
             const message = data?.message || data?.error || (error?.response ? `Fincra returned ${status}` : `Fincra unreachable: ${error?.message}`);
             throw new FincraError(Array.isArray(message) ? message.join(", ") : String(message), status, maskDeep(data));
         }

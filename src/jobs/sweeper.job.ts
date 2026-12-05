@@ -165,5 +165,7 @@ export async function runStaleTransactionSweep(): Promise<void> {
         closeUnpaidGhsAccounts(),
         convertReceivedGhs(),
     ]);
-    logger.info('Sweep complete', { yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions });
+    // Only worth a line when it found something
+    const found = [yc, withdrawals, ghs, ogateway].some((r: any) => (r?.scanned ?? 0) > 0) || Number(ghsAccountsClosed) > 0 || Number((ghsConversions as any)?.due ?? ghsConversions) > 0;
+    logger.log(found ? 'info' : 'debug', 'Sweep complete', { yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions });
 }

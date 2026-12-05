@@ -239,6 +239,13 @@
       "when": 1796415807286,
       "tag": "0033_known_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796430467393,
+      "tag": "0034_app_events",
+      "breakpoints": true
     }
   ]
 }
