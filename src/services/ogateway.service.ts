@@ -219,6 +219,46 @@ class OGatewayService {
         return Array.isArray(data) ? data[0] ?? {} : data ?? {};
     }
 
+    /** What converting `amount` would give (GET /rates): a preview, nothing moves */
+    async previewConversion(source: string, destination: string, amount: number): Promise<{ rate: number; convertedAmount: number }> {
+        const data = await this.request<{ rate?: number | string; convertedAmount?: number | string }>("get", "/rates", undefined, { source, destination, amount });
+        const rate = Number(data?.rate);
+        const convertedAmount = Number(data?.convertedAmount);
+        if (!(rate > 0)) throw new OGatewayError(`OGateway has no ${source}→${destination} rate`, 502, data);
+        return { rate, convertedAmount: convertedAmount > 0 ? convertedAmount : Math.round(amount * rate * 100) / 100 };
+    }
+
+    /**
+     * Converts between our wallets at OGateway (POST /converter): debits
+     * `amount` of `source`, credits `destination`. Real and not reversible;
+     * there's no reference or status lookup for it.
+     */
+    async convert(input: { source: string; destination: string; amount: number }): Promise<{ rate?: number; convertedAmount?: number; source?: string; destination?: string }> {
+        const stage = /^test_/i.test(String(config.OGATEWAY_API_KEY || "")) ? "test" : "live";
+        return this.request("post", "/converter", { amount: input.amount, source: input.source, destination: input.destination, stage });
+    }
+
+    /** A hosted payment page for `amount` (POST /collections/checkout) */
+    async createCheckout(input: { amount: number; currency: string; channels?: string[] }): Promise<{ id?: string; checkout_url?: string }> {
+        return this.request("post", "/collections/checkout", {
+            amount: input.amount,
+            currency: input.currency,
+            callbackURL: config.OGATEWAY_CALLBACK_URL || undefined,
+            ...(input.channels?.length ? { channels: input.channels } : {}),
+        });
+    }
+
+    /** Payments on our OGateway account, newest first (GET /payments; cursor "offset-limit") */
+    async listPayments(input: { currency: string; status?: string; offset?: number; limit?: number }) {
+        const offset = Math.max(0, input.offset ?? 0);
+        const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
+        return this.request<{ data?: any[]; meta?: Record<string, unknown> }>("get", "/payments", undefined, {
+            currency: input.currency,
+            ...(input.status ? { status: input.status } : {}),
+            cursor: `${offset}-${limit}`,
+        });
+    }
+
     /** A payment by OGateway's id */
     async getPayment(id: string): Promise<OGatewayPayment> {
         return this.request<OGatewayPayment>("get", `/payments/${encodeURIComponent(id)}`);

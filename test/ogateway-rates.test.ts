@@ -33,3 +33,18 @@ describe("OGateway rates", () => {
         await expect(ogatewayService.ngnPerUnit("KES", "receive")).rejects.toThrow(/Pair not supported|usable/);
     });
 });
+
+describe("OGateway converter", () => {
+    it("previews with /rates and converts with /converter on the live stage for a live key", async () => {
+        const calls: any[] = [];
+        (ogatewayService as any).client.request = vi.fn(async (req: any) => {
+            calls.push(req);
+            return req.url === "/rates"
+                ? { data: { rate: 11.6, convertedAmount: 11_600, source: "KES", destination: "NGN" } }
+                : { data: { rate: 11.55, convertedAmount: 11_550, source: "KES", destination: "NGN" } };
+        });
+        expect(await ogatewayService.previewConversion("KES", "NGN", 1_000)).toEqual({ rate: 11.6, convertedAmount: 11_600 });
+        expect(await ogatewayService.convert({ source: "KES", destination: "NGN", amount: 1_000 })).toMatchObject({ convertedAmount: 11_550 });
+        expect(calls[1]).toMatchObject({ method: "post", url: "/converter", data: { amount: 1_000, source: "KES", destination: "NGN", stage: "live" } });
+    });
+});
