@@ -1,6 +1,7 @@
 import axios, { AxiosInstance } from "axios";
 import config from "../config/env.config";
 import logger from "../utils/logger.utils";
+import { logProviderCalls } from "../utils/provider-http-log";
 
 /**
  * HyperRails client for the admin lab (GHS and KES).
@@ -59,7 +60,7 @@ class HyperRailsService {
     private busy = new Set<string>();
 
     constructor() {
-        this.client = axios.create({ timeout: 30000, headers: { Accept: "application/json", "Content-Type": "application/json" } });
+        this.client = logProviderCalls(axios.create({ timeout: 30000, headers: { Accept: "application/json", "Content-Type": "application/json" } }), "HyperRails");
     }
 
     get mode(): "live" | "test" | null {

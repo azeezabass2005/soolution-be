@@ -2,6 +2,7 @@ import axios, { AxiosInstance } from "axios";
 import crypto from "crypto";
 import config from "../config/env.config";
 import logger from "../utils/logger.utils";
+import { logProviderCalls } from "../utils/provider-http-log";
 
 /**
  * Spotflow client for the admin lab: NGN and GHS virtual accounts and balances.
@@ -42,11 +43,11 @@ class SpotflowService {
     private creating = new Set<string>();
 
     constructor() {
-        this.client = axios.create({
+        this.client = logProviderCalls(axios.create({
             baseURL: config.SPOTFLOW_BASE_URL,
             timeout: 30000,
             headers: { Accept: "application/json", "Content-Type": "application/json" },
-        });
+        }), "Spotflow");
     }
 
     get mode(): "live" | "test" | null {

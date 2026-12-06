@@ -3,6 +3,7 @@ import crypto from "crypto";
 import https from "https";
 import config from "../config/env.config";
 import logger from "../utils/logger.utils";
+import { logProviderCalls } from "../utils/provider-http-log";
 
 /**
  * Fincra client: the platform's NGN and GHS rail.
@@ -155,13 +156,13 @@ class FincraService {
     private creating = new Set<string>();
 
     constructor() {
-        this.client = axios.create({
+        this.client = logProviderCalls(axios.create({
             baseURL: BASE_URLS[config.FINCRA_ENV],
             timeout: 30000,
             headers: { Accept: "application/json", "Content-Type": "application/json" },
             // Fincra allow-lists the server's IPv4 address; never reach it over IPv6
             httpsAgent: new https.Agent({ family: 4, keepAlive: true }),
-        });
+        }), "Fincra");
     }
 
     get environment() {

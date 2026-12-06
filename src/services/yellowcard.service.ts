@@ -2,6 +2,7 @@ import config from "../config/env.config";
 import crypto from "crypto";
 import axios, { AxiosInstance } from "axios";
 import logger from "../utils/logger.utils";
+import { logProviderCalls } from "../utils/provider-http-log";
 import errorResponseMessage, { ErrorResponseCode, ErrorSeverity } from "../common/messages/error-response-message";
 import { CURRENCY_COUNTRY, MULTI_COUNTRY_CURRENCIES, YELLOWCARD_FLOW_CURRENCIES } from "../common/payment-link.constants";
 import { yellowCardReasonOf } from "../common/payment-reasons";
@@ -124,11 +125,11 @@ class YellowCardService {
         if (!/^https?:\/\/[^\s/]+/i.test(baseURL)) {
             logger.error("YELLOWCARD_BASE_URL is not a full URL; every YellowCard call (rates, sends, receives) will fail. Set it like https://sandbox.api.yellowcard.io/business", { value: baseURL });
         }
-        this.client = axios.create({
+        this.client = logProviderCalls(axios.create({
             baseURL,
             timeout: 30000,
             headers: { "Content-Type": "application/json" },
-        });
+        }), "YellowCard");
         // Extract the path portion from the base URL for HMAC signing
         // e.g. "https://sandbox.api.yellowcard.io/business" -> "/business"
         try {

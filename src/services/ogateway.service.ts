@@ -2,6 +2,7 @@ import axios, { AxiosInstance } from "axios";
 import crypto from "crypto";
 import config from "../config/env.config";
 import logger from "../utils/logger.utils";
+import { logProviderCalls } from "../utils/provider-http-log";
 
 /**
  * OGateway API client: mobile money payouts and collections for GHS and KES.
@@ -48,11 +49,11 @@ class OGatewayService {
     private rates = new Map<string, { rate: number; at: number }>();
 
     constructor() {
-        this.client = axios.create({
+        this.client = logProviderCalls(axios.create({
             baseURL: config.OGATEWAY_BASE_URL || "https://api.ogateway.io",
             timeout: 30_000,
             headers: { "Content-Type": "application/json", accept: "application/json" },
-        });
+        }), "OGateway");
     }
 
     private headers() {
