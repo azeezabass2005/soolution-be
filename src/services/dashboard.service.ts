@@ -78,11 +78,11 @@ class DashboardService {
         // The naira the user paid (fromAmount) when they paid in naira, else the value booked against their limit
         const ngn = sql`case when ${t.fromCurrency} = 'NGN' then coalesce(${transactionDetails.fromAmount}, ${t.ngnValue}, 0) else coalesce(${t.ngnValue}, 0) end`;
         const [row] = await exec()
-            .select({ n: count(), volume: sql<string>`coalesce(sum(${ngn}), 0)` })
+            .select({ n: count(), volume: sql<string>`coalesce(sum(${ngn}), 0)`, volumeUsd: sql<string>`coalesce(sum(${usdRatesService.usdSql(ngn, sql`${t.createdAt}`)}), 0)` })
             .from(t)
             .leftJoin(transactionDetails, eq(transactionDetails.transactionId, t.id))
             .where(and(...where));
-        return { count: Number(row?.n ?? 0), volumeNgn: num(row?.volume) };
+        return { count: Number(row?.n ?? 0), volumeNgn: num(row?.volume), volumeUsd: num(row?.volumeUsd) };
     }
 
     /** Transactions not finished yet, right now (whatever dates are picked), and how many are manual */
@@ -121,7 +121,8 @@ class DashboardService {
             this.walletFlows(range),
             this.manualTotals(range),
             this.pendingNow(),
-            transactionRepository.recentWithOwner(10, range),
+            // The latest 10, deposits and withdrawals included (same rows as the transactions page)
+            transactionRepository.paginateHistory({ createdFrom: range.from, createdTo: range.to }, { page: 1, limit: 10 }).then((p) => p.data),
             this.manualOutsideWallet(range),
         ]);
         const c = flows.counts;

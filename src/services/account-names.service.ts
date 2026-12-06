@@ -64,35 +64,72 @@ class AccountNamesService {
     }
 
     /**
-     * Remembers the account a completed transaction paid (or was paid from),
-     * with the name on it. Best effort: never stops anything.
+     * Remembers the account a transaction paid (or was paid from), with the
+     * name on it. A completed transaction confirms it (and replaces what was
+     * there); one that's only been submitted records what the user typed,
+     * which never replaces a confirmed name. Best effort: never stops anything.
      */
-    async learnFromTransaction(transactionId: string): Promise<void> {
+    async learnFromTransaction(transactionId: string, options: { confirmed?: boolean } = {}): Promise<void> {
+        const confirmed = options.confirmed ?? true;
         try {
             const [row] = await exec().select({ t: transactions, d: transactionDetails }).from(transactions)
                 .leftJoin(transactionDetails, eq(transactionDetails.transactionId, transactions.id))
                 .where(eq(transactions.id, transactionId)).limit(1);
             const t = row?.t;
             const d = row?.d;
-            if (!t || !d || t.status !== "completed") return;
+            if (!t || !d) return;
+            if (confirmed && t.status !== "completed") return;
+            if (!confirmed && (t.status === "failed" || t.status === "cancelled")) return;
             // The foreign side: what was sent to, or received from
             const currency = String(t.fromCurrency === "NGN" ? t.currency : t.fromCurrency).toUpperCase();
             if (!currency || currency === "NGN" || currency === "RMB") return;
             const kind: AccountKind = d.institutionType === "bank" ? "bank" : "momo";
-            const number = kind === "momo" ? (d.momoNumber || d.accountNumber) : d.accountNumber;
-            const name = cleanName(kind === "momo" ? (d.momoName || d.accountName) : d.accountName);
-            if (!number || name.length < 2) return;
-            const accountNumber = normalizeAccountNumber(currency, kind, number, d.country);
-            if (accountNumber.length < 6) return;
-            const network = (kind === "momo" ? d.momoNetwork : d.bankName) || null;
-            await exec().insert(knownAccounts)
-                .values({ currency, kind, accountNumber, network, accountName: name, transactionId: t.id })
-                .onConflictDoUpdate({
-                    target: [knownAccounts.currency, knownAccounts.kind, knownAccounts.accountNumber],
-                    set: { accountName: name, network: sql`coalesce(excluded.network, ${knownAccounts.network})`, transactionId: t.id, confirmedAt: new Date(), updatedAt: new Date() },
-                });
+            await this.remember({
+                currency,
+                kind,
+                number: kind === "momo" ? (d.momoNumber || d.accountNumber) : d.accountNumber,
+                name: kind === "momo" ? (d.momoName || d.accountName) : d.accountName,
+                network: (kind === "momo" ? d.momoNetwork : d.bankName) || null,
+                country: d.country,
+                transactionId: confirmed ? t.id : null,
+            });
         } catch (error: any) {
             logger.warn("Account names: couldn't remember an account", { transactionId, error: error?.message });
+        }
+    }
+
+    /**
+     * Remembers a number and the name typed for it (a saved beneficiary, a
+     * payment just submitted). With `transactionId` it's confirmed by a
+     * completed payment and always wins; without, it's only what someone typed
+     * and never replaces a confirmed name.
+     */
+    async remember(input: { currency: string; kind: AccountKind; number?: string | null; name?: string | null; network?: string | null; country?: string | null; transactionId?: string | null }): Promise<void> {
+        try {
+            const currency = String(input.currency || "").toUpperCase();
+            if (!/^[A-Z]{3}$/.test(currency) || currency === "NGN" || currency === "RMB") return;
+            const name = cleanName(input.name);
+            if (!input.number || name.length < 2) return;
+            const accountNumber = normalizeAccountNumber(currency, input.kind, input.number, input.country);
+            if (accountNumber.length < 6) return;
+            const network = input.network ? String(input.network).slice(0, 80) : null;
+            const transactionId = input.transactionId ?? null;
+            const base = exec().insert(knownAccounts).values({ currency, kind: input.kind, accountNumber, network, accountName: name, transactionId });
+            if (transactionId) {
+                await base.onConflictDoUpdate({
+                    target: [knownAccounts.currency, knownAccounts.kind, knownAccounts.accountNumber],
+                    set: { accountName: name, network: sql`coalesce(excluded.network, ${knownAccounts.network})`, transactionId, confirmedAt: new Date(), updatedAt: new Date() },
+                });
+            } else {
+                // Typed: only replaces another typed name, never one a completed payment confirmed
+                await base.onConflictDoUpdate({
+                    target: [knownAccounts.currency, knownAccounts.kind, knownAccounts.accountNumber],
+                    set: { accountName: name, network: sql`coalesce(excluded.network, ${knownAccounts.network})`, updatedAt: new Date() },
+                    setWhere: sql`${knownAccounts.transactionId} is null`,
+                });
+            }
+        } catch (error: any) {
+            logger.warn("Account names: couldn't remember an account", { currency: input.currency, error: error?.message });
         }
     }
 }

@@ -59,7 +59,7 @@ describe("transaction history with wallet fundings", () => {
         expect(w2.details).toMatchObject({ type: "funding", fee: 75, balanceAfter: 4950 });
     });
 
-    it("lists the user's withdrawals to their bank with their sends, but not in admins' everyone-list", async () => {
+    it("lists the user's withdrawals to their bank with their sends, and in admins' everyone-list", async () => {
         const owner = (await createUser()).id;
         const [wallet] = await exec().select().from(wallets).where(eq(wallets.user, owner));
         await exec().insert(walletTransactions).values({
@@ -82,7 +82,8 @@ describe("transaction history with wallet fundings", () => {
         const done = await transactionRepository.paginateHistory({ user: owner, status: "completed" }, { page: 1, limit: 10 });
         expect(done.data.map((r: any) => r.reference)).toEqual(["WD-1"]);
         const everyone = await transactionRepository.paginateHistory({ createdFrom: at(29), createdTo: at(32) }, { page: 1, limit: 20 });
-        expect(everyone.data.map((r: any) => r.reference)).not.toContain("WD-1");
+        expect(everyone.data.map((r: any) => r.reference)).toEqual(["WD-2", "WD-1"]);
+        expect(everyone.data[1]).toMatchObject({ isWithdrawal: true, user: { id: owner } });
     });
 
     it("leaves failed receives out of the user's history but keeps failed sends", async () => {
@@ -105,11 +106,12 @@ describe("transaction history with wallet fundings", () => {
     it("lists everyone's transactions and deposits for admins, each with its owner", async () => {
         const all = await transactionRepository.paginateHistory({ createdFrom: at(0), createdTo: at(59) }, { page: 1, limit: 20 });
         // Every currency (RMB too) and the other user's transaction, plus both standalone deposits
-        expect(all.data.map((r: any) => r.reference)).toEqual(["T8", "T7", "W6", "T5", "T3", "W2", "T1"]);
-        expect(all.paginator.itemsCount).toBe(7);
+        // ...and the withdrawals to a bank (WD-1, WD-2 from the test above)
+        expect(all.data.map((r: any) => r.reference)).toEqual(["WD-2", "WD-1", "T8", "T7", "W6", "T5", "T3", "W2", "T1"]);
+        expect(all.paginator.itemsCount).toBe(9);
         const deposit: any = all.data.find((r: any) => r.reference === "W2");
         expect(deposit.user).toMatchObject({ id: user });
-        const other: any = all.data[0];
+        const other: any = all.data[2];
         expect(typeof other.user).toBe("object");
         // A user id that isn't one gives nothing rather than everyone's
         expect((await transactionRepository.paginateHistory({ user: "nope" }, { page: 1, limit: 5 })).data).toHaveLength(0);

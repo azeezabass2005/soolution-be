@@ -60,7 +60,7 @@ describe("admin dashboard", () => {
         expect(all.amountTransactedNgn).toBe(90_000);
         // Four wallet movements plus the manual payment made outside the wallet
         expect(all.transactionsCount).toBe(5);
-        expect(all.manual).toEqual({ count: 1, volumeNgn: 30_000 });
+        expect(all.manual).toMatchObject({ count: 1, volumeNgn: 30_000 });
         expect(all.pending).toMatchObject({ count: 1, manual: 1, awaitingConfirmation: 1 });
     });
 
@@ -68,14 +68,15 @@ describe("admin dashboard", () => {
         const day20 = await dashboardService.getAdminDashboard(lagosDayRange("2026-11-20", "2026-11-20"));
         expect(day20.flows).toMatchObject({ fundedNgn: 50_000, sentNgn: 12_000, receivedNgn: 0, paidOutNgn: 0 });
         expect(day20.transactionsCount).toBe(2);
-        expect(day20.recentTransactions).toHaveLength(1);
+        // The send and the ₦50,000 deposit (deposits and withdrawals are listed with transactions)
+        expect(day20.recentTransactions).toHaveLength(2);
         expect(day20.pending.count).toBe(1);
         // The user signed up today, so nobody signed up on the 20th
         expect(day20.totalUsers).toBe(0);
 
         const day21 = await dashboardService.getAdminDashboard(lagosDayRange("2026-11-21", "2026-11-21"));
         expect(day21.flows).toMatchObject({ fundedNgn: 0, receivedNgn: 8_000, paidOutNgn: 20_000 });
-        expect(day21.manual).toEqual({ count: 1, volumeNgn: 30_000 });
+        expect(day21.manual).toMatchObject({ count: 1, volumeNgn: 30_000 });
         expect(day21.amountTransactedNgn).toBe(28_000);
     });
 });

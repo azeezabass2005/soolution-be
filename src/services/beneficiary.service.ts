@@ -7,6 +7,7 @@ import { BENEFICIARY_KIND, MAX_BENEFICIARIES_PER_USER, RMB_KINDS } from "../comm
 import { ZCreateBeneficiary } from "../validators/z-beneficiary";
 import { FileUploadFactory } from "./file-upload.factory";
 import logger from "../utils/logger.utils";
+import accountNamesService from "./account-names.service";
 
 const QR_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -83,6 +84,19 @@ class BeneficiaryService {
                 throw errorResponseMessage.unableToComplete("We couldn't upload the QR code. Please try again.");
             }
             fields.qrCodeUrl = upload.file.url;
+        }
+
+        // The name typed for this number, for the next person who types it (any currency)
+        if (fields.kind === BENEFICIARY_KIND.MOMO || fields.kind === BENEFICIARY_KIND.BANK) {
+            const momo = fields.kind === BENEFICIARY_KIND.MOMO;
+            void accountNamesService.remember({
+                currency: String(fields.currency),
+                kind: momo ? "momo" : "bank",
+                number: momo ? fields.momoNumber : fields.accountNumber,
+                name: momo ? fields.momoName : fields.accountName,
+                network: momo ? fields.momoNetwork : (fields.bankName ?? null),
+                country: fields.country ?? null,
+            });
         }
 
         return beneficiaryRepository.create({

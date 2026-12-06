@@ -8,6 +8,7 @@ import adminBalancesService from "../../../../services/admin-balances.service";
 import errorResponseMessage, { ErrorSeverity } from "../../../../common/messages/error-response-message";
 import { isUuid } from "../../../../utils/id.utils";
 import usdRatesService from "../../../../services/usd-rates.service";
+import moneyMovementService from "../../../../services/money-movement.service";
 
 /** What the treasury summary needs to give its figures in USD at each day's rate */
 const usdFigures = async (expenses: Array<{ amountNgn: unknown; occurredOn: string }>) => {
@@ -36,7 +37,19 @@ class AdminInsightsController extends BaseController {
         // Whether provider balances cover what's going out
         this.router.get("/liquidity", this.wrap(async () => ({ lines: await treasuryService.liquidity() })));
         // The cost of moving money (taken off gross profit to give net)
-        this.router.get("/expenses", this.wrap(async (req) => ({ expenses: await treasuryService.expenses(this.day(req.query.from), this.day(req.query.to)) })));
+        this.router.get("/expenses", this.wrap(async (req) => {
+            const [expenses, toUsd] = await Promise.all([treasuryService.expenses(this.day(req.query.from), this.day(req.query.to)), usdRatesService.toUsd()]);
+            // Each in USD at the rate of the day it happened
+            return { expenses: expenses.map((e: any) => ({ ...e, amountUsd: Math.round(toUsd(Number(e.amountNgn) || 0, e.occurredOn) * 100) / 100 })) };
+        }));
+        // When money moves to provider wallets: the modes, whether the market is moving fast, and moves due or done
+        this.router.get("/money-moves", this.wrap(async () => moneyMovementService.overview()));
+        this.router.post("/money-moves/:id/:decision(done|dismissed)", this.wrap(async (req, res) => {
+            if (!isUuid(req.params.id)) throw errorResponseMessage.createError(400, "Unknown move", ErrorSeverity.LOW);
+            const move = await moneyMovementService.decide(req.params.id, req.params.decision as "done" | "dismissed", res.locals.user.id);
+            if (!move) throw errorResponseMessage.createError(409, "This move was already marked", ErrorSeverity.LOW);
+            return { move };
+        }));
         this.router.post("/expenses", this.wrap(async (req, res) => treasuryService.addExpense(req.body, res.locals.user.id)));
         this.router.delete("/expenses/:id", this.wrap(async (req, res) => treasuryService.removeExpense(req.params.id, res.locals.user.id)));
     }

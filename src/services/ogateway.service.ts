@@ -250,12 +250,15 @@ class OGatewayService {
     }
 
     /** Payments on our OGateway account, newest first (GET /payments; cursor "offset-limit") */
-    async listPayments(input: { currency: string; status?: string; offset?: number; limit?: number }) {
+    async listPayments(input: { currency: string; status?: string; type?: string; from?: string; to?: string; offset?: number; limit?: number }) {
         const offset = Math.max(0, input.offset ?? 0);
         const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
         return this.request<{ data?: any[]; meta?: Record<string, unknown> }>("get", "/payments", undefined, {
             currency: input.currency,
             ...(input.status ? { status: input.status } : {}),
+            ...(input.type ? { type: input.type } : {}),
+            ...(input.from ? { date_from: input.from } : {}),
+            ...(input.to ? { date_to: input.to } : {}),
             cursor: `${offset}-${limit}`,
         });
     }

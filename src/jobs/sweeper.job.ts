@@ -154,6 +154,12 @@ export async function runStaleTransactionSweep(): Promise<void> {
     // Today's USD rate, kept for figures shown in USD (once a day; an admin's change replaces it)
     await (await import('../services/usd-rates.service')).default.recordToday()
         .catch((error) => logger.warn('Sweeper: recording the USD rate failed', { error: error instanceof Error ? error.message : String(error) }));
+    // Days before we recorded a rate get theirs (a few weeks at a time, once)
+    await (await import('../services/usd-rates.service')).default.backfill()
+        .catch((error) => logger.warn('Sweeper: filling in past USD rates failed', { error: error instanceof Error ? error.message : String(error) }));
+    // Money movement: is a move due (volatile market, large send, batch, end of day)?
+    await (await import('../services/money-movement.service')).default.run()
+        .catch((error) => logger.warn('Sweeper: money movement check failed', { error: error instanceof Error ? error.message : String(error) }));
     // Payouts that waited for a provider's balance go out as soon as it's topped up
     await (await import('../services/approval.service')).default.retryWaitingForFunds()
         .catch((error) => logger.warn('Sweeper: retrying payouts waiting for funds failed', { error: error instanceof Error ? error.message : String(error) }));

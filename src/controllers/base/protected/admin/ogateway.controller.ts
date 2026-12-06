@@ -20,7 +20,8 @@ const bad = (message: string) => errorResponseMessage.createError(400, message, 
  *   POST /momo/payout                  GHS / KES from our wallet to a mobile money number
  *   POST /momo/collect                 ask a mobile money number to pay GHS / KES into our wallet
  *   POST /payment-link                 OGateway's hosted page to pay us an amount
- *   GET  /payments                     payments on our OGateway account
+ *   GET  /payments                     payments on our OGateway account (one currency or all, last 90 days by default)
+ *   GET  /account-name                 the name on a Nigerian bank account (before a naira withdrawal)
  * These move the company's own money at OGateway, not users': they aren't
  * customer transactions, and the books (ledger) aren't changed by them.
  * Every request here is kept in the admin activity log.
@@ -138,17 +139,58 @@ class AdminOGatewayController extends BaseController {
             return { link };
         }));
         this.router.get("/payments", this.handle(async (req) => {
-            const currency = currencyOf(req.query.currency ?? "GHS", ["GHS", "KES", "NGN"]);
+            const currencies = String(req.query.currency ?? "ALL").toUpperCase() === "ALL" ? ["NGN", "KES", "GHS"] : [currencyOf(req.query.currency, ["GHS", "KES", "NGN"])];
             const status = String(req.query.status ?? "").toUpperCase();
+            const type = String(req.query.type ?? "").toUpperCase();
             const page = Math.max(parseInt(String(req.query.page ?? "1"), 10) || 1, 1);
+            const day = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined);
+            // The last 90 days unless dates are picked (OGateway's list otherwise only goes back a short way)
+            const to = day(req.query.to) ?? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+            const from = day(req.query.from) ?? new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
             const limit = 25;
-            const result = await ogatewayService.listPayments({ currency, status: ["INITIATED", "PROCESSING", "COMPLETED", "FAILED", "CANCELLED"].includes(status) ? status : undefined, offset: (page - 1) * limit, limit });
-            const rows = (Array.isArray(result?.data) ? result.data : Array.isArray(result) ? (result as any) : []).map((p: any) => ({
-                id: p.id, amount: p.amount, fee: p.fee, currency: p.currency, status: p.status, type: p.type, channel: p.channel,
-                network: p.network, reference: p.reference_business ?? p.reference, name: p.customer?.accountName, account: p.customer?.accountNumber,
-                message: p.provider_message ?? p.message, createdAt: p.created_at ?? p.createdAt,
-            }));
-            return { payments: rows, meta: result?.meta ?? null, page };
+            const results = await Promise.allSettled(currencies.map((currency) => ogatewayService.listPayments({
+                currency,
+                status: ["INITIATED", "PROCESSING", "COMPLETED", "FAILED", "CANCELLED"].includes(status) ? status : undefined,
+                type: ["DEBIT", "CREDIT", "SETTLEMENT"].includes(type) ? type : undefined,
+                from, to,
+                offset: (page - 1) * limit,
+                limit,
+            })));
+            const listOf = (result: any): any[] => {
+                const body = result?.data ?? result?.payments ?? result;
+                return Array.isArray(body) ? body : Array.isArray(body?.data) ? body.data : [];
+            };
+            const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+            if (failed.length === results.length) throw failed[0].reason;
+            const rows = results
+                .flatMap((r) => (r.status === "fulfilled" ? listOf(r.value) : []))
+                .map((p: any) => ({
+                    id: p.id, amount: p.amount, fee: p.fee, currency: p.currency, status: p.status, type: p.type, channel: p.channel,
+                    network: p.network, reference: p.reference_business ?? p.reference, name: p.customer?.accountName, account: p.customer?.accountNumber,
+                    message: p.provider_message || p.message, createdAt: p.created_at ?? p.createdAt,
+                }))
+                .sort((a: any, b: any) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")));
+            const meta = results.length === 1 && results[0].status === "fulfilled" ? (results[0].value as any)?.meta ?? null : null;
+            return {
+                payments: rows, meta, page, from, to,
+                // A currency OGateway wouldn't list (the others still show)
+                problems: failed.map((f) => String((f.reason as any)?.message ?? f.reason)).slice(0, 3),
+            };
+        }));
+        // The name on a Nigerian bank account (OGateway's account query), before paying naira out
+        this.router.get("/account-name", this.handle(async (req) => {
+            const bank = String(req.query.bank ?? "").trim();
+            const accountNumber = String(req.query.accountNumber ?? "").replace(/\D/g, "");
+            if (!bank || accountNumber.length !== 10) throw bad("Choose the bank and enter the 10-digit account number");
+            try {
+                const found = await ogatewayService.accountName({ currency: "NGN", accountCode: bank, accountNumber });
+                const accountName = String(found?.accountName ?? "").replace(/\s+/g, " ").trim();
+                if (!accountName) throw bad("No account found with that number at this bank");
+                return { accountName };
+            } catch (error: any) {
+                if (error?.response_code || error?.statusCode) throw error;
+                throw bad(error instanceof OGatewayError && error.status && error.status < 500 ? "No account found with that number at this bank" : "We couldn't check the account right now. Try again.");
+            }
         }));
     }
 

@@ -423,9 +423,9 @@ class TransactionRepository {
         const window = pageWindow(request);
         if (filter.user !== undefined && !isUuid(filter.user)) return toPage([], 0, window);
 
-        // Deposits, and (in a user's own list) withdrawals to their bank
+        // Deposits into wallets and withdrawals to the user's bank
         const fundingWhere: SQL[] = [
-            filter.user ? inArray(walletTransactions.type, ["funding", "withdrawal"]) : eq(walletTransactions.type, "funding"),
+            inArray(walletTransactions.type, ["funding", "withdrawal"]),
             isNull(walletTransactions.transactionId),
         ];
         if (filter.user) fundingWhere.push(eq(walletTransactions.user, filter.user));
@@ -529,23 +529,6 @@ class TransactionRepository {
     }
 
     /** Latest transactions with a few owner fields (admin dashboard) */
-    async recentWithOwner(limit: number, range: { from?: Date; to?: Date } = {}) {
-        const where: SQL[] = [];
-        if (range.from) where.push(gte(transactions.createdAt, range.from));
-        if (range.to) where.push(lte(transactions.createdAt, range.to));
-        const rows = await exec()
-            .select({ transaction: transactions, firstName: users.firstName, lastName: users.lastName, email: users.email })
-            .from(transactions)
-            .leftJoin(users, eq(users.id, transactions.user))
-            .where(where.length ? and(...where) : undefined)
-            .orderBy(desc(transactions.createdAt))
-            .limit(limit);
-        return rows.map(({ transaction, firstName, lastName, email }) => ({
-            ...toTransaction(transaction),
-            user: firstName !== null ? { id: transaction.user, firstName, lastName, email } : transaction.user,
-        }));
-    }
-
     /**
      * Dashboard totals. The NGN/GHS equivalent of a transaction is the detail's
      * fromAmount (else amount) when it was paid from NGN/GHS, the amount when it

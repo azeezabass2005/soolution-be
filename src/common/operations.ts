@@ -55,6 +55,25 @@ export interface LiquidityConfig {
     yellowcardNgnMoveAbove: number;
 }
 
+/**
+ * When money moves to (and between) provider wallets: four modes, any mix.
+ * Volatile market overrides the rest while it's on: when rates are moving
+ * fast, money moves on its own clock rather than waiting for a batch or the
+ * end of the day.
+ */
+export interface MoneyMovementConfig {
+    /** Rates moving at least `movePercent` within `windowMinutes`: move every `everyMinutes` */
+    volatile: { on: boolean; movePercent: number; windowMinutes: number; everyMinutes: number };
+    /** `minCount` or more sends of up to `maxAmountNgn` each since the last move */
+    batch: { on: boolean; minCount: number; maxAmountNgn: number };
+    /** A single send of `minAmountNgn` or more: move that customer's money for it */
+    large: { on: boolean; minAmountNgn: number };
+    /** Once a day at `time` (Lagos), as the day's books close */
+    daily: { on: boolean; time: string };
+    /** Do OGateway's part (naira → KES / GHS in our wallets there) without waiting for a person */
+    autoConvert: boolean;
+}
+
 /** Who gets the team's alerts by email, on top of the addresses set on the server */
 export interface AlertsConfig {
     emails: string[];
@@ -73,6 +92,7 @@ export interface OperationsConfig {
     alerts: AlertsConfig;
     /** Which provider moves each currency, each way (see provider-routes.ts) */
     routes: RoutesConfig;
+    moneyMovement: MoneyMovementConfig;
 }
 
 export const DEFAULT_OPERATIONS: OperationsConfig = {
@@ -84,6 +104,13 @@ export const DEFAULT_OPERATIONS: OperationsConfig = {
     features: {},
     alerts: { emails: [] },
     routes: {},
+    moneyMovement: {
+        volatile: { on: true, movePercent: 0.3, windowMinutes: 30, everyMinutes: 60 },
+        batch: { on: true, minCount: 2, maxAmountNgn: 500_000 },
+        large: { on: true, minAmountNgn: 500_000 },
+        daily: { on: true, time: "23:00" },
+        autoConvert: false,
+    },
 };
 
 export class OperationsError extends Error {}
@@ -137,14 +164,66 @@ export function withOperationDefaults(stored: unknown): OperationsConfig {
         features: { ...(s.features ?? {}) },
         alerts: { emails: Array.isArray(s.alerts?.emails) ? s.alerts!.emails.map(String) : [] },
         routes: cleanStoredRoutes(s.routes),
+        moneyMovement: moneyMovementDefaults(s.moneyMovement),
     };
+}
+
+/** The stored money movement settings with defaults for anything missing */
+function moneyMovementDefaults(stored: unknown): MoneyMovementConfig {
+    const m = (stored && typeof stored === "object" ? stored : {}) as Partial<MoneyMovementConfig>;
+    const d = DEFAULT_OPERATIONS.moneyMovement;
+    return {
+        volatile: { ...d.volatile, ...(m.volatile ?? {}) },
+        batch: { ...d.batch, ...(m.batch ?? {}) },
+        large: { ...d.large, ...(m.large ?? {}) },
+        daily: { ...d.daily, ...(m.daily ?? {}) },
+        autoConvert: m.autoConvert === undefined ? d.autoConvert : Boolean(m.autoConvert),
+    };
+}
+
+/** Checks a change to the money movement settings (throws OperationsError) */
+function mergeMoneyMovement(current: MoneyMovementConfig, patch: unknown): MoneyMovementConfig {
+    if (!patch || typeof patch !== "object") throw new OperationsError("Money movement settings must be an object");
+    const p = patch as Partial<Record<keyof MoneyMovementConfig, any>>;
+    const next: MoneyMovementConfig = structuredClone(current);
+    const num = (value: unknown, min: number, max: number, message: string) => {
+        const n = Number(value);
+        if (!isFinite(n) || n < min || n > max) throw new OperationsError(message);
+        return n;
+    };
+    const on = (value: unknown) => (value === undefined ? undefined : Boolean(value));
+    if (p.volatile) {
+        next.volatile.on = on(p.volatile.on) ?? next.volatile.on;
+        if (p.volatile.movePercent !== undefined) next.volatile.movePercent = Math.round(num(p.volatile.movePercent, 0.01, 50, "Volatile market: enter the rate move in % (0.01 to 50)") * 100) / 100;
+        if (p.volatile.windowMinutes !== undefined) next.volatile.windowMinutes = Math.round(num(p.volatile.windowMinutes, 5, 24 * 60, "Volatile market: the window is 5 minutes to 24 hours"));
+        if (p.volatile.everyMinutes !== undefined) next.volatile.everyMinutes = Math.round(num(p.volatile.everyMinutes, 5, 24 * 60, "Volatile market: move every 5 minutes to 24 hours"));
+    }
+    if (p.batch) {
+        next.batch.on = on(p.batch.on) ?? next.batch.on;
+        if (p.batch.minCount !== undefined) next.batch.minCount = Math.round(num(p.batch.minCount, 1, 10_000, "Batch: enter how many sends (1 or more)"));
+        if (p.batch.maxAmountNgn !== undefined) next.batch.maxAmountNgn = Math.round(num(p.batch.maxAmountNgn, 1, 100_000_000_000, "Batch: enter the largest send in naira"));
+    }
+    if (p.large) {
+        next.large.on = on(p.large.on) ?? next.large.on;
+        if (p.large.minAmountNgn !== undefined) next.large.minAmountNgn = Math.round(num(p.large.minAmountNgn, 1, 100_000_000_000, "Large volume: enter the amount in naira"));
+    }
+    if (p.daily) {
+        next.daily.on = on(p.daily.on) ?? next.daily.on;
+        if (p.daily.time !== undefined) {
+            if (!TIME.test(String(p.daily.time))) throw new OperationsError("Daily: the time must look like 23:00");
+            next.daily.time = String(p.daily.time);
+        }
+    }
+    if (p.autoConvert !== undefined) next.autoConvert = Boolean(p.autoConvert);
+    return next;
 }
 
 /** Checks an admin's change and merges it into the current config (throws OperationsError) */
 export function mergeOperations(current: OperationsConfig, patch: unknown): OperationsConfig {
     if (!patch || typeof patch !== "object") throw new OperationsError("Operations settings must be an object");
-    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig>; routes?: unknown };
-    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) } };
+    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig>; routes?: unknown; moneyMovement?: unknown };
+    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) }, moneyMovement: structuredClone(current.moneyMovement ?? DEFAULT_OPERATIONS.moneyMovement) };
+    if (p.moneyMovement !== undefined) next.moneyMovement = mergeMoneyMovement(next.moneyMovement, p.moneyMovement);
     if (p.routes !== undefined) {
         try {
             next.routes = mergeRoutes(next.routes, p.routes);

@@ -69,6 +69,14 @@ class YcRateService {
     /** Every currency's USD price at YellowCard, kept for 30 seconds */
     async usdQuotes(): Promise<Map<string, UsdQuote>> {
         if (this.cache && Date.now() - this.cache.at < RATES_TTL_MS) return this.cache.quotes;
+        // Requests arriving together share one call (a pricing page asks for many currencies at once)
+        if (!this.inflight) this.inflight = this.fetchQuotes().finally(() => { this.inflight = null; });
+        return this.inflight;
+    }
+
+    private inflight: Promise<Map<string, UsdQuote>> | null = null;
+
+    private async fetchQuotes(): Promise<Map<string, UsdQuote>> {
         const data: any = await yellowCardService.getRates();
         const list: any[] = data?.rates || (Array.isArray(data) ? data : []);
         const quotes = new Map<string, UsdQuote>();

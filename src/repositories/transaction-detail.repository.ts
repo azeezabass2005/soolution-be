@@ -10,6 +10,16 @@ export type TransactionDetailUpdate = Partial<Omit<NewTransactionDetail, "id" | 
 class TransactionDetailRepository {
     async create(data: NewTransactionDetail, tx?: Executor): Promise<TransactionDetail> {
         const [row] = await exec(tx).insert(transactionDetails).values(data).returning();
+        // Remember the number typed and the name given for it, for the next time it's typed
+        // (after the surrounding work commits; a completed payment confirms it later)
+        if (row?.transactionId && (row.momoNumber || row.accountNumber)) {
+            const transactionId = row.transactionId;
+            setTimeout(() => {
+                import("../services/account-names.service")
+                    .then((m) => m.default.learnFromTransaction(transactionId, { confirmed: false }))
+                    .catch(() => undefined);
+            }, 5_000).unref?.();
+        }
         return stripNulls(row);
     }
 

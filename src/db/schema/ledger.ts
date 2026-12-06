@@ -200,6 +200,50 @@ export const treasuryExpenses = pgTable(
 export const usdRateDays = pgTable("usd_rate_days", {
     day: text("day").primaryKey(),
     ngnPerUsd: decimal("ngn_per_usd").notNull(),
-    source: text("source").$type<"ours" | "yellowcard">().notNull(),
+    /** "market": a day before we recorded our own, filled in from the published market rate (see usd-rates.service backfill) */
+    source: text("source").$type<"ours" | "yellowcard" | "market">().notNull(),
     ...timestamps(),
 });
+
+/**
+ * Rates sampled every few minutes (naira per USD, KES, GHS…), kept a few
+ * days, to see when the market is moving fast (money movement's volatile
+ * market mode).
+ */
+export const rateSamples = pgTable(
+    "rate_samples",
+    {
+        id: id(),
+        /** What's priced in naira: "USD", "KES", "GHS" */
+        key: text("key").notNull(),
+        ngnPer: decimal("ngn_per").notNull(),
+        at: timestamptz("at").notNull().defaultNow(),
+    },
+    (t) => [index("rate_samples_key_at_idx").on(t.key, t.at)]
+);
+
+/**
+ * A time money should move to (or between) provider wallets, and why: one of
+ * the four modes (volatile market, batch, large volume, daily). `plan` says
+ * how much each wallet needs; a person marks it done, or the automatic part
+ * (OGateway's conversions) records what it did.
+ */
+export const moneyMoves = pgTable(
+    "money_moves",
+    {
+        id: id(),
+        mode: text("mode").$type<"volatile" | "batch" | "large" | "daily">().notNull(),
+        reason: text("reason").notNull(),
+        status: text("status").$type<"due" | "done" | "dismissed">().notNull().default("due"),
+        /** [{ provider, currency, amount, amountNgn, note }] */
+        plan: jsonb("plan").$type<Array<Record<string, unknown>>>().notNull().default(sql`'[]'::jsonb`),
+        /** The sends it covers (so the same send isn't counted twice) */
+        transactionIds: jsonb("transaction_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+        /** What was done automatically, and what failed */
+        executed: jsonb("executed").$type<Array<Record<string, unknown>>>(),
+        doneAt: timestamptz("done_at"),
+        doneBy: uuid("done_by").references(() => users.id, { onDelete: "set null" }),
+        ...timestamps(),
+    },
+    (t) => [index("money_moves_created_idx").on(t.createdAt)]
+);
