@@ -15,6 +15,7 @@ class TransactionStateMachine {
     private readonly validTransitions: Record<TransactionStatus, TransactionStatus[]> = {
         [TRANSACTION_STATUS.PENDING]: [
             TRANSACTION_STATUS.PROCESSING,
+            TRANSACTION_STATUS.WAITING_FOR_FUNDS,
             TRANSACTION_STATUS.FAILED,
             TRANSACTION_STATUS.CANCELLED
         ],
@@ -45,6 +46,10 @@ class TransactionStateMachine {
             TRANSACTION_STATUS.PENDING,
             TRANSACTION_STATUS.FAILED,
             TRANSACTION_STATUS.CANCELLED
+        ],
+        [TRANSACTION_STATUS.WAITING_FOR_FUNDS]: [
+            TRANSACTION_STATUS.PENDING,
+            TRANSACTION_STATUS.FAILED,
         ],
         [TRANSACTION_STATUS.COMPLETED]: [], // Terminal state - no transitions allowed
         [TRANSACTION_STATUS.SUCCESSFUL]: [], // Terminal state - no transitions allowed

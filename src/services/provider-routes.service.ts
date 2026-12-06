@@ -1,12 +1,13 @@
 import config from "../config/env.config";
 import platformSettingsService from "./platform-settings.service";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
-import { CURRENCY_COUNTRY, MULTI_COUNTRY_CURRENCIES } from "../common/payment-link.constants";
+import { CURRENCY_COUNTRY, MULTI_COUNTRY_CURRENCIES, ycCountryFor } from "../common/payment-link.constants";
+import type { YellowCardMarket } from "./yellowcard.service";
 import logger from "../utils/logger.utils";
 import providerHealthService from "./provider-health.service";
 import {
     CAPABILITIES, PROVIDERS, PROVIDER_CODE, PROVIDER_LABELS, defaultProvider, pickRoute, routableCurrencies, routeKey, supports,
-    type Direction, type Provider,
+    type Direction, type Provider, type RoutesConfig,
 } from "../common/provider-routes";
 
 /**
@@ -31,7 +32,11 @@ class ProviderRoutesService {
      */
     async resolve(direction: Direction, currency: string, country?: string | null) {
         const { routes } = await platformSettingsService.getOperations();
-        return pickRoute(routes ?? {}, direction, currency, country, (p) => this.usable(p) && !providerHealthService.pausedUntil(p, direction, currency));
+        return this.resolveFrom(routes, direction, currency, country);
+    }
+
+    private resolveFrom(routes: RoutesConfig, direction: Direction, currency: string, country?: string | null) {
+        return pickRoute(routes ?? {}, direction, currency, ycCountryFor(currency, country), (p) => this.usable(p) && !providerHealthService.pausedUntil(p, direction, currency));
     }
 
     /** The provider a new payment should use */
@@ -40,17 +45,53 @@ class ProviderRoutesService {
     }
 
     /** Throws when `provider` isn't this payment's main or backup provider */
-    async assertUses(provider: Provider, direction: Direction, currency: string, country?: string | null): Promise<void> {
+    async assertUses(provider: Provider, direction: Direction, currency: string, country?: string | null, allowBackup = true): Promise<void> {
         const cur = String(currency || "").toUpperCase();
         if (!cur || cur === "NGN") return;
         const route = await this.resolve(direction, cur, country);
-        if (route.main === provider || route.backup === provider) return;
+        if (route.main === provider || (allowBackup && route.backup === provider)) return;
         throw errorResponseMessage.createError(
             409,
             `${direction === "send" ? "Sending" : "Receiving"} ${cur} has moved to a different payment partner. Refresh the page and try again.`,
             ErrorSeverity.LOW,
-            { code: "ROUTE_CHANGED", currency: cur, direction, provider: route.main },
+            { code: "ROUTE_CHANGED", currency: cur, direction, provider: route.main ? PROVIDER_CODE[route.main] : null },
         );
+    }
+
+    /** Initial submissions need the effective route. Only the server can try a backup after a refusal. */
+    async assertPrimary(provider: Provider, direction: Direction, currency: string, country?: string | null) {
+        return this.assertUses(provider, direction, currency, country, false);
+    }
+
+    /** YellowCard markets require a live channel. Other providers use their configured corridors. */
+    async availableMarkets(yellowCard: Record<Direction, YellowCardMarket[]>) {
+        const { routes } = await platformSettingsService.getOperations();
+        const forDirection = (direction: Direction) => {
+            const openYellowCard = new Map(yellowCard[direction].map((market) => [routeKey(direction, market.currency, market.country), market]));
+            const available: YellowCardMarket[] = [];
+            const viaYellowCard: YellowCardMarket[] = [];
+            for (const currency of routableCurrencies(direction)) {
+                for (const country of MULTI_COUNTRY_CURRENCIES[currency] ?? [CURRENCY_COUNTRY[currency]]) {
+                    const { main } = this.resolveFrom(routes, direction, currency, country);
+                    if (main === "yellowcard") {
+                        const market = openYellowCard.get(routeKey(direction, currency, country));
+                        if (market) {
+                            available.push(market);
+                            viaYellowCard.push(market);
+                        }
+                    } else if (main && this.usable(main)) {
+                        available.push({ currency, country });
+                    }
+                }
+            }
+            return { available, viaYellowCard };
+        };
+        const send = forDirection("send");
+        const receive = forDirection("receive");
+        return {
+            available: { send: send.available, receive: receive.available },
+            viaYellowCard: { send: send.viaYellowCard, receive: receive.viaYellowCard },
+        };
     }
 
     /**

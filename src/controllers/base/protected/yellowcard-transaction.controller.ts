@@ -5,6 +5,8 @@ import ycRateService, { isYellowCardCurrency } from "../../../services/yc-rate.s
 import TransactionService from "../../../services/transaction.service";
 import yellowCardService from "../../../services/yellowcard.service";
 import { CURRENCY_COUNTRY } from "../../../common/payment-link.constants";
+import { routeIsOff } from "../../../common/operations";
+import providerRoutesService from "../../../services/provider-routes.service";
 import errorResponseMessage, { ErrorSeverity } from "../../../common/messages/error-response-message";
 import platformSettingsService from "../../../services/platform-settings.service";
 import { Request, Response, NextFunction } from "express";
@@ -34,7 +36,7 @@ class YellowCardTransactionController extends BaseController {
         // What YellowCard supports for a currency: send/receive, limits and channel types (bank, momo)
         this.router.get("/country-config", this.getCountryConfig.bind(this));
 
-        // The currencies users can send to and receive in through YellowCard right now
+        // Currencies available to send and receive on the configured routes
         this.router.get("/currencies", this.getCurrencies.bind(this));
 
         // Get YellowCard networks for a country
@@ -119,14 +121,20 @@ class YellowCardTransactionController extends BaseController {
                 featuresService.has("african_sends", user ?? {}),
                 featuresService.has("african_receives", user ?? {}),
             ]);
-            const on = (c: string) => !off.has(c);
-            const send = (c: string) => on(c) && canSend;
-            const receive = (c: string) => on(c) && canReceive;
+            const { available, viaYellowCard } = await providerRoutesService.availableMarkets(flow.markets);
+            const forUser = (markets: typeof flow.markets) => {
+                const send = markets.send.filter(({ currency, country }) => (canSend || !featuresService.sendFeatureFor(currency)) && !routeIsOff(off, "send", currency, country));
+                const receive = markets.receive.filter(({ currency, country }) => (canReceive || !featuresService.receiveFeatureFor(currency)) && !routeIsOff(off, "receive", currency, country));
+                return {
+                    send: [...new Set(send.map(({ currency }) => currency))],
+                    receive: [...new Set(receive.map(({ currency }) => currency))],
+                    markets: { send, receive },
+                };
+            };
             return this.sendSuccess(res, {
-                ...flow,
-                send: flow.send.filter(send),
-                receive: flow.receive.filter(receive),
-                markets: { send: flow.markets.send.filter((m) => send(m.currency)), receive: flow.markets.receive.filter((m) => receive(m.currency)) },
+                ...forUser(viaYellowCard),
+                unavailable: flow.unavailable,
+                available: forUser(available),
                 off: [...off],
             });
         } catch (error: any) {

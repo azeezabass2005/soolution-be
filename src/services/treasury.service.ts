@@ -179,7 +179,7 @@ class TreasuryService {
 
     async liquidity(): Promise<LiquidityLine[]> {
         const { liquidity } = await platformSettingsService.getOperations();
-        const inProgress = ["pending", "processing", "awaiting_approval"];
+        const inProgress = ["pending", "processing", "awaiting_approval", "waiting_for_funds"];
 
         // YellowCard works in USD: sends are paid from our USD balance there and collections credit it.
         // What's in motion is in naira on our books, so it's turned into USD at the rate pricing uses.

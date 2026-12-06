@@ -30,7 +30,7 @@ import adminProfitService from "../src/services/admin-profit.service";
 import userRepository from "../src/repositories/user.repository";
 import { exec } from "../src/repositories/utils";
 import { eq } from "drizzle-orm";
-import { transactionDetails, transactions } from "../src/db/schema";
+import { notifications, transactionDetails, transactions } from "../src/db/schema";
 
 const ADMIN = "00000000-0000-4000-8000-000000000001";
 const ZERO = { percent: 0, fixed: 0, min: 0, cap: 0 };
@@ -219,8 +219,9 @@ describe("YellowCard currencies priced like GHS", () => {
             destination: { accountName: "Wanjiru", accountNumber: "+254712345678", accountType: "momo", country: "KE", network: "Mpesa" },
         } as any, user.id);
         // Not failed, not refunded: waiting (the user sees in progress)
-        expect(sent.status).toBe("awaiting_approval");
+        expect(sent.status).toBe("waiting_for_funds");
         expect(await walletBalance(user.id)).toBe(49_000);
+        expect(await exec().select().from(notifications).where(eq(notifications.user, user.id))).toEqual([]);
         expect((await payoutHoldsService.waitingForLiquidity()).count).toBe(1);
         expect(await payoutHoldsService.pendingCount()).toBe(0);
 

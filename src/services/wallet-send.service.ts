@@ -1,7 +1,7 @@
 import { withoutProviderName } from "../utils/provider-names.utils";
 import crypto from "crypto";
 import type { Executor } from "../db/client";
-import { withTransaction } from "../db/transaction";
+import { inTransaction, withTransaction } from "../db/transaction";
 import walletRepository from "../repositories/wallet.repository";
 import walletTransactionRepository from "../repositories/wallet-transaction.repository";
 import type { Wallet, WalletTransaction } from "../types/entities";
@@ -208,10 +208,11 @@ class WalletSendService {
     async refund(
         walletTransactionId: string,
         reason: string,
-        legacy: { feeAmount?: number; providerAccountCode: string; externalRef?: { provider: string; id: string } }
+        legacy: { feeAmount?: number; providerAccountCode: string; externalRef?: { provider: string; id: string } },
+        executor?: Executor,
     ): Promise<boolean> {
         try {
-            const refunded = await withTransaction(async (tx) => {
+            const refunded = await inTransaction(executor, async (tx) => {
                 // Never refund a send that already went through (a late or
                 // out-of-order provider event), nor one refunded before
                 const walletTx = await walletTransactionRepository.claim(

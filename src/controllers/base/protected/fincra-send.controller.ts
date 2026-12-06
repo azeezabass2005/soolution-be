@@ -3,6 +3,7 @@ import BaseController from "../base-controller";
 import TransactionService from "../../../services/transaction.service";
 import transactionLimitService from "../../../services/transaction-limit.service";
 import providerRateService from "../../../services/provider-rate.service";
+import providerRoutesService from "../../../services/provider-routes.service";
 import TransactionRateLimitMiddleware from "../../../middlewares/transaction-rate-limit.middleware";
 import { validateCreateYellowCardTransaction } from "../../../validators/z-yellowcard-transaction";
 import { ycCountryFor } from "../../../common/payment-link.constants";
@@ -132,6 +133,7 @@ class FincraSendController extends BaseController {
                 const body = req.body ?? {};
                 const currency = this.collectCurrencyOf(body.currency ?? body.fromCurrency);
                 await featuresService.assertReceive(user, currency);
+                await providerRoutesService.assertPrimary("fincra", "receive", currency, body.country);
                 const idempotencyKey = body.idempotencyKey || (req.headers["idempotency-key"] as string);
                 const transaction = await transactionLimitService.withUserLock(user.id, () => this.transactionService.createFincraCollectionTransaction(currency, {
                     amount: Number(body.amount),

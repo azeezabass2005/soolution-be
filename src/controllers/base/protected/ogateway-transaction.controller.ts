@@ -15,6 +15,7 @@ import { DETAIL_TYPE, TRANSACTION_STATUS } from "../../../common/constant";
 import errorResponseMessage, { ErrorSeverity } from "../../../common/messages/error-response-message";
 
 import transactionLimitService from "../../../services/transaction-limit.service";
+import providerRoutesService from "../../../services/provider-routes.service";
 import platformSettingsService from "../../../services/platform-settings.service";
 import { isManualSendCurrency, MANUAL_SEND_CURRENCIES, manualWindow } from "../../../common/operations";
 import { manualMinNgnFor } from "../../../common/wallet.constants";
@@ -113,6 +114,7 @@ class OGatewayTransactionController extends BaseController {
             const user = res.locals.user;
             const amount = Number(req.body?.amount);
             if (!(amount > 0)) return next(errorResponseMessage.payloadIncorrect("Enter how many cedis you're paying in"));
+            await providerRoutesService.assertPrimary("fincra", "receive", "GHS");
             const transaction = await transactionLimitService.withUserLock(user.id, () => this.transactionService.createGhsCollectionTransaction({
                 amount,
                 fromCurrency: "GHS",
@@ -174,6 +176,7 @@ class OGatewayTransactionController extends BaseController {
     private async createCollection(req: Request, res: Response, next: NextFunction) {
         try {
             const user = res.locals.user;
+            await providerRoutesService.assertPrimary("fincra", "receive", "GHS");
             const idempotencyKey =
                 req.body.idempotencyKey || (req.headers["idempotency-key"] as string);
             const transaction = await transactionLimitService.withUserLock(user.id, () => this.transactionService.createGhsCollectionTransaction(
@@ -201,6 +204,7 @@ class OGatewayTransactionController extends BaseController {
     private async createAccount(req: Request, res: Response, next: NextFunction) {
         try {
             const user = res.locals.user;
+            await providerRoutesService.assertPrimary("fincra", "receive", "GHS");
             const idempotencyKey = req.body?.idempotencyKey || (req.headers["idempotency-key"] as string);
             const transaction = await transactionLimitService.withUserLock(user.id, () =>
                 this.transactionService.createGhsAccountCollection({ amount: Number(req.body?.amount), idempotencyKey }, user.id),

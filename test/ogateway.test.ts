@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.hoisted(() => {
+const { notifyAdmins } = vi.hoisted(() => {
     process.env.OGATEWAY_API_KEY = "live_test_key";
     process.env.OGATEWAY_WEBHOOK_SECRET = "whsec_test";
+    return { notifyAdmins: vi.fn() };
 });
 
 // OGateway is mocked (its helpers and network names are real): 1 KES = ₦12
@@ -36,13 +37,17 @@ vi.mock("../src/services/transaction-limit.service", () => ({
 vi.mock("../src/utils/notification.utils", () => ({
     default: class {
         sendTransactionNotification = vi.fn();
-        notifyAdmins = vi.fn();
+        notifyAdmins = notifyAdmins;
         sendNotification = vi.fn();
         emailService = { sendNotificationEmail: vi.fn() };
     },
 }));
 
 import crypto from "crypto";
+import { eq } from "drizzle-orm";
+import { notifications } from "../src/db/schema";
+import { exec } from "../src/repositories/utils";
+import approvalService from "../src/services/approval.service";
 import ogatewayService, { OGatewayError } from "../src/services/ogateway.service";
 import TransactionService from "../src/services/transaction.service";
 import transactionRepository from "../src/repositories/transaction.repository";
@@ -57,15 +62,18 @@ import { ROLE_MAP, ogCashAccountCode, ogPaymentInflightCode } from "../src/commo
 const og = ogatewayService as unknown as Record<string, ReturnType<typeof vi.fn>>;
 const transactionService = new TransactionService();
 const ONE_PERCENT = { providerFee: { percent: 1, fixed: 0, min: 0, cap: 0 }, platformFee: { percent: 0, fixed: 0, min: 0, cap: 0 }, rate: { percent: 0, fixed: 0 }, feeCurrency: "NGN", limits: { min: 0, max: 0 } };
+const LOW_BALANCE = new OGatewayError("Sorry, You do not have enough in your KES wallet. Your balance is KES0.00", 400);
 
-const route = async (routes: Record<string, unknown>) => {
+const route = async (routes: Record<string, unknown>, thresholdNgn = 500_000) => {
     const admin = await createUser({ role: ROLE_MAP.ADMIN as any });
-    await platformSettingsService.updateSettings({ operations: { routes }, pricing: { send: { "NGN-KES@o": ONE_PERCENT }, receive: { "KES-NGN@o": ONE_PERCENT } } }, admin.id);
+    await platformSettingsService.updateSettings({ operations: { routes, approvals: { thresholdNgn } }, pricing: { send: { "NGN-KES@o": ONE_PERCENT, "NGN-GHS@o": ONE_PERCENT }, receive: { "KES-NGN@o": ONE_PERCENT } } }, admin.id);
+    return admin.id;
 };
-const send = (userId: string) => transactionService.createOGatewayPayoutTransaction("KES", {
-    reason: "bills", amount: 1_000, pin: TEST_PIN,
-    destination: { accountType: "momo", accountName: "Wanjiku Kamau", accountNumber: "0712345678", network: "M-Pesa" },
-}, userId);
+const kesPayment = (amount = 1_000) => ({
+    reason: "bills", amount, pin: TEST_PIN, toCurrency: "KES",
+    destination: { accountType: "momo", accountName: "Wanjiku Kamau", accountNumber: "0712345678", network: "M-Pesa", country: "KE" },
+});
+const send = (userId: string, amount?: number) => transactionService.createOGatewayPayoutTransaction("KES", kesPayment(amount), userId);
 
 describe("OGateway (GHS and KES mobile money)", () => {
     beforeAll(startTestDatabase);
@@ -73,6 +81,7 @@ describe("OGateway (GHS and KES mobile money)", () => {
     beforeEach(async () => {
         vi.clearAllMocks();
         providerHealthService.clear("ogateway", "send", "KES");
+        providerHealthService.clear("ogateway", "send", "GHS");
         await resetTestDatabase();
         await bootstrapLedger();
     });
@@ -122,17 +131,139 @@ describe("OGateway (GHS and KES mobile money)", () => {
         expect((await reconciliationService.runFullReconciliation()).status).toBe("clean");
     });
 
-    it("waits for funds when our KES wallet there is short, and new payments go to the backup", async () => {
+    it("keeps a 100 KES payout pending without notifying the customer, and retries after a top-up", async () => {
         await route({ "send:KES": { main: "o", backup: "y" } });
         const user = await createUser();
         await fundWallet(user.id, 50_000);
-        og.payoutMobileMoney.mockRejectedValue(new OGatewayError("Sorry, You do not have enough in your KES wallet. Your balance is KES0.00", 400));
+        og.payoutMobileMoney.mockRejectedValue(LOW_BALANCE);
 
-        const transaction: any = await send(user.id);
-        expect(transaction.status).toBe("awaiting_approval");
-        // Not refunded: it goes out once the wallet is topped up
-        expect(await walletBalance(user.id)).toBe(50_000 - 12_120);
+        const body = { ...kesPayment(100), idempotencyKey: "100-kes" };
+        await expect(transactionService.sendThroughRoute("yellowcard", body, user.id)).rejects.toMatchObject({ details: { code: "ROUTE_CHANGED", provider: "o" } });
+        expect(await walletBalance(user.id)).toBe(50_000);
+        const transaction = await transactionService.sendThroughRoute("ogateway", body, user.id);
+        expect(transaction.status).toBe("waiting_for_funds");
+        expect(await walletBalance(user.id)).toBe(50_000 - 1_212);
         expect((await providerRoutesService.table())["send:KES"]).toBe("y");
+        expect(await transactionService.sendThroughRoute("yellowcard", body, user.id)).toMatchObject({ id: transaction.id });
+        expect(notifyAdmins).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+            title: expect.stringContaining("Waiting for funds at OGateway"),
+            message: expect.stringContaining("OGateway's balance is too low"),
+            type: "liquidity.waiting",
+        }), expect.anything());
+        expect(await approvalService.list("pending")).toMatchObject([{ waitingForFunds: { provider: "o" } }]);
+        expect(await exec().select().from(notifications).where(eq(notifications.user, user.id))).toEqual([]);
+        const history = await transactionRepository.paginateHistory({ user: user.id, status: "in_progress" }, { page: 1, limit: 10 });
+        expect(history.data).toMatchObject([{ id: transaction.id, status: "waiting_for_funds" }]);
+        expect(await transactionService.pollOGatewayStatus(transaction.id)).toMatchObject({ providerStatus: "waiting_for_funds" });
+        expect(og.getPayment).not.toHaveBeenCalled();
+        await transactionService.handleOGatewayPayment({ reference_business: transaction.reference, status: "FAILED" });
+        expect((await transactionRepository.findById(transaction.id))?.status).toBe("waiting_for_funds");
+
+        og.payoutMobileMoney.mockResolvedValue({ id: "og-after-top-up", status: "INITIATED" });
+        expect(await approvalService.retryWaitingForFunds()).toEqual({ sent: 1, waiting: 0 });
+        const calls = og.payoutMobileMoney.mock.calls;
+        const attempt = calls[calls.length - 1]?.[0]?.reference;
+        expect(attempt).not.toBe(transaction.reference);
+        expect(og.payoutMobileMoney).toHaveBeenCalledTimes(2);
+        await transactionService.handleOGatewayPayment({ reference_business: attempt, status: "COMPLETED" });
+        expect((await transactionRepository.findById(transaction.id))?.status).toBe("completed");
+        expect(await walletBalance(user.id)).toBe(50_000 - 1_212);
+        expect(await exec().select().from(notifications).where(eq(notifications.user, user.id))).toEqual([]);
+        expect(notifyAdmins).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the same hold when a genuine approval encounters a provider shortage", async () => {
+        const admin = await route({ "send:KES": { main: "o" } }, 1_000);
+        const user = await createUser();
+        await fundWallet(user.id, 50_000);
+        og.payoutMobileMoney.mockRejectedValue(LOW_BALANCE);
+        const payment = await send(user.id, 100);
+        expect(payment.status).toBe("awaiting_approval");
+        expect(og.payoutMobileMoney).not.toHaveBeenCalled();
+        const [original] = await approvalService.list("pending");
+        expect(original.waitingForFunds).toBeNull();
+        expect(await approvalService.approve(original.id, admin)).toMatchObject({ outcome: "waiting" });
+        expect(await approvalService.list("pending")).toMatchObject([{ id: original.id, waitingForFunds: { provider: "o" } }]);
+        expect(await approvalService.retryWaitingForFunds()).toEqual({ sent: 0, waiting: 1 });
+        expect(notifyAdmins).toHaveBeenCalledTimes(2);
+        const notices = await exec().select().from(notifications).where(eq(notifications.user, user.id));
+        expect(notices.map((notice) => notice.type)).toEqual(["approval.waiting"]);
+    });
+
+    it("retries GHS even when the older KES hold is still short", async () => {
+        await route({ "send:KES": { main: "o" }, "send:GHS": { main: "o" } });
+        const user = await createUser();
+        await fundWallet(user.id, 50_000);
+        og.payoutMobileMoney.mockRejectedValue(LOW_BALANCE);
+        const kes = await send(user.id, 100);
+        const ghs = await transactionService.createOGatewayPayoutTransaction("GHS", {
+            ...kesPayment(100), destination: { accountName: "Ama Mensah", accountNumber: "0241234567", network: "MTN" },
+        }, user.id);
+        // Older holds can still be retried while an instance is rolling over.
+        await transactionRepository.update(kes.id, { status: "awaiting_approval" });
+        og.payoutMobileMoney.mockImplementation(async ({ currency }) => {
+            if (currency === "KES") throw LOW_BALANCE;
+            return { id: "ghs-after-top-up", status: "INITIATED" };
+        });
+        expect(await approvalService.retryWaitingForFunds()).toEqual({ sent: 1, waiting: 1 });
+        expect((await transactionRepository.findById(kes.id))?.status).toBe("waiting_for_funds");
+        expect((await transactionRepository.findById(ghs.id))?.status).toBe("processing");
+    });
+
+    it("allows a retry or a refund to claim a hold only once", async () => {
+        const admin = await route({ "send:KES": { main: "o" } });
+        const user = await createUser();
+        await fundWallet(user.id, 50_000);
+        og.payoutMobileMoney.mockRejectedValue(LOW_BALANCE);
+        const payment = await send(user.id, 100);
+        const [hold] = await approvalService.list("pending");
+        let finishPayout!: (payment: { id: string; status: string }) => void;
+        const provider = new Promise<{ id: string; status: string }>((resolve) => { finishPayout = resolve; });
+        og.payoutMobileMoney.mockReturnValue(provider);
+        const retry = approvalService.approve(hold.id, admin);
+        try {
+            await vi.waitFor(() => expect(og.payoutMobileMoney).toHaveBeenCalledTimes(2));
+            await expect(approvalService.reject(hold.id, admin, "Cancel this payout")).rejects.toMatchObject({ response_code: 409 });
+        } finally {
+            finishPayout({ id: "accepted-retry", status: "INITIATED" });
+            await expect(retry).resolves.toMatchObject({ outcome: "approved" });
+        }
+        expect((await transactionRepository.findById(payment.id))?.status).toBe("processing");
+        expect(await walletBalance(user.id)).toBe(50_000 - 1_212);
+    });
+
+    it("offers KES sends through OGateway even when YellowCard has KES sending closed", async () => {
+        await route({ "send:KES": { main: "o" } });
+        const markets = await providerRoutesService.availableMarkets({ send: [], receive: [{ currency: "KES", country: "KE" }] });
+        expect(markets.available.send).toContainEqual({ currency: "KES", country: "KE" });
+        expect(markets.viaYellowCard.send).toEqual([]);
+        expect(markets.viaYellowCard.receive).toEqual([{ currency: "KES", country: "KE" }]);
+    });
+
+    it("releases a pending payout's wallet debit once when an admin rejects it", async () => {
+        const admin = await route({ "send:KES": { main: "o" } });
+        const user = await createUser();
+        await fundWallet(user.id, 50_000);
+        og.payoutMobileMoney.mockRejectedValue(LOW_BALANCE);
+        const payment = await send(user.id, 100);
+        const [hold] = await approvalService.list("pending");
+        await expect(approvalService.reject(hold.id, admin, "Cancel this payout")).resolves.toMatchObject({ outcome: "rejected" });
+        await expect(approvalService.approve(hold.id, admin)).rejects.toMatchObject({ response_code: 409 });
+        expect((await transactionRepository.findById(payment.id))?.status).toBe("failed");
+        expect(await walletBalance(user.id)).toBe(50_000);
+        expect(og.payoutMobileMoney).toHaveBeenCalledTimes(1);
+        expect((await reconciliationService.runFullReconciliation()).status).toBe("clean");
+    });
+
+    it("leaves an ambiguous provider response for status checks instead of scheduling a second payout", async () => {
+        await route({ "send:KES": { main: "o" } });
+        const user = await createUser();
+        await fundWallet(user.id, 50_000);
+        og.payoutMobileMoney.mockRejectedValue(new OGatewayError("Insufficient balance", 503));
+        const payment = await send(user.id, 100);
+        expect(payment).toMatchObject({ status: "processing", details: { providerStatus: "unknown" } });
+        expect(await approvalService.retryWaitingForFunds()).toEqual({ sent: 0, waiting: 0 });
+        expect(og.payoutMobileMoney).toHaveBeenCalledTimes(1);
     });
 
     it("receives KES by an M-Pesa prompt and credits the naira wallet", async () => {

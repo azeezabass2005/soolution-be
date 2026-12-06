@@ -248,11 +248,16 @@ export interface GhsPayoutContext {
 
 /** A provider refusing a payout because its balance (ours with them) is too low */
 export const isLowBalanceError = (error: any): boolean => {
-    const text = [error?.ycError?.code, error?.ycError?.message, error?.response?.data?.code, error?.response?.data?.message, error?.message, error?.code]
+    const status = Number(error?.response?.status ?? error?.status);
+    if (status && (status >= 500 || status === 408 || status === 429)) return false;
+    const text = [error?.ycError?.code, error?.ycError?.message, error?.response?.data?.code, error?.response?.data?.message, error?.data?.code, error?.message, error?.code]
         .filter(Boolean).join(" ");
     // OGateway: "You do not have enough in your GHS wallet"
-    return /insufficient|not enough (funds|balance)|not have enough|low balance|balance (is )?(too )?low|InsufficientBalance|InsufficientFunds/i.test(text);
+    return /insufficient[\s_-]*(?:(?:wallet|account)[\s_-]*)?(?:funds|balance)|not enough (?:funds|balance)|not have enough (?:funds|balance|in your (?:[A-Z]{3} )?wallet)|low balance|balance (?:is )?(?:too )?low/i.test(text);
 };
+
+const isHeldPayout = (status: TransactionStatus) =>
+    status === TRANSACTION_STATUS.WAITING_FOR_FUNDS || status === TRANSACTION_STATUS.AWAITING_APPROVAL;
 
 class TransactionService {
     /** The admin's per-transaction limits for a Fincra currency, as a 400 the user can act on */
@@ -1286,29 +1291,26 @@ class TransactionService {
      * wallet), the team is told once, and it's retried until it goes or an
      * admin decides. A retry that still finds too little goes back to waiting.
      */
-    private waitForLiquidity = async (provider: "yellowcard" | "fincra" | "ogateway", kind: "yellowcard_send" | "ghs_send" | "ogateway_send", ctx: any, transaction: any, error: any) => {
-        await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.AWAITING_APPROVAL as TransactionStatus });
+    private waitForLiquidity = async (provider: Provider, kind: "yellowcard_send" | "ghs_send" | "ogateway_send", ctx: any, transaction: Transaction, details: any, error: any) => {
         const reason = String(error?.ycError?.message || error?.response?.data?.message || error?.message || "Balance too low").slice(0, 200);
-        const existing = await payoutHoldsService.openForTransaction(transaction.id);
-        if (existing) {
-            await payoutHoldsService.backToWaiting(existing.id, `Still waiting for funds at ${provider === "fincra" ? "Fincra" : provider === "ogateway" ? "OGateway" : "YellowCard"}: ${reason}`);
-        } else {
-            await payoutHoldsService.hold({
-                kind,
-                userId: transaction.user,
-                transactionId: transaction.id,
-                walletTransactionId: ctx.walletTransactionId,
-                reference: transaction.reference,
-                amountNgn: Number(ctx.totalDebit) || Number(transaction.ngnValue) || 0,
-                amount: Number(transaction.amount),
-                currency: transaction.currency,
-                recipient: ctx.destination?.accountName || ctx.accountName,
-                payload: { ctx, waitingFor: "liquidity", provider, reason },
-            });
+        const waiting = await payoutHoldsService.waitForFunds({
+            kind,
+            user: transaction.user,
+            transactionId: transaction.id,
+            walletTransactionId: ctx.walletTransactionId,
+            reference: transaction.reference,
+            amountNgn: Number(ctx.totalDebit) || Number(transaction.ngnValue) || 0,
+            amount: Number(transaction.amount),
+            currency: transaction.currency,
+            recipient: ctx.destination?.accountName || ctx.accountName,
+            payload: { ctx, waitingFor: "liquidity", provider, reason },
+        });
+        if (waiting) {
+            logger.warn("Payout waiting for provider funds", { provider, transactionId: transaction.id, reference: transaction.reference, reason });
+            providerHealthService.pause(provider, "send", transaction.currency, `Balance too low: ${reason}`);
+            return { ...waiting, details: { ...details, ...(provider === "ogateway" ? { providerStatus: "waiting_for_funds" } : {}) } };
         }
-        logger.warn("Payout waiting for provider funds", { provider, transactionId: transaction.id, reference: transaction.reference, reason });
-        // New payments in this currency go to the backup provider for a while (when the admin set one)
-        providerHealthService.pause(provider, "send", String(transaction.currency || ""), `Balance too low: ${reason}`);
+        return await transactionRepository.findViewById(transaction.id) ?? { ...transaction, details };
     };
 
     public submitYellowCardSend = async (ctx: YcSendContext, kycPerson: any, transaction: any, transactionDetails: any) => {
@@ -1382,8 +1384,7 @@ class TransactionService {
 
         // Not enough money at YellowCard: the payout waits (the user sees it in progress) instead of failing
         if (isLowBalanceError(lastError)) {
-            await this.waitForLiquidity("yellowcard", "yellowcard_send", ctx, transaction, lastError);
-            return { ...transaction, status: TRANSACTION_STATUS.AWAITING_APPROVAL, details: transactionDetails };
+            return this.waitForLiquidity("yellowcard", "yellowcard_send", ctx, transaction, transactionDetails, lastError);
         }
 
         // YellowCard rejected the payment — mark transaction as failed and REFUND wallet
@@ -1455,6 +1456,9 @@ class TransactionService {
         }
         if (transaction.detailType !== DETAIL_TYPE.YELLOWCARD) {
             throw errorResponseMessage.createError(400, "This transaction's status can't be checked here.", ErrorSeverity.MEDIUM);
+        }
+        if (isHeldPayout(transaction.status)) {
+            return { transaction: await transactionRepository.findViewById(transaction.id), ycStatus: transaction.status };
         }
 
         const detail = await transactionDetailRepository.findByTransactionId(transaction.id);
@@ -2087,7 +2091,7 @@ class TransactionService {
             walletCurrency?: string;
         },
         userId: string,
-    ) => this.createFincraPayoutTransaction('GHS', 'GH', params, userId);
+    ) => this.sendThroughRoute('fincra', { ...params, toCurrency: 'GHS' }, userId);
 
     /**
      * Send NGN → a currency Fincra pays out (GHS, and KES, UGX, TZS, XAF, XOF
@@ -2400,8 +2404,7 @@ class TransactionService {
             }
             // Not enough at Fincra: the payout waits (in progress for the user) until it's topped up
             if (isLowBalanceError(error)) {
-                await this.waitForLiquidity("fincra", "ghs_send", ctx, transaction, error);
-                return { ...transaction, status: TRANSACTION_STATUS.AWAITING_APPROVAL, details: transactionDetails };
+                return this.waitForLiquidity("fincra", "ghs_send", ctx, transaction, transactionDetails, error);
             }
             return failAndRefund(error?.message || "Payout request failed");
         }
@@ -2987,6 +2990,17 @@ class TransactionService {
 
     private static isRefusal = (error: any) => ['PROVIDER_REJECTED', 'CHANNEL_UNAVAILABLE', 'RATE_UNAVAILABLE'].includes(error?.details?.code);
 
+    /** Replays an existing payment even if its route changed after it was submitted. */
+    private async replayRoutedPayment(key: string | undefined, userId: string) {
+        if (!key) return undefined;
+        const prior = await this.idempotencyService.checkKey(key, userId);
+        if (!prior?.transactionId) return undefined;
+        const existing = await transactionRepository.findViewById(prior.transactionId);
+        if (existing?.cancelReason !== REROUTED_REASON) return existing;
+        const backup = await this.idempotencyService.checkKey(`${key}:backup`, userId);
+        return backup?.transactionId ? transactionRepository.findViewById(backup.transactionId) : undefined;
+    }
+
     /** A send in the app's one shape (YellowCard's), through one provider */
     private sendVia = (provider: Provider, currency: string, country: string, body: any, userId: string, ipAddress?: string, userAgent?: string) => {
         if (provider === 'yellowcard') return this.createYellowCardTransaction({ ...body, toCurrency: currency }, userId, ipAddress, userAgent);
@@ -3000,7 +3014,7 @@ class TransactionService {
                 accountName: String(body.destination?.accountName ?? ''),
                 accountNumber: String(body.destination?.accountNumber ?? ''),
                 ...(isBank
-                    ? { bank: body.destination?.bankCode || body.destination?.network || body.destination?.bankName, bankName: body.destination?.bankName }
+                    ? { bank: body.destination?.bankCode || body.destination?.bank || body.destination?.network || body.destination?.bankName, bankName: body.destination?.bankName }
                     : { network: body.destination?.network }),
             },
         }, userId);
@@ -3013,6 +3027,9 @@ class TransactionService {
     public sendThroughRoute = async (provider: Provider, body: any, userId: string, ipAddress?: string, userAgent?: string) => {
         const currency = String(body?.toCurrency || '').toUpperCase();
         const country = ycCountryFor(currency, body?.destination?.country) || CURRENCY_COUNTRY[currency];
+        const existing = await this.replayRoutedPayment(body?.idempotencyKey, userId);
+        if (existing) return existing;
+        await providerRoutesService.assertPrimary(provider, 'send', currency, country);
         try {
             return await this.sendVia(provider, currency, country, body, userId, ipAddress, userAgent);
         } catch (error: any) {
@@ -3051,6 +3068,9 @@ class TransactionService {
     public collectThroughRoute = async (provider: Provider, body: any, userId: string) => {
         const currency = String(body?.fromCurrency || body?.currency || '').toUpperCase();
         const country = ycCountryFor(currency, body?.sender?.country || body?.country) || undefined;
+        const existing = await this.replayRoutedPayment(body?.idempotencyKey, userId);
+        if (existing) return existing;
+        await providerRoutesService.assertPrimary(provider, 'receive', currency, country);
         try {
             return await this.collectVia(provider, currency, country, body, userId);
         } catch (error: any) {
@@ -3337,6 +3357,7 @@ class TransactionService {
         if (!detail) return false;
         const transaction = await transactionRepository.findById(detail.transactionId);
         if (!transaction) return false;
+        if (isHeldPayout(transaction.status)) return true;
 
         const status = String(data.status || '').toLowerCase();
         const succeeded = status === 'successful' || status === 'success';
@@ -3545,8 +3566,8 @@ class TransactionService {
         const cur = currency.toUpperCase();
         const country = CURRENCY_COUNTRY[cur];
         if (!OGATEWAY_WAYS[cur] || !country) throw errorResponseMessage.createError(400, `${cur} can't be sent this way`, ErrorSeverity.LOW);
-        await currencyAccessService.assertRouteOn(userId, 'send', cur);
-        await providerRoutesService.assertUses('ogateway', 'send', cur);
+        await currencyAccessService.assertRouteOn(userId, 'send', cur, country);
+        await providerRoutesService.assertUses('ogateway', 'send', cur, country);
         const { destination, idempotencyKey, pin } = params;
         if (String(destination?.accountType || 'momo').toLowerCase() === 'bank') {
             throw errorResponseMessage.createError(400, `${cur} goes to mobile money on this route. Choose mobile money.`, ErrorSeverity.LOW);
@@ -3732,13 +3753,11 @@ class TransactionService {
             return view ?? { ...transaction, status: TRANSACTION_STATUS.PROCESSING, details: transactionDetails };
         } catch (error: any) {
             if (error?.response_code) throw error;
-            // Short of funds in our wallet there: waits (in progress for the user) until it's topped up
-            if (isLowBalanceError(error)) {
-                await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'waiting_for_funds' });
-                await this.waitForLiquidity("ogateway", "ogateway_send", ctx, transaction, error);
-                return { ...transaction, status: TRANSACTION_STATUS.AWAITING_APPROVAL, details: transactionDetails };
-            }
             const status = error instanceof OGatewayError ? error.status : undefined;
+            // Short of funds in our wallet there: waits (in progress for the user) until it's topped up
+            if (status && status >= 400 && isLowBalanceError(error)) {
+                return this.waitForLiquidity("ogateway", "ogateway_send", ctx, transaction, transactionDetails, error);
+            }
             if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) return failAndRefund(error?.message || "Payout request failed");
             // No answer (network, 5xx): it may have gone through, so it isn't refunded; a person checks it
             await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'unknown' });
@@ -3774,8 +3793,8 @@ class TransactionService {
         const country = CURRENCY_COUNTRY[cur];
         if (!OGATEWAY_WAYS[cur] || !country) throw errorResponseMessage.createError(400, `${cur} can't be received this way`, ErrorSeverity.LOW);
         if (params.toCurrency && params.toCurrency !== 'NGN') throw errorResponseMessage.payloadIncorrect(`${cur} payments are credited to your NGN wallet.`);
-        await currencyAccessService.assertRouteOn(userId, 'receive', cur);
-        await providerRoutesService.assertUses('ogateway', 'receive', cur);
+        await currencyAccessService.assertRouteOn(userId, 'receive', cur, country);
+        await providerRoutesService.assertUses('ogateway', 'receive', cur, country);
         const { destination, idempotencyKey, paymentLinkId } = params;
         const topUp = params.topUp === true && !paymentLinkId;
         if (String(destination?.accountType || 'momo').toLowerCase() === 'bank') {
@@ -3884,6 +3903,7 @@ class TransactionService {
         if (!detail) return { outcome: 'ignored', note: 'no matching transaction' };
         const transaction = await transactionRepository.findById(detail.transactionId);
         if (!transaction) return { outcome: 'ignored', note: 'no matching transaction' };
+        if (isHeldPayout(transaction.status)) return { outcome: 'ignored', note: 'payout is held' };
         const outcome = ogOutcome(payment.status);
         const isSend = transaction.fromCurrency === 'NGN';
         const currency = isSend ? transaction.currency : transaction.fromCurrency;
@@ -3972,6 +3992,8 @@ class TransactionService {
 
     /** Asks OGateway how a payment stands (sweeper and the app's status check) */
     public pollOGatewayStatus = async (transactionId: string) => {
+        const view = await transactionRepository.findViewById(transactionId);
+        if (view && isHeldPayout(view.status)) return { transaction: view, providerStatus: view.status };
         const detail = await transactionDetailRepository.findByTransactionId(transactionId);
         if (!detail?.providerId) return { providerStatus: detail?.providerStatus || 'unknown' };
         const payment = await ogatewayService.getPayment(detail.providerId);
@@ -3983,6 +4005,7 @@ class TransactionService {
     public pollGhsStatus = async (transactionId: string): Promise<{ transaction?: any; providerStatus: string; message?: string }> => {
         const transaction = await transactionRepository.findById(transactionId);
         if (!transaction) return { providerStatus: "unknown", message: "Transaction not found" };
+        if (isHeldPayout(transaction.status)) return { transaction: await transactionRepository.findViewById(transactionId), providerStatus: transaction.status };
         const detail = await transactionDetailRepository.findByTransactionId(transaction.id);
         const current = async (message?: string) => {
             const view = await transactionRepository.findViewById(transactionId);

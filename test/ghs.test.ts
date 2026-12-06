@@ -65,7 +65,7 @@ import { TEST_PIN, accountBalance, bootstrapLedger, createUser, fundWallet, wall
 import reconciliationService from "../src/services/reconciliation.service";
 import { eq } from "drizzle-orm";
 import { exec } from "../src/repositories/utils";
-import { transactions } from "../src/db/schema";
+import { notifications, transactions } from "../src/db/schema";
 import { SYSTEM_ACCOUNT_CODES, fincraCashCode, fincraPayoutInflightCode } from "../src/common/constant";
 
 const fincra = fincraService as unknown as Record<string, ReturnType<typeof vi.fn>>;
@@ -227,8 +227,9 @@ describe("GHS through Fincra", () => {
             fincra.createPayout.mockRejectedValue(new FincraError("Insufficient balance", 422));
 
             const tx: any = await send(user.id);
-            expect(tx.status).toBe("awaiting_approval");
+            expect(tx.status).toBe("waiting_for_funds");
             expect(await walletBalance(user.id)).toBeLessThan(50_000);
+            expect(await exec().select().from(notifications).where(eq(notifications.user, user.id))).toEqual([]);
             const waiting = await payoutHoldsService.waitingForLiquidity();
             expect(waiting.count).toBe(1);
             expect(waiting.holds[0].payload).toMatchObject({ waitingFor: "liquidity", provider: "fincra" });

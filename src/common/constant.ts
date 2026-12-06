@@ -200,6 +200,7 @@ export const TRANSACTION_STATUS = {
     COMPLETED: "completed",
     // Over the approval limit: paid for, waiting for an admin before the provider is asked
     AWAITING_APPROVAL: "awaiting_approval",
+    WAITING_FOR_FUNDS: "waiting_for_funds",
 };
 
 export const PAYMENT_METHOD = {

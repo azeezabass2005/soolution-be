@@ -75,8 +75,10 @@ describe("provider routes (saved)", () => {
         expect((await providerRoutesService.table())["send:KES"]).toBe("y");
         providerHealthService.pause("yellowcard", "send", "KES", "Balance too low");
         expect((await providerRoutesService.table())["send:KES"]).toBe("f");
-        // Both are still accepted (a form opened before the switch goes through)
+        // Internal failover can use either configured provider. New submissions use the effective one.
         await expect(providerRoutesService.assertUses("yellowcard", "send", "KES")).resolves.toBeUndefined();
+        await expect(providerRoutesService.assertPrimary("yellowcard", "send", "KES")).rejects.toMatchObject({ details: { code: "ROUTE_CHANGED", provider: "f" } });
+        await expect(providerRoutesService.assertPrimary("fincra", "send", "KES")).resolves.toBeUndefined();
         // No backup for UGX: a short main stays the route
         providerHealthService.pause("yellowcard", "send", "UGX", "Balance too low");
         expect((await providerRoutesService.table())["send:UGX"]).toBe("y");

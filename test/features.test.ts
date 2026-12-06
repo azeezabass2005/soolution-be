@@ -14,7 +14,7 @@ vi.mock("../src/utils/notification.utils", () => ({
 
 vi.mock("../src/services/yellowcard.service", async (importOriginal) => {
     const actual = await importOriginal<typeof import("../src/services/yellowcard.service")>();
-    const market = (currency: string) => ({ currency, country: "KE" });
+    const market = (currency: string) => ({ currency, country: currency === "KES" ? "KE" : "ZA" });
     return {
         ...actual,
         default: {
@@ -119,6 +119,8 @@ describe("beta features", () => {
         expect(lists.send).toEqual([]);
         expect(lists.receive).toEqual(["KES", "ZAR"]);
         expect(lists.markets.send).toEqual([]);
+        expect(lists.available.send).not.toContain("KES");
+        expect(lists.available.receive).toContain("KES");
         expect(await gated("POST", "/protected/yellowcard", user)).toBe(true);
         expect(await gated("POST", "/protected/yellowcard/collect", user)).toBe(false);
         expect(await gated("POST", "/protected/wallet/exchange/quote", user)).toBe(false);
