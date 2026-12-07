@@ -98,6 +98,8 @@ export const users = pgTable(
         approvalExempt: boolean("approval_exempt").notNull().default(false),
         /** Sees features an admin has kept to beta users */
         betaTester: boolean("beta_tester").notNull().default(false),
+        /** Features an admin turned on for this user alone (e.g. "ghana_account"), whatever the feature's mode */
+        featureGrants: text("feature_grants").array().notNull().default(sql`'{}'::text[]`),
         /** This user's own approval limit in NGN (null = the platform's) */
         approvalThresholdNgn: decimal("approval_threshold_ngn"),
         /** Currencies a super admin turned off for this user (on top of any turned off for everyone) */

@@ -8,6 +8,7 @@ import walletTransactionRepository from "../repositories/wallet-transaction.repo
 import accountRepository from "../repositories/account.repository";
 import type { Wallet, WalletTransaction } from "../types/entities";
 import WalletTransactionService from "./wallet-transaction.service";
+import { isLowBalanceError } from "../utils/provider-errors";
 import fincraService, { FincraError } from "./fincra.service";
 import userRepository from "../repositories/user.repository";
 import { decryptIdentity } from "../utils/identity-crypto.utils";
@@ -865,7 +866,8 @@ class WalletService {
      * Asks Fincra to pay out a withdrawal whose money is already taken. If
      * Fincra refuses, the balance and journal are reversed and it throws.
      */
-    async sendWithdrawalPayout(walletTransaction: { id: string }, ctx: WithdrawalPayoutContext): Promise<void> {
+    /** "waiting": the provider's balance was too low; it waits as in progress and is retried (never refunded for that) */
+    async sendWithdrawalPayout(walletTransaction: { id: string }, ctx: WithdrawalPayoutContext): Promise<"sent" | "waiting" | void> {
         const { walletId, amount, fee, charge, bankCode, accountNumber, accountName, reference, userAccountCode, initTxGroupId } = ctx;
         const wallet = { id: walletId };
         // Fincra is called OUTSIDE the transaction — the balance is already debited.
@@ -903,6 +905,18 @@ class WalletService {
                     });
                     return;
                 }
+            }
+
+            // Our balance at Fincra is too low: the customer's withdrawal doesn't fail, it waits for a top-up
+            if (isLowBalanceError(providerError)) {
+                const reason = String(providerError?.message || "Balance too low").slice(0, 200);
+                await walletTransactionRepository.update(walletTransaction.id, { status: WALLET_TRANSACTION_STATUS.PENDING });
+                await payoutHoldsService.waitWithdrawalForFunds({
+                    userId: ctx.userId, walletTransactionId: walletTransaction.id, reference, amountNgn: charge, amount,
+                    recipient: `${accountName} (${accountNumber})`, ctx, reason,
+                });
+                logger.warn("Withdrawal waiting for funds at Fincra", { reference, reason });
+                return "waiting";
             }
 
             logger.error("Fincra payout failed, reversing balance", { reference, error: providerError?.message, fincra: providerError?.fincra });

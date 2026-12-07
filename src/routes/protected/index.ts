@@ -26,6 +26,7 @@ import adminFincraController from "../../controllers/base/protected/admin/fincra
 import adminOGatewayController from "../../controllers/base/protected/admin/ogateway.controller";
 import adminConversionsController from "../../controllers/base/protected/admin/conversions.controller";
 import adminSpotflowController from "../../controllers/base/protected/admin/spotflow.controller";
+import ghanaAccountController from "../../controllers/base/protected/ghana-account.controller";
 import adminHyperRailsController from "../../controllers/base/protected/admin/hyperrails.controller";
 import adminInsightsController from "../../controllers/base/protected/admin/insights.controller";
 import kycController from "../../controllers/base/protected/kyc.controller";
@@ -86,6 +87,7 @@ protectedRouter.use(`${path}/banks`, bankController);
 protectedRouter.use(`${path}/notifications`, notificationsController);
 protectedRouter.use(`${path}/support`, supportController);
 protectedRouter.use(`${path}/features`, featuresController);
+protectedRouter.use(`${path}/ghana-account`, ghanaAccountController);
 
 // Admin routes: each controller checks the permission it needs (RoleMiddleware.can / isAdmin = super admin)
 protectedRouter.use(`${path}/admin/ledger`, adminLedgerController);

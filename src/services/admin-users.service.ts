@@ -1,5 +1,5 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { accounts, auditLogs, fxConversions, kycApplications, payoutHolds, transactions, users, walletTransactions, wallets } from "../db/schema";
+import { accounts, auditLogs, fxConversions, kycApplications, payoutHolds, transactions, users, walletTransactions, wallets, receiveAccounts } from "../db/schema";
 import { withTransaction } from "../db/transaction";
 import { ROLE_MAP } from "../common/constant";
 import { IN_PROGRESS_STATUSES } from "./dashboard.service";
@@ -251,6 +251,12 @@ class AdminUsersService {
             .where(and(eq(transactions.user, userId), inArray(transactions.status, IN_PROGRESS_STATUSES)));
         if (Number(busy?.n) > 0) {
             throw errorResponseMessage.createError(409, "This user has payments still in progress. Wait for them to finish (or fail) before deleting the account.", ErrorSeverity.LOW, { code: "HAS_PENDING" });
+        }
+
+        // Payers may still send money to their account number: it must keep reaching someone
+        const [hasAccount] = await exec().select({ id: receiveAccounts.id }).from(receiveAccounts).where(eq(receiveAccounts.user, userId)).limit(1);
+        if (hasAccount) {
+            throw errorResponseMessage.createError(409, "This user has a Ghana bank account number with us. Payments to it would have nowhere to go, so the account can't be deleted.", ErrorSeverity.LOW, { code: "HAS_RECEIVE_ACCOUNT" });
         }
 
         const walletIds = userWallets.map((w) => w.id);

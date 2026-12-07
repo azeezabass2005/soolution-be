@@ -1,0 +1,273 @@
+import { and, desc, eq, sql } from "drizzle-orm";
+import { accountNameRequests, receiveAccounts, users } from "../db/schema";
+import { exec, isUuid } from "../repositories/utils";
+import { withTransaction } from "../db/transaction";
+import userRepository from "../repositories/user.repository";
+import spotflowService from "./spotflow.service";
+import featuresService from "./features.service";
+import platformSettingsService from "./platform-settings.service";
+import inboxService from "./inbox.service";
+import NotificationService from "../utils/notification.utils";
+import { applyFeeRule } from "../common/pricing";
+import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
+import config from "../config/env.config";
+import logger from "../utils/logger.utils";
+
+export const GHANA_ACCOUNT_FEATURE = "ghana_account";
+const PROVIDER = "spotflow";
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+export type ReceiveAccount = typeof receiveAccounts.$inferSelect;
+type Who = { id: string; role?: number; betaTester?: boolean | null; featureGrants?: string[] | null; firstName?: string | null; lastName?: string | null };
+
+/** Letters (any language), spaces and the usual business punctuation; 3 to 60 characters */
+export function cleanAccountName(raw: unknown): string {
+    const name = String(raw ?? "").replace(/\s+/g, " ").trim();
+    if (name.length < 3) throw errorResponseMessage.payloadIncorrect("Enter the name for the account (at least 3 characters)");
+    if (name.length > 60) throw errorResponseMessage.payloadIncorrect("The account name can be at most 60 characters");
+    if (!/^[\p{L}\p{N} .,&'()-]+$/u.test(name)) throw errorResponseMessage.payloadIncorrect("Use letters, numbers, spaces and . , & ' ( ) - only in the account name");
+    return name;
+}
+
+/** What the customer sees of an account (no provider details) */
+const view = (a: ReceiveAccount) => ({
+    id: a.id,
+    currency: a.currency,
+    accountNumber: a.accountNumber,
+    accountName: a.accountName,
+    bankName: a.bankName,
+    createdAt: a.createdAt,
+});
+
+/**
+ * A customer's own Ghana account number (a permanent account at Spotflow).
+ * Payers transfer cedis to it from any Ghanaian bank; the customer's naira
+ * wallet is credited at the admin's rate less the fee (transaction.service
+ * handleGhanaAccountCredit). Only for beta users and the users an admin turns
+ * it on for. The name is set once; changing it is a request an admin decides,
+ * and an approved change opens a new account (the provider can't rename one).
+ */
+class GhanaAccountService {
+    private notifications = new NotificationService();
+
+    /** The account paid into, whoever it belongs to now (any status) */
+    async byProviderAccount(providerAccountId: string): Promise<ReceiveAccount | undefined> {
+        if (!providerAccountId) return undefined;
+        const [row] = await exec().select().from(receiveAccounts)
+            .where(and(eq(receiveAccounts.provider, PROVIDER), eq(receiveAccounts.providerAccountId, providerAccountId))).limit(1);
+        return row;
+    }
+
+    async activeFor(userId: string): Promise<ReceiveAccount | undefined> {
+        const [row] = await exec().select().from(receiveAccounts)
+            .where(and(eq(receiveAccounts.user, userId), eq(receiveAccounts.currency, "GHS"), eq(receiveAccounts.status, "active"))).limit(1);
+        return row;
+    }
+
+    /** The naira one payment of `ghs` cedis brings in, at today's settings */
+    async price(ghs: number) {
+        const { ghanaAccount } = await platformSettingsService.getOperations();
+        const grossNgn = r2(ghs * ghanaAccount.rate);
+        const feeNgn = applyFeeRule(ghanaAccount.fee, grossNgn);
+        return { rate: ghanaAccount.rate, grossNgn, feeNgn, netNgn: r2(grossNgn - feeNgn), fee: ghanaAccount.fee };
+    }
+
+    /** For the customer's page */
+    async status(user: Who) {
+        const [allowed, ops, account] = await Promise.all([
+            featuresService.has(GHANA_ACCOUNT_FEATURE, user),
+            platformSettingsService.getOperations(),
+            this.activeFor(user.id),
+        ]);
+        if (!allowed && !account) return { allowed: false as const };
+        const [pending] = account
+            ? await exec().select().from(accountNameRequests)
+                .where(eq(accountNameRequests.account, account.id)).orderBy(desc(accountNameRequests.createdAt)).limit(1)
+            : [];
+        return {
+            allowed,
+            /** New accounts can be opened right now */
+            available: spotflowService.staticAccountsAvailable && ops.ghanaAccount.rate > 0,
+            account: account ? view(account) : null,
+            rate: ops.ghanaAccount.rate || null,
+            fee: ops.ghanaAccount.fee,
+            nameRequest: pending ? { id: pending.id, requestedName: pending.requestedName, reason: pending.reason, status: pending.status, note: pending.note, createdAt: pending.createdAt, decidedAt: pending.decidedAt } : null,
+            suggestedName: `${user.firstName ?? ""} ${user.lastName ?? ""}`.replace(/\s+/g, " ").trim(),
+        };
+    }
+
+    private assertCanOpen = async () => {
+        const { ghanaAccount } = await platformSettingsService.getOperations();
+        if (!spotflowService.staticAccountsAvailable || !(ghanaAccount.rate > 0)) {
+            throw errorResponseMessage.createError(503, "Ghana account numbers aren't available right now. Please try again later.", ErrorSeverity.LOW, { code: "GHANA_ACCOUNT_UNAVAILABLE" });
+        }
+    };
+
+    /** Opens the provider's account for `name` and returns what it gave */
+    private async openAtProvider(name: string) {
+        const account: any = await spotflowService.createStaticAccount("GHS", name);
+        const providerAccountId = String(account?.id || "");
+        const accountNumber = String(account?.accountNumber || account?.accountDetails?.accountNumber || "");
+        if (!providerAccountId || !accountNumber) throw new Error("No account was returned");
+        return {
+            providerAccountId,
+            accountNumber,
+            accountName: String(account?.accountDetails?.accountName || account?.accountName || name),
+            bankName: String(account?.accountDetails?.bankName || account?.bankName || "") || null,
+            raw: account,
+        };
+    }
+
+    /** The customer opens their account with the name they chose */
+    async create(user: Who, rawName: unknown) {
+        await featuresService.assert(GHANA_ACCOUNT_FEATURE, user);
+        const name = cleanAccountName(rawName);
+        await this.assertCanOpen();
+        if (await this.activeFor(user.id)) throw errorResponseMessage.createError(409, "You already have a Ghana account number.", ErrorSeverity.LOW);
+        let opened: Awaited<ReturnType<GhanaAccountService["openAtProvider"]>>;
+        try {
+            opened = await this.openAtProvider(name);
+        } catch (error: any) {
+            logger.error("Ghana account could not be opened", { userId: user.id, error: error?.message });
+            throw errorResponseMessage.createError(503, "We couldn't create your account number right now. Please try again in a few minutes.", ErrorSeverity.HIGH);
+        }
+        try {
+            const [row] = await exec().insert(receiveAccounts).values({
+                user: user.id, currency: "GHS", provider: PROVIDER, providerAccountId: opened.providerAccountId,
+                accountNumber: opened.accountNumber, accountName: opened.accountName, bankName: opened.bankName,
+            }).returning();
+            logger.info("Ghana account opened", { userId: user.id, accountId: row.id });
+            return view(row);
+        } catch (error: any) {
+            // Two taps at once: the provider made a second account we can't keep track of
+            logger.error("CRITICAL: Ghana account opened at the provider but not saved", { userId: user.id, providerAccountId: opened.providerAccountId, accountNumber: opened.accountNumber, error: error?.message });
+            const existing = await this.activeFor(user.id);
+            if (existing) return view(existing);
+            throw error;
+        }
+    }
+
+    /** The customer asks for a new name, saying why */
+    async requestNameChange(user: Who, rawName: unknown, rawReason: unknown) {
+        const account = await this.activeFor(user.id);
+        if (!account) throw errorResponseMessage.resourceNotFound("Account");
+        const name = cleanAccountName(rawName);
+        const reason = String(rawReason ?? "").replace(/\s+/g, " ").trim();
+        if (reason.length < 5) throw errorResponseMessage.payloadIncorrect("Tell us why you want to change the name");
+        if (reason.length > 500) throw errorResponseMessage.payloadIncorrect("Keep the reason under 500 characters");
+        if (name.toLowerCase() === account.accountName.toLowerCase()) throw errorResponseMessage.payloadIncorrect("That's already the account's name");
+        try {
+            const [row] = await exec().insert(accountNameRequests).values({
+                user: user.id, account: account.id, currentName: account.accountName, requestedName: name, reason,
+            }).returning();
+            Promise.resolve().then(() => this.notifications.notifyAdmins(config.ADMIN_EMAILS, {
+                title: "Account name change requested",
+                message: `A customer asked to rename their Ghana account "${account.accountName}" to "${name}". Reason: ${reason}`,
+                type: "account.name_request",
+                permission: "users.account_controls",
+                actionUrl: `${config.FRONTEND_URL}/dashboard/admin/platform-controls`,
+                buttonText: "Review it",
+            } as any, config.ADMIN_PHONE_NUMBERS)).catch(() => undefined);
+            return { id: row.id, requestedName: row.requestedName, reason: row.reason, status: row.status, createdAt: row.createdAt };
+        } catch (error: any) {
+            if (String(error?.cause?.code ?? error?.code) === "23505") throw errorResponseMessage.createError(409, "You already have a name change waiting for review.", ErrorSeverity.LOW);
+            throw error;
+        }
+    }
+
+    // ─────────────── Admin ───────────────
+
+    async overview() {
+        const accounts = await exec().select({ account: receiveAccounts, email: users.email, firstName: users.firstName, lastName: users.lastName })
+            .from(receiveAccounts).innerJoin(users, eq(users.id, receiveAccounts.user))
+            .orderBy(desc(receiveAccounts.createdAt)).limit(500);
+        const requests = await exec().select({ request: accountNameRequests, email: users.email })
+            .from(accountNameRequests).innerJoin(users, eq(users.id, accountNameRequests.user))
+            .orderBy(desc(accountNameRequests.createdAt)).limit(100);
+        const granted = await exec().select({ id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName })
+            .from(users).where(sql`${GHANA_ACCOUNT_FEATURE} = any(${users.featureGrants})`).orderBy(users.email);
+        const mode = (await featuresService.modes())[GHANA_ACCOUNT_FEATURE];
+        const name = (u: { firstName: string | null; lastName: string | null }) => [u.firstName, u.lastName].filter(Boolean).join(" ");
+        return {
+            mode,
+            available: spotflowService.staticAccountsAvailable,
+            users: granted.map((u) => ({ id: u.id, email: u.email, name: name(u) })),
+            accounts: accounts.map((r) => ({ ...view(r.account), status: r.account.status, user: { id: r.account.user, email: r.email, name: name(r) } })),
+            requests: requests.map((r) => ({ ...r.request, email: r.email })),
+        };
+    }
+
+    /** Turns the account on (or off) for one user, found by email */
+    async grant(email: unknown, on: boolean, by: string) {
+        const user = await userRepository.findByEmail(String(email ?? "").trim());
+        if (!user) throw errorResponseMessage.createError(404, "No user has that email", ErrorSeverity.LOW);
+        await exec().update(users).set({
+            featureGrants: on
+                ? sql`array(select distinct unnest(array_append(${users.featureGrants}, ${GHANA_ACCOUNT_FEATURE})))`
+                : sql`array_remove(${users.featureGrants}, ${GHANA_ACCOUNT_FEATURE})`,
+        }).where(eq(users.id, user.id));
+        logger.info("Ghana account access changed", { userId: user.id, on, by });
+        if (on) {
+            await inboxService.toUser(user.id, {
+                type: "feature.ghana_account",
+                title: "You can now get a Ghana account number",
+                body: "Payers in Ghana can send cedis to your own account number, and it lands in your naira wallet.",
+                link: "/dashboard/user/ghana-account",
+            }).catch(() => undefined);
+        }
+        return { id: user.id, email: user.email, on };
+    }
+
+    /** Approve (a new account with the new name replaces the old) or reject (with a note the customer sees) */
+    async decide(requestId: string, approve: boolean, by: string, rawNote?: unknown) {
+        if (!isUuid(requestId)) throw errorResponseMessage.resourceNotFound("Request");
+        const note = String(rawNote ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+        if (!approve && note.length < 3) throw errorResponseMessage.payloadIncorrect("Say why it's rejected (the customer sees it)");
+        // Claim it first so two admins can't both act
+        const [request] = await exec().update(accountNameRequests)
+            .set({ status: approve ? "approved" : "rejected", decidedBy: by, decidedAt: new Date(), note: note || null, updatedAt: new Date() })
+            .where(and(eq(accountNameRequests.id, requestId), eq(accountNameRequests.status, "pending"))).returning();
+        if (!request) throw errorResponseMessage.createError(409, "Someone has already decided this one.", ErrorSeverity.LOW);
+
+        if (!approve) {
+            await inboxService.toUser(request.user, {
+                type: "account.name_rejected",
+                title: "Your account name change wasn't approved",
+                body: `We kept "${request.currentName}". ${note}`,
+                link: "/dashboard/user/ghana-account",
+            }).catch(() => undefined);
+            return { request };
+        }
+
+        let opened: Awaited<ReturnType<GhanaAccountService["openAtProvider"]>>;
+        try {
+            await this.assertCanOpen();
+            opened = await this.openAtProvider(request.requestedName);
+        } catch (error: any) {
+            // Back to pending so it can be approved again
+            await exec().update(accountNameRequests).set({ status: "pending", decidedBy: null, decidedAt: null, note: null }).where(eq(accountNameRequests.id, request.id));
+            logger.error("Renamed Ghana account could not be opened", { requestId, error: error?.message });
+            throw errorResponseMessage.createError(503, `The new account couldn't be created: ${error?.message ?? "no answer"}. The request is still pending; try again.`, ErrorSeverity.HIGH);
+        }
+        const account = await withTransaction(async (tx) => {
+            const [old] = await tx.update(receiveAccounts).set({ status: "replaced", updatedAt: new Date() })
+                .where(and(eq(receiveAccounts.id, request.account), eq(receiveAccounts.status, "active"))).returning();
+            const [created] = await tx.insert(receiveAccounts).values({
+                user: request.user, currency: "GHS", provider: PROVIDER, providerAccountId: opened.providerAccountId,
+                accountNumber: opened.accountNumber, accountName: opened.accountName, bankName: opened.bankName,
+            }).returning();
+            if (old) await tx.update(receiveAccounts).set({ replacedBy: created.id }).where(eq(receiveAccounts.id, old.id));
+            return created;
+        });
+        logger.info("Ghana account renamed (new account)", { requestId, userId: request.user, accountId: account.id, by });
+        await inboxService.toUser(request.user, {
+            type: "account.name_approved",
+            title: "Your account has its new name",
+            body: `Your account is now "${account.accountName}" with a new account number, ${account.accountNumber}. Give payers the new number; money sent to the old one still reaches you.`,
+            link: "/dashboard/user/ghana-account",
+        }).catch(() => undefined);
+        return { request, account: view(account) };
+    }
+}
+
+export default new GhanaAccountService();

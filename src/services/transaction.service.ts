@@ -106,7 +106,9 @@ import providerRoutesService from "./provider-routes.service";
 import providerHealthService from "./provider-health.service";
 import inboxService from "./inbox.service";
 import payoutHoldsService from "./payout-holds.service";
-import { limitProblem } from "../common/pricing";
+import { applyFeeRule, limitProblem } from "../common/pricing";
+import ghanaAccountService, { GHANA_ACCOUNT_FEATURE, type ReceiveAccount } from "./ghana-account.service";
+import featuresService from "./features.service";
 
 
 
@@ -246,15 +248,8 @@ export interface GhsPayoutContext {
     country?: string;
 }
 
-/** A provider refusing a payout because its balance (ours with them) is too low */
-export const isLowBalanceError = (error: any): boolean => {
-    const status = Number(error?.response?.status ?? error?.status);
-    if (status && (status >= 500 || status === 408 || status === 429)) return false;
-    const text = [error?.ycError?.code, error?.ycError?.message, error?.response?.data?.code, error?.response?.data?.message, error?.data?.code, error?.message, error?.code]
-        .filter(Boolean).join(" ");
-    // OGateway: "You do not have enough in your GHS wallet"
-    return /insufficient[\s_-]*(?:(?:wallet|account)[\s_-]*)?(?:funds|balance)|not enough (?:funds|balance)|not have enough (?:funds|balance|in your (?:[A-Z]{3} )?wallet)|low balance|balance (?:is )?(?:too )?low/i.test(text);
-};
+export { isLowBalanceError } from "../utils/provider-errors";
+import { isLowBalanceError } from "../utils/provider-errors";
 
 const isHeldPayout = (status: TransactionStatus) =>
     status === TRANSACTION_STATUS.WAITING_FOR_FUNDS || status === TRANSACTION_STATUS.AWAITING_APPROVAL;
@@ -3274,6 +3269,9 @@ class TransactionService {
         const spotflowReference = String(data?.spotflowReference || data?.spotflow_reference || data?.reference || '');
 
         if (!accountId || type !== 'credit') return { outcome: 'ignored', note: 'not a credit to an account' };
+        // A customer's own Ghana account number (every payment into it is a new receive)
+        const ownAccount = await ghanaAccountService.byProviderAccount(accountId);
+        if (ownAccount) return this.handleGhanaAccountCredit(ownAccount, data);
         const detail = await transactionDetailRepository.findByProviderId(accountId, DETAIL_TYPE.SPOTFLOW);
         // A credit to some other account (the main account, a lab account): not ours to handle
         if (!detail) return { outcome: 'ignored', note: 'no transaction for this account' };
@@ -3327,6 +3325,126 @@ class TransactionService {
         if (!credited) return { outcome: 'ignored', note: 'already credited' };
         logger.info("Wallet credited from GHS account", { userId: transaction.user, transactionId: transaction.id, ghsAmount: transaction.amount });
         // The user hears about it from the notifier (user-notices.service), once
+        return { outcome: 'credited' };
+    };
+
+    /**
+     * Cedis paid into a customer's own Ghana account number: a new receive in
+     * their history, credited to their naira wallet at the admin's Ghana
+     * account rate less its fee. Spotflow's reference is the transaction's
+     * provider reference (unique), so a retried webhook credits once. Money is
+     * credited even if the customer has since lost access to the feature (it
+     * arrived for them); the team is told when that happens.
+     */
+    public handleGhanaAccountCredit = async (account: ReceiveAccount, data: any): Promise<{ outcome: 'credited' | 'ignored'; note?: string }> => {
+        const status = String(data?.status || '').toLowerCase();
+        const currency = String(data?.currency || '').toUpperCase();
+        const paid = Math.round(Number(data?.amount) * 100) / 100;
+        const spotflowReference = String(data?.spotflowReference || data?.spotflow_reference || data?.reference || data?.id || '');
+        const sender = data?.sender || data?.metadata?.sender || {};
+        const senderName = String(sender.account_name || sender.accountName || '').replace(/\s+/g, ' ').trim();
+        const senderBank = String(sender.bank_name || sender.bankName || '').trim();
+        const senderAccount = String(sender.account_number || sender.accountNumber || '').trim();
+
+        if (status !== 'successful' && status !== 'success') return { outcome: 'ignored', note: `credit status ${status}` };
+        if (!spotflowReference) {
+            logger.error("CRITICAL: Ghana account credit without a reference; not credited, reconcile manually", { accountId: account.id, data });
+            return { outcome: 'ignored', note: 'no reference' };
+        }
+        const providerReference = `SFA:${spotflowReference}`;
+        if (await transactionDetailRepository.findByProviderReference(providerReference)) return { outcome: 'ignored', note: 'already credited' };
+
+        const alert = (title: string, message: string) => Promise.resolve().then(() => this.notificationService.notifyAdmins(config.ADMIN_EMAILS, {
+            title, message, type: 'reconciliation.alert', permission: 'technical',
+            actionUrl: `${config.FRONTEND_URL}/dashboard/admin/reconciliation`,
+        } as any, config.ADMIN_PHONE_NUMBERS)).catch(() => undefined);
+
+        if (currency !== 'GHS' || !(paid > 0)) {
+            logger.error("CRITICAL: Ghana account credit in an unexpected currency or amount; not credited", { accountId: account.id, currency, paid, spotflowReference });
+            alert('Ghana account payment not credited', `${account.accountNumber} (${account.accountName}) received ${currency} ${paid} (${spotflowReference}). It wasn't credited automatically; please credit it by hand.`);
+            return { outcome: 'ignored', note: 'unexpected currency or amount' };
+        }
+
+        let price = await ghanaAccountService.price(paid);
+        let rateNote: string | null = null;
+        if (!(price.rate > 0)) {
+            // No rate set (it was cleared after the account opened): the live GHS receive rate, and the team is told
+            const live = await ghsRateService.price('receive', paid);
+            const grossNgn = Math.round(paid * live.userRate * 100) / 100;
+            const feeNgn = applyFeeRule(price.fee, grossNgn);
+            price = { ...price, rate: live.userRate, grossNgn, feeNgn, netNgn: Math.round((grossNgn - feeNgn) * 100) / 100 };
+            rateNote = `No Ghana account rate is set, so the live rate (₦${live.userRate}) was used.`;
+        }
+        if (!(price.netNgn > 0)) {
+            logger.error("CRITICAL: Ghana account credit is nothing after the fee; not credited", { accountId: account.id, paid, price, spotflowReference });
+            alert('Ghana account payment not credited', `${account.accountNumber} received GHS ${paid} (${spotflowReference}), which is ₦0 after the fee. Nothing was credited; please check the fee and credit it by hand.`);
+            return { outcome: 'ignored', note: 'nothing after the fee' };
+        }
+
+        const wallet = await this.walletService.getOrCreateWallet(account.user);
+        const reference = this.generateGhsReference();
+        let created: { transaction: Transaction } | null = null;
+        try {
+            created = await withTransaction(async (tx) => {
+                const transaction = await transactionRepository.create({
+                    ngnValue: price.grossNgn,
+                    user: account.user,
+                    reference,
+                    amount: paid,
+                    fromCurrency: 'GHS',
+                    currency: 'NGN',
+                    detailType: DETAIL_TYPE.SPOTFLOW as DetailType,
+                    // Paid already: it's recorded as in progress and completed in the same step
+                    status: TRANSACTION_STATUS.PROCESSING,
+                    initiatedAt: new Date(),
+                    lockedRate: price.rate,
+                    lockedRateFromCurrency: 'GHS',
+                    lockedRateToCurrency: 'NGN',
+                    lockedRateAt: new Date(),
+                    // Who paid, as their bank gave it (shown on the receive in the customer's history)
+                    ...(senderName ? { payer: { name: senderName } } : {}),
+                }, tx);
+                const detail = await transactionDetailRepository.create({
+                    transactionId: transaction.id,
+                    type: DETAIL_TYPE.SPOTFLOW as DetailType,
+                    providerReference,
+                    providerStatus: 'successful',
+                    providerPayload: { lastCredit: data, receivedAt: new Date().toISOString(), receiveAccountId: account.id, paidInto: { accountNumber: account.accountNumber, accountName: account.accountName }, sender: { name: senderName || null, bank: senderBank || null, account: senderAccount ? `••••${senderAccount.slice(-4)}` : null }, ...(rateNote ? { rateNote } : {}) },
+                    fromAmount: price.netNgn,
+                    feeAmount: price.feeNgn,
+                    institutionType: 'bank',
+                    country: 'GH',
+                    // Who paid (the customer sees it as the payer); the account paid into is in the payload
+                    ...(senderName ? { accountName: senderName } : {}),
+                    ...(senderBank ? { bankName: senderBank } : {}),
+                }, tx);
+                if (!(await this.claimStatus(transaction, TRANSACTION_STATUS.COMPLETED as TransactionStatus, { completedAt: new Date() }, tx))) throw new Error('could not complete');
+                await this.creditWalletFromGhsCollection(transaction, detail, wallet.id, tx, {
+                    cash: spotflowCashCode('GHS'),
+                    source: JOURNAL_SOURCE.SPOTFLOW_COLLECT,
+                    provider: WEBHOOK_PROVIDER.SPOTFLOW,
+                });
+                return { transaction };
+            });
+        } catch (error: any) {
+            // A retried webhook racing the first: the unique reference stopped the second credit
+            if (String(error?.cause?.code ?? error?.code) === '23505' && await transactionDetailRepository.findByProviderReference(providerReference)) {
+                return { outcome: 'ignored', note: 'already credited' };
+            }
+            throw error;
+        }
+        logger.info("Wallet credited from a Ghana account", { userId: account.user, transactionId: created?.transaction.id, ghs: paid, ngn: price.netNgn });
+
+        const owner = await userRepository.findById(account.user);
+        const stillAllowed = owner ? await featuresService.has(GHANA_ACCOUNT_FEATURE, owner) : false;
+        if (rateNote || account.status !== 'active' || !stillAllowed) {
+            const why = [
+                rateNote,
+                account.status !== 'active' ? 'It was paid into an account that was replaced after a name change.' : null,
+                !stillAllowed ? "The customer no longer has the Ghana account feature turned on." : null,
+            ].filter(Boolean).join(' ');
+            alert('Ghana account payment: please check', `${reference}: GHS ${paid} into ${account.accountNumber} (${account.accountName}) was credited as ₦${price.netNgn.toLocaleString('en-US')}. ${why}`);
+        }
         return { outcome: 'credited' };
     };
 

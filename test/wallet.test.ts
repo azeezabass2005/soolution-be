@@ -291,6 +291,33 @@ describe("WalletService", () => {
             expect((await reconciliationService.runFullReconciliation()).status).toBe("clean");
         });
 
+        it("never fails a withdrawal because our Fincra balance is low: it waits in progress, then goes out once topped up", async () => {
+            const { default: approvalService } = await import("../src/services/approval.service");
+            const user = await createUser();
+            await fundWallet(user.id, 10_000);
+            fincra.createPayout.mockRejectedValue(new FincraError("Insufficient balance", 400));
+
+            const withdrawal = await walletService.initiateWithdrawal(user.id, 2000, "058", "0123456789", "Ada", TEST_PIN);
+            expect(withdrawal.status).toBe("pending");
+            expect(await walletBalance(user.id)).toBe(8000);
+            expect((await walletTransactionRepository.findById(withdrawal.id))?.status).toBe("pending");
+            // The status check leaves it alone
+            expect((await walletService.verifyAndUpdateTransfer(user.id, withdrawal.id)).message).toBe("Waiting for approval");
+            const [hold] = await approvalService.list("pending");
+            expect(hold).toMatchObject({ kind: "withdrawal", reference: withdrawal.reference, waitingForFunds: { reason: "Insufficient balance" } });
+
+            // Still too low on the automatic retry: stays waiting
+            expect(await approvalService.retryWaitingForFunds()).toEqual({ sent: 0, waiting: 1 });
+            expect(await approvalService.list("pending")).toHaveLength(1);
+
+            // Topped up: it goes out
+            fincra.createPayout.mockResolvedValue({ reference: "FP_W", status: "processing" });
+            expect(await approvalService.retryWaitingForFunds()).toEqual({ sent: 1, waiting: 0 });
+            expect((await walletTransactionRepository.findById(withdrawal.id))?.status).toBe("processing");
+            expect(await approvalService.list("pending")).toHaveLength(0);
+            expect(await walletBalance(user.id)).toBe(8000);
+        });
+
         it("keeps the debit when Fincra times out but has the payout", async () => {
             const user = await createUser();
             await fundWallet(user.id, 10_000);

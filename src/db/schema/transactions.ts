@@ -340,3 +340,55 @@ export const knownAccounts = pgTable(
     },
     (t) => [uniqueIndex("known_accounts_number_key").on(t.currency, t.kind, t.accountNumber)]
 );
+
+/**
+ * A customer's own bank account number to be paid into (a Ghana account at
+ * Spotflow, for now). Money paid in is converted to naira and credited to
+ * their wallet. Renaming isn't possible at the provider, so an approved name
+ * change replaces the account (the old one stays linked: a late payment to it
+ * still reaches the same customer).
+ */
+export const receiveAccounts = pgTable(
+    "receive_accounts",
+    {
+        id: id(),
+        user: uuid("user_id").notNull().references(() => users.id, { onDelete: "restrict" }),
+        currency: text("currency").notNull(),
+        provider: text("provider").notNull(),
+        /** The provider's id for the account (what its webhooks name) */
+        providerAccountId: text("provider_account_id").notNull(),
+        accountNumber: text("account_number").notNull(),
+        accountName: text("account_name").notNull(),
+        bankName: text("bank_name"),
+        status: text("status").$type<"active" | "replaced">().notNull().default("active"),
+        replacedBy: uuid("replaced_by"),
+        ...timestamps(),
+    },
+    (t) => [
+        uniqueIndex("receive_accounts_provider_account_key").on(t.provider, t.providerAccountId),
+        uniqueIndex("receive_accounts_active_key").on(t.user, t.currency).where(sql`${t.status} = 'active'`),
+    ]
+);
+
+/** A customer asking for their account's name to be changed, and why; an admin decides */
+export const accountNameRequests = pgTable(
+    "account_name_requests",
+    {
+        id: id(),
+        user: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+        account: uuid("account_id").notNull().references(() => receiveAccounts.id, { onDelete: "cascade" }),
+        currentName: text("current_name").notNull(),
+        requestedName: text("requested_name").notNull(),
+        reason: text("reason").notNull(),
+        status: text("status").$type<"pending" | "approved" | "rejected">().notNull().default("pending"),
+        decidedBy: uuid("decided_by").references(() => users.id, { onDelete: "set null" }),
+        decidedAt: timestamptz("decided_at"),
+        /** Why it was rejected (the customer sees it) */
+        note: text("note"),
+        ...timestamps(),
+    },
+    (t) => [
+        uniqueIndex("account_name_requests_pending_key").on(t.account).where(sql`${t.status} = 'pending'`),
+        index("account_name_requests_status_idx").on(t.status, t.createdAt),
+    ]
+);

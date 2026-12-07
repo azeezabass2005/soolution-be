@@ -260,6 +260,13 @@
       "when": 1796587930477,
       "tag": "0036_money_movement",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796633327721,
+      "tag": "0037_ghana_accounts",
+      "breakpoints": true
     }
   ]
 }

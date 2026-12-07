@@ -43,6 +43,13 @@ export const FEATURES: FeatureDef[] = [
         defaultMode: "off",
     },
     {
+        key: "ghana_account",
+        label: "Ghana bank account",
+        description: "The user's own Ghana account number; money paid in lands in their naira wallet. Beta users only, plus anyone you turn it on for below.",
+        routes: [{ method: "POST", path: /^\/ghana-account(\/name-requests)?\/?$/ }],
+        defaultMode: "beta",
+    },
+    {
         key: "marketplace",
         label: "Marketplace",
         description: "The Marketplace page in the user's menu.",

@@ -84,8 +84,8 @@ class ApprovalService {
         const { transactions, wallets } = await this.services();
         const ctx = hold.payload.ctx;
         if (hold.kind === "withdrawal") {
-            await wallets.sendWithdrawalPayout({ id: hold.walletTransactionId! }, ctx);
-            return;
+            const outcome = await wallets.sendWithdrawalPayout({ id: hold.walletTransactionId! }, ctx);
+            return outcome === "waiting" ? { status: TRANSACTION_STATUS.WAITING_FOR_FUNDS } as any : undefined;
         }
         const [details, kycPerson] = await Promise.all([
             transactionDetailRepository.findByTransactionId(hold.transactionId!),

@@ -8,7 +8,7 @@ import { ROLE_MAP } from "../common/constant";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
 import logger from "../utils/logger.utils";
 
-type Who = { id?: string; role?: number; betaTester?: boolean | null };
+type Who = { id?: string; role?: number; betaTester?: boolean | null; featureGrants?: string[] | null };
 
 /**
  * Which features a user gets: "on" for everyone, "beta" for beta users only,
@@ -20,8 +20,10 @@ class FeaturesService {
         return Object.fromEntries(FEATURES.map((f) => [f.key, features[f.key] ?? f.defaultMode ?? "on"]));
     }
 
-    allows(mode: FeatureMode, user: Who) {
+    /** `key`: a feature an admin can also turn on for one user (whatever its mode, unless off) */
+    allows(mode: FeatureMode, user: Who, key?: string) {
         if (user.role === ROLE_MAP.ADMIN) return true;
+        if (mode !== "off" && key && (user.featureGrants ?? []).includes(key)) return true;
         return mode === "on" || (mode === "beta" && !!user.betaTester);
     }
 
@@ -29,7 +31,7 @@ class FeaturesService {
         const modes = await this.modes();
         return {
             beta: !!user.betaTester,
-            features: Object.fromEntries(Object.entries(modes).map(([key, mode]) => [key, this.allows(mode, user)])),
+            features: Object.fromEntries(Object.entries(modes).map(([key, mode]) => [key, this.allows(mode, user, key)])),
             /** Features this user has only because they're a beta user */
             betaFeatures: Object.entries(modes).filter(([, m]) => m === "beta").map(([k]) => k),
         };
@@ -38,14 +40,14 @@ class FeaturesService {
     /** Throws when `key` isn't available to the user */
     async assert(key: string, user: Who) {
         const mode = (await this.modes())[key] ?? "on";
-        if (this.allows(mode, user)) return;
+        if (this.allows(mode, user, key)) return;
         const label = FEATURES.find((f) => f.key === key)?.label ?? "This feature";
         throw errorResponseMessage.createError(403, mode === "beta" ? `${label} is in beta and not open to your account yet.` : `${label} isn't available right now.`, ErrorSeverity.LOW, { code: "FEATURE_UNAVAILABLE", feature: key });
     }
 
     /** Whether the user gets `key` (no throw) */
     async has(key: string, user: Who) {
-        return this.allows((await this.modes())[key] ?? "on", user);
+        return this.allows((await this.modes())[key] ?? "on", user, key);
     }
 
     /** The feature a currency needs to be received (other African currencies), if any */

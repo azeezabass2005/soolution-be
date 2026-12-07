@@ -74,6 +74,17 @@ export interface MoneyMovementConfig {
     autoConvert: boolean;
 }
 
+/**
+ * Money paid into a customer's own Ghana account number: the admin's naira
+ * rate (set any time, not tied to manual-payment hours) and the fee taken
+ * from the naira credited (any mix of %, fixed, minimum and cap, in NGN).
+ */
+export interface GhanaAccountConfig {
+    /** Naira per cedi; 0 = not set (no new accounts until it is) */
+    rate: number;
+    fee: { percent: number; fixed: number; min: number; cap: number };
+}
+
 /** Who gets the team's alerts by email, on top of the addresses set on the server */
 export interface AlertsConfig {
     emails: string[];
@@ -93,6 +104,7 @@ export interface OperationsConfig {
     /** Which provider moves each currency, each way (see provider-routes.ts) */
     routes: RoutesConfig;
     moneyMovement: MoneyMovementConfig;
+    ghanaAccount: GhanaAccountConfig;
 }
 
 export const DEFAULT_OPERATIONS: OperationsConfig = {
@@ -111,6 +123,7 @@ export const DEFAULT_OPERATIONS: OperationsConfig = {
         daily: { on: true, time: "23:00" },
         autoConvert: false,
     },
+    ghanaAccount: { rate: 0, fee: { percent: 0, fixed: 0, min: 0, cap: 0 } },
 };
 
 export class OperationsError extends Error {}
@@ -165,7 +178,34 @@ export function withOperationDefaults(stored: unknown): OperationsConfig {
         alerts: { emails: Array.isArray(s.alerts?.emails) ? s.alerts!.emails.map(String) : [] },
         routes: cleanStoredRoutes(s.routes),
         moneyMovement: moneyMovementDefaults(s.moneyMovement),
+        ghanaAccount: {
+            rate: Number(s.ghanaAccount?.rate) > 0 ? Number(s.ghanaAccount?.rate) : 0,
+            fee: { ...DEFAULT_OPERATIONS.ghanaAccount.fee, ...(s.ghanaAccount?.fee ?? {}) },
+        },
     };
+}
+
+/** Checks a change to the Ghana account rate and fee (throws OperationsError) */
+function mergeGhanaAccount(current: GhanaAccountConfig, patch: unknown): GhanaAccountConfig {
+    if (!patch || typeof patch !== "object") throw new OperationsError("Ghana account settings must be an object");
+    const p = patch as { rate?: unknown; fee?: Record<string, unknown> };
+    const next: GhanaAccountConfig = { rate: current.rate, fee: { ...current.fee } };
+    if (p.rate !== undefined) {
+        const n = p.rate === null || p.rate === "" ? 0 : Number(p.rate);
+        if (!isFinite(n) || n < 0 || n > 1_000_000) throw new OperationsError("Enter the Ghana account rate in naira per cedi");
+        next.rate = Math.round(n * 10_000) / 10_000;
+    }
+    if (p.fee) {
+        for (const key of ["percent", "fixed", "min", "cap"] as const) {
+            if (p.fee[key] === undefined) continue;
+            const n = p.fee[key] === null || p.fee[key] === "" ? 0 : Number(p.fee[key]);
+            const max = key === "percent" ? 100 : 100_000_000;
+            if (!isFinite(n) || n < 0 || n > max) throw new OperationsError(key === "percent" ? "The Ghana account fee % must be 0 to 100" : `The Ghana account fee's ${key} must be 0 or more (naira)`);
+            next.fee[key] = Math.round(n * 100) / 100;
+        }
+        if (next.fee.cap > 0 && next.fee.min > next.fee.cap) throw new OperationsError("The Ghana account fee's minimum can't be above its cap");
+    }
+    return next;
 }
 
 /** The stored money movement settings with defaults for anything missing */
@@ -221,9 +261,10 @@ function mergeMoneyMovement(current: MoneyMovementConfig, patch: unknown): Money
 /** Checks an admin's change and merges it into the current config (throws OperationsError) */
 export function mergeOperations(current: OperationsConfig, patch: unknown): OperationsConfig {
     if (!patch || typeof patch !== "object") throw new OperationsError("Operations settings must be an object");
-    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig>; routes?: unknown; moneyMovement?: unknown };
-    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) }, moneyMovement: structuredClone(current.moneyMovement ?? DEFAULT_OPERATIONS.moneyMovement) };
+    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig>; routes?: unknown; moneyMovement?: unknown; ghanaAccount?: unknown };
+    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) }, moneyMovement: structuredClone(current.moneyMovement ?? DEFAULT_OPERATIONS.moneyMovement), ghanaAccount: structuredClone(current.ghanaAccount ?? DEFAULT_OPERATIONS.ghanaAccount) };
     if (p.moneyMovement !== undefined) next.moneyMovement = mergeMoneyMovement(next.moneyMovement, p.moneyMovement);
+    if (p.ghanaAccount !== undefined) next.ghanaAccount = mergeGhanaAccount(next.ghanaAccount, p.ghanaAccount);
     if (p.routes !== undefined) {
         try {
             next.routes = mergeRoutes(next.routes, p.routes);

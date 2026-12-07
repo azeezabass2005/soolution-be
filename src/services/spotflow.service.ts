@@ -66,6 +66,11 @@ class SpotflowService {
         return config.SPOTFLOW_GHS_ACCOUNTS_ENABLED && this.configured && !!this.mode && !!config.SPOTFLOW_WEBHOOK_SECRET_KEY;
     }
 
+    /** Customers can be given their own permanent account: keyed, and webhooks verifiable */
+    get staticAccountsAvailable() {
+        return this.configured && !!this.mode && !!config.SPOTFLOW_WEBHOOK_SECRET_KEY;
+    }
+
     /**
      * Spotflow signs webhooks the Standard Webhooks way: HMAC-SHA256 of
      * "{webhook-id}.{webhook-timestamp}.{raw body}" keyed with the webhook

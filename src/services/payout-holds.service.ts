@@ -95,6 +95,33 @@ class PayoutHoldsService {
         return result?.waiting;
     }
 
+    /**
+     * A withdrawal the provider refused for lack of balance: the money stays
+     * taken and the customer sees it in progress; it's retried with the other
+     * payouts waiting for funds. The team is told the first time only.
+     */
+    async waitWithdrawalForFunds(input: { userId: string; walletTransactionId: string; reference: string; amountNgn: number; amount: number; recipient?: string; ctx: unknown; reason: string; provider?: Provider }) {
+        const payload = { ctx: input.ctx, waitingFor: "liquidity", provider: input.provider ?? "fincra", reason: input.reason };
+        const note = `Waiting for funds at ${PROVIDER_LABELS[input.provider ?? "fincra"]}: ${input.reason}`;
+        const alert = await withTransaction(async (tx) => {
+            const [existing] = await tx.select().from(payoutHolds)
+                .where(and(eq(payoutHolds.walletTransactionId, input.walletTransactionId), inArray(payoutHolds.status, ["pending", "approving"] as any)));
+            if (existing) {
+                const wasWaiting = existing.payload?.waitingFor === "liquidity";
+                const merged = { ...existing.payload, ...payload, ...(wasWaiting ? {} : { approval: { by: existing.decidedBy, at: existing.decidedAt } }) };
+                const [row] = await tx.update(payoutHolds).set({ status: "pending", decidedBy: null, decidedAt: null, payload: merged, note })
+                    .where(eq(payoutHolds.id, existing.id)).returning();
+                return wasWaiting ? undefined : row;
+            }
+            const [row] = await tx.insert(payoutHolds).values({
+                kind: "withdrawal", user: input.userId, walletTransactionId: input.walletTransactionId, reference: input.reference,
+                amountNgn: input.amountNgn, amount: input.amount, currency: "NGN", recipient: input.recipient, payload, note,
+            }).returning();
+            return row;
+        });
+        if (alert) await this.notifyHeld(alert);
+    }
+
     private async notifyHeld(input: PayoutHold) {
         const what = input.kind === "withdrawal" ? "withdrawal" : `${input.currency} send`;
         const waiting = input.payload?.waitingFor === "liquidity";
