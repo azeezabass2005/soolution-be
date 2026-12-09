@@ -62,6 +62,11 @@ class GhanaAccountService {
     private notifications = new NotificationService();
 
     /** The account paid into, whoever it belongs to now (any status) */
+    /** Every account number we've given out (replaced ones still take payments), newest first */
+    async allForSync(limit = 200): Promise<ReceiveAccount[]> {
+        return exec().select().from(receiveAccounts).where(eq(receiveAccounts.provider, PROVIDER)).orderBy(desc(receiveAccounts.createdAt)).limit(limit);
+    }
+
     async byProviderAccount(providerAccountId: string): Promise<ReceiveAccount | undefined> {
         if (!providerAccountId) return undefined;
         const [row] = await exec().select().from(receiveAccounts)

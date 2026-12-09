@@ -129,6 +129,27 @@ describe("a customer's own Ghana account number", () => {
         expect((await reconciliationService.runFullReconciliation()).status).toBe("clean");
     });
 
+    it("credits payments the webhook missed, from Spotflow's own list, once", async () => {
+        const user = await createUser({ betaTester: true } as any);
+        opens("sf-acc-sync", "7700000009", "Ama Stores");
+        await ghanaAccountService.create(user, "Ama Stores");
+        const listed = {
+            transactions: [
+                { spotflowReference: "SF-REF-MISSED", amount: 100, currency: "GHS", type: "credit", status: "successful", sender: { name: "KOFI MENSAH", bank: "GCB Bank" } },
+                { spotflowReference: "SF-REF-PENDING", amount: 50, currency: "GHS", type: "credit", status: "pending" },
+                { spotflowReference: "SF-REF-OUT", amount: 20, currency: "GHS", type: "debit", status: "successful" },
+            ],
+        };
+        vi.spyOn(spotflowService, "listTransactions").mockResolvedValue(listed as any);
+        expect(await transactionService.syncGhanaAccountCredits("sf-acc-sync")).toEqual({ checked: 1, credited: 1 });
+        expect(await walletBalance(user.id)).toBe(10_890);
+        // Again, and the webhook arriving late: still once
+        expect((await transactionService.syncGhanaAccountCredits()).credited).toBe(0);
+        expect(await transactionService.handleSpotflowCredit({ ...credit("sf-acc-sync", 100), spotflow_reference: "SF-REF-MISSED" })).toMatchObject({ outcome: "ignored" });
+        expect(await walletBalance(user.id)).toBe(10_890);
+        expect((await reconciliationService.runFullReconciliation()).status).toBe("clean");
+    });
+
     it("still credits the customer if they've lost access since, and ignores credits that aren't successful", async () => {
         const user = await createUser();
         await ghanaAccountService.grant(user.email, true, admin);

@@ -129,4 +129,21 @@ describe("GHS by bank transfer (Spotflow one-time accounts)", () => {
         expect(spotflowService.verifyWebhook(body, signed(body, { at: Math.floor(Date.now() / 1000) - 600 }))).toBe(false);
         expect(spotflowService.verifyWebhook(body, {})).toBe(false);
     });
+
+    it("accepts Spotflow's own secret style (whsec_live_…, used as text, not base64)", () => {
+        const before = config.SPOTFLOW_WEBHOOK_SECRET_KEY;
+        const secret = "whsec_live_0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d";
+        (config as any).SPOTFLOW_WEBHOOK_SECRET_KEY = secret;
+        try {
+            const body = JSON.stringify({ event: "account_credit_successful", data: { amount: 100 } });
+            const id = "msg_1", at = String(Math.floor(Date.now() / 1000));
+            const sign = (key: Buffer) => ({ "webhook-id": id, "webhook-timestamp": at, "x-spotflow-signature": `v1,${crypto.createHmac("sha256", key).update(`${id}.${at}.${body}`).digest("base64")}` });
+            expect(spotflowService.verifyWebhook(body, sign(Buffer.from(secret)))).toBe(true);
+            expect(spotflowService.verifyWebhook(body, sign(Buffer.from(secret.slice(6))))).toBe(true);
+            expect(spotflowService.verifyWebhook(body, sign(Buffer.from("whsec_live_someoneelse")))).toBe(false);
+            expect(spotflowService.webhookProblem(body, sign(Buffer.from("x")))).toMatch(/doesn't match/);
+        } finally {
+            (config as any).SPOTFLOW_WEBHOOK_SECRET_KEY = before;
+        }
+    });
 });

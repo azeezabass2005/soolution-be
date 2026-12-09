@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import BaseController from '../../base-controller';
 import RoleMiddleware from '../../../../middlewares/role.middleware';
 import webhookEventService from '../../../../services/webhook-event.service';
-import errorResponseMessage from '../../../../common/messages/error-response-message';
+import errorResponseMessage, { ErrorSeverity } from '../../../../common/messages/error-response-message';
 import { WEBHOOK_PROVIDER } from '../../../../common/constant';
 import TransactionService from '../../../../services/transaction.service';
 import fincraWebhookService from "../../../../services/fincra-webhook.service";
@@ -106,6 +106,13 @@ class AdminWebhooksController extends BaseController {
         }
         if (provider === WEBHOOK_PROVIDER.FINCRA) {
             await fincraWebhookService.handle(payload);
+            return;
+        }
+        if (provider === WEBHOOK_PROVIDER.SPOTFLOW) {
+            // Not trusted from the stored payload: re-read that account's credits from Spotflow itself
+            const accountId = payload?.data?.account?.id;
+            if (!accountId) throw errorResponseMessage.createError(400, 'This Spotflow event names no account', ErrorSeverity.LOW);
+            await this.transactionService.syncGhanaAccountCredits(String(accountId));
             return;
         }
         throw errorResponseMessage.payloadIncorrect(`Replay not supported for provider: ${provider}`);

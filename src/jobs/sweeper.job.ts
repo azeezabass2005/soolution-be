@@ -138,6 +138,16 @@ async function closeUnpaidGhsAccounts(): Promise<number> {
     }
 }
 
+/** Customers' Ghana account numbers: any payment Spotflow has that we didn't credit (a missed webhook) */
+async function syncGhanaAccounts(): Promise<number> {
+    try {
+        return (await txService.syncGhanaAccountCredits()).credited;
+    } catch (error) {
+        logger.warn('Sweeper: Ghana account sync failed', { error: error instanceof Error ? error.message : String(error) });
+        return 0;
+    }
+}
+
 /** GHS receipts still to be converted to NGN at Fincra, retried and checked */
 async function convertReceivedGhs(): Promise<number> {
     try {
@@ -163,15 +173,16 @@ export async function runStaleTransactionSweep(): Promise<void> {
     // Payouts that waited for a provider's balance go out as soon as it's topped up
     await (await import('../services/approval.service')).default.retryWaitingForFunds()
         .catch((error) => logger.warn('Sweeper: retrying payouts waiting for funds failed', { error: error instanceof Error ? error.message : String(error) }));
-    const [yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions] = await Promise.all([
+    const [yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions, ghanaAccountsCredited] = await Promise.all([
         sweepStaleYC(),
         sweepStaleWithdrawals(),
         sweepStaleGhs(),
         sweepStaleOGateway(),
         closeUnpaidGhsAccounts(),
         convertReceivedGhs(),
+        syncGhanaAccounts(),
     ]);
     // Only worth a line when it found something
-    const found = [yc, withdrawals, ghs, ogateway].some((r: any) => (r?.scanned ?? 0) > 0) || Number(ghsAccountsClosed) > 0 || Number((ghsConversions as any)?.due ?? ghsConversions) > 0;
-    logger.log(found ? 'info' : 'debug', 'Sweep complete', { yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions });
+    const found = [yc, withdrawals, ghs, ogateway].some((r: any) => (r?.scanned ?? 0) > 0) || Number(ghsAccountsClosed) > 0 || Number((ghsConversions as any)?.due ?? ghsConversions) > 0 || ghanaAccountsCredited > 0;
+    logger.log(found ? 'info' : 'debug', 'Sweep complete', { yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions, ghanaAccountsCredited });
 }

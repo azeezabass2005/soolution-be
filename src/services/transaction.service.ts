@@ -3260,6 +3260,48 @@ class TransactionService {
      * exact amount asked. The claim and the credit commit together, so
      * retries act once; a failure throws so the webhook is retried.
      */
+    /**
+     * The safety net for customers' Ghana account numbers: reads each account's
+     * credits from Spotflow and credits any payment we haven't (a webhook that
+     * never arrived, or was refused). Once per payment, like the webhook: both
+     * are keyed on Spotflow's reference. `providerAccountId` checks one account.
+     */
+    public syncGhanaAccountCredits = async (providerAccountId?: string): Promise<{ checked: number; credited: number }> => {
+        if (!spotflowService.configured) return { checked: 0, credited: 0 };
+        const accounts = providerAccountId
+            ? [await ghanaAccountService.byProviderAccount(providerAccountId)].filter((a): a is NonNullable<typeof a> => !!a)
+            : await ghanaAccountService.allForSync();
+        let credited = 0;
+        for (const account of accounts) {
+            let transactions: any[] = [];
+            try {
+                transactions = (await spotflowService.listTransactions(account.providerAccountId, 50)).transactions;
+            } catch (error: any) {
+                logger.warn("Ghana account sync: couldn't read the account's transactions", { accountId: account.id, error: error?.message });
+                continue;
+            }
+            for (const t of transactions) {
+                const isCredit = /credit/i.test(String(t.type ?? ""));
+                const succeeded = /^(successful|success|completed|complete)$/i.test(String(t.status ?? ""));
+                if (!isCredit || !succeeded || !t.spotflowReference || String(t.currency).toUpperCase() !== "GHS") continue;
+                const result = await this.handleSpotflowCredit({
+                    account: { id: account.providerAccountId },
+                    amount: Number(t.amount),
+                    currency: "GHS",
+                    status: "successful",
+                    spotflow_reference: t.spotflowReference,
+                    sender: t.sender ? { account_name: t.sender.name, bank_name: t.sender.bank } : undefined,
+                    source: "virtual_account",
+                });
+                if (result.outcome === "credited") {
+                    credited += 1;
+                    logger.warn("Ghana account sync: credited a payment the webhook missed", { accountId: account.id, reference: t.spotflowReference, amount: t.amount });
+                }
+            }
+        }
+        return { checked: accounts.length, credited };
+    };
+
     public handleSpotflowCredit = async (data: any): Promise<{ outcome: 'credited' | 'ignored'; note?: string }> => {
         const accountId = String(data?.account?.id || data?.accountId || data?.account_id || '');
         const status = String(data?.status || '').toLowerCase();

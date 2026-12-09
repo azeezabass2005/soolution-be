@@ -79,31 +79,42 @@ class SpotflowService {
      * Older than 5 minutes is refused, so a captured delivery can't be replayed.
      */
     verifyWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>, now = Date.now()): boolean {
-        const secret = config.SPOTFLOW_WEBHOOK_SECRET_KEY;
+        return this.webhookProblem(rawBody, headers, now) === null;
+    }
+
+    /** Why a webhook's signature doesn't check out (null when it does); says nothing secret */
+    webhookProblem(rawBody: string, headers: Record<string, string | string[] | undefined>, now = Date.now()): string | null {
+        const secret = String(config.SPOTFLOW_WEBHOOK_SECRET_KEY || "").trim();
         const header = (name: string) => {
             const v = headers[name];
-            return Array.isArray(v) ? v[0] : v;
+            return (Array.isArray(v) ? v[0] : v)?.trim();
         };
         const id = header("webhook-id");
         const timestamp = header("webhook-timestamp");
         const signatures = header("x-spotflow-signature") || header("webhook-signature");
-        if (!secret || !id || !timestamp || !signatures) return false;
+        if (!secret) return "SPOTFLOW_WEBHOOK_SECRET_KEY isn't set";
+        if (/^(sk|pk)_(test|live)_/i.test(secret)) return "SPOTFLOW_WEBHOOK_SECRET_KEY holds an API key, not the webhook secret";
+        const missing = [!id && "webhook-id", !timestamp && "webhook-timestamp", !signatures && "x-spotflow-signature"].filter(Boolean);
+        if (missing.length) return `missing header(s): ${missing.join(", ")}`;
         const seconds = Number(timestamp);
-        if (!Number.isFinite(seconds) || Math.abs(now / 1000 - seconds) > 5 * 60) return false;
-        let key: Buffer;
-        try {
-            key = Buffer.from(secret.replace(/^whsec_/, ""), "base64");
-        } catch {
-            return false;
-        }
-        if (!key.length) return false;
-        const expected = crypto.createHmac("sha256", key).update(`${id}.${timestamp}.${rawBody}`).digest();
-        return signatures.split(" ").some((entry) => {
+        if (!Number.isFinite(seconds) || Math.abs(now / 1000 - seconds) > 5 * 60) return `timestamp out of range (${timestamp})`;
+        // Standard Webhooks secrets are base64 after "whsec_", but Spotflow's look like
+        // "whsec_live_<letters and digits>" (not base64), which it uses as text. Try the
+        // ways the secret can be the key; each comes from the secret, so none is weaker.
+        const body = secret.replace(/^whsec_/, "");
+        const keys: Buffer[] = [Buffer.from(secret, "utf8"), Buffer.from(body, "utf8")];
+        if (/^[A-Za-z0-9+/]+={0,2}$/.test(body) && body.length % 4 === 0) keys.unshift(Buffer.from(body, "base64"));
+        const signed = `${id}.${timestamp}.${rawBody}`;
+        const expected = keys.map((key) => crypto.createHmac("sha256", key).update(signed).digest());
+        const matches = signatures!.split(" ").some((entry) => {
             const [version, value] = entry.split(",", 2);
             if (version !== "v1" || !value) return false;
-            const given = Buffer.from(value, "base64");
-            return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+            const given = Buffer.from(value.trim(), "base64");
+            return expected.some((e) => given.length === e.length && crypto.timingSafeEqual(given, e));
         });
+        if (matches) return null;
+        // Test and live webhook secrets differ; a mismatch is nearly always the wrong one
+        return `signature doesn't match (secret ${secret.startsWith("whsec_") ? "starts with whsec_" : "has no whsec_ prefix"}, ${secret.length} characters; check it's the ${this.mode ?? "live"} webhook secret from Settings → API Keys)`;
     }
 
     private async request<T = any>(method: "get" | "post", path: string, { body, params }: { body?: any; params?: any } = {}): Promise<T> {
@@ -195,6 +206,8 @@ class SpotflowService {
             return {
                 id: t.id,
                 reference: t.spotflowReference || t.reference,
+                // The same reference the credit webhook carries (spotflow_reference); crediting is keyed on it
+                spotflowReference: t.spotflowReference ?? t.spotflow_reference ?? null,
                 amount: t.amount,
                 currency: t.currency,
                 type: t.type,

@@ -245,7 +245,8 @@ class WebhookController extends BaseController {
         const event: string | undefined = req.body?.event;
         const data = req.body?.data;
         const signature = (req.headers["x-spotflow-signature"] as string | undefined) || undefined;
-        const signatureValid = spotflowService.verifyWebhook(rawBody, req.headers as any);
+        const signatureProblem = spotflowService.webhookProblem(rawBody, req.headers as any);
+        const signatureValid = signatureProblem === null;
         const stored = await webhookEventService.record({
             provider: WEBHOOK_PROVIDER.SPOTFLOW,
             req,
@@ -257,8 +258,8 @@ class WebhookController extends BaseController {
         });
         const eventId = stored?.id;
         if (!signatureValid) {
-            logger.error("Spotflow webhook: missing or invalid signature");
-            if (eventId) await webhookEventService.markFailed(eventId, "invalid signature");
+            logger.error("Spotflow webhook: missing or invalid signature", { problem: signatureProblem, event, account: data?.account?.id });
+            if (eventId) await webhookEventService.markFailed(eventId, `invalid signature: ${signatureProblem}`);
             res.status(401).json({ error: "Invalid signature" });
             return;
         }
