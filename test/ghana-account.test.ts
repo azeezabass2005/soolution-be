@@ -18,7 +18,7 @@ import { eq } from "drizzle-orm";
 import config from "../src/config/env.config";
 import spotflowService from "../src/services/spotflow.service";
 import TransactionService from "../src/services/transaction.service";
-import ghanaAccountService from "../src/services/ghana-account.service";
+import ghanaAccountService, { displayBankName } from "../src/services/ghana-account.service";
 import platformSettingsService from "../src/services/platform-settings.service";
 import transactionRepository from "../src/repositories/transaction.repository";
 import { exec } from "../src/repositories/utils";
@@ -88,6 +88,13 @@ describe("a customer's own Ghana account number", () => {
         expect(account).not.toHaveProperty("providerAccountId");
         await expect(ghanaAccountService.create(user, "Another Name")).rejects.toMatchObject({ response_code: 409 });
         await expect(ghanaAccountService.create(await createUser({ betaTester: true } as any), "x")).rejects.toMatchObject({ response_code: 400 });
+    });
+
+    it("says Affinity is a savings and loans company", () => {
+        expect(displayBankName("Affinity Bank")).toBe("Affinity Bank (Savings & Loan)");
+        expect(displayBankName("AFFINITY GHANA SAVINGS AND LOANS")).toBe("AFFINITY GHANA SAVINGS AND LOANS");
+        expect(displayBankName("GCB Bank")).toBe("GCB Bank");
+        expect(displayBankName("")).toBeNull();
     });
 
     it("isn't offered until a rate is set", async () => {

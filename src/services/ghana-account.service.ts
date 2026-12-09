@@ -29,13 +29,24 @@ export function cleanAccountName(raw: unknown): string {
     return name;
 }
 
+/**
+ * The bank name as shown to customers. Affinity is a savings and loans
+ * company, and payers' apps may list it that way, so we say so.
+ */
+export function displayBankName(raw: string | null | undefined): string | null {
+    const name = String(raw ?? "").replace(/\s+/g, " ").trim();
+    if (!name) return null;
+    if (/affinity/i.test(name) && !/savings|s\s*&\s*l/i.test(name)) return `${name} (Savings & Loan)`;
+    return name;
+}
+
 /** What the customer sees of an account (no provider details) */
 const view = (a: ReceiveAccount) => ({
     id: a.id,
     currency: a.currency,
     accountNumber: a.accountNumber,
     accountName: a.accountName,
-    bankName: a.bankName,
+    bankName: displayBankName(a.bankName),
     createdAt: a.createdAt,
 });
 
