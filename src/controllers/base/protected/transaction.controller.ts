@@ -2,6 +2,7 @@ import { YELLOWCARD_FLOW_CURRENCIES } from "../../../common/payment-link.constan
 import BaseController from "../base-controller";
 import { lagosDayRange } from "../../../utils/date-range.utils";
 import TransactionService, { type TransactionListFilter } from "../../../services/transaction.service";
+import { HISTORY_KINDS, type HistoryKind } from "../../../repositories/transaction.repository";
 import beneficiaryService from "../../../services/beneficiary.service";
 import {Request, Response, NextFunction} from "express";
 import errorResponseMessage, { ErrorSeverity } from "../../../common/messages/error-response-message";
@@ -21,6 +22,16 @@ import transactionLimitService from "../../../services/transaction-limit.service
 /** Currencies the bank transfer / mobile money list covers (RMB has its own list) */
 // Every currency we move through a provider (GHS, NGN and the YellowCard ones)
 const LISTED_CURRENCIES = ['GHS', 'NGN', ...YELLOWCARD_FLOW_CURRENCIES] as const;
+
+/** The type and currency filters of a history list, from a strict whitelist */
+function historyFilters(query: Record<string, unknown>): Pick<TransactionListFilter, "kind" | "anyCurrency"> {
+    const out: Pick<TransactionListFilter, "kind" | "anyCurrency"> = {};
+    const kind = query.type;
+    if (typeof kind === "string" && (HISTORY_KINDS as readonly string[]).includes(kind)) out.kind = kind as HistoryKind;
+    const currency = query.currency;
+    if (typeof currency === "string" && /^[A-Za-z]{3,4}$/.test(currency)) out.anyCurrency = currency.toUpperCase();
+    return out;
+}
 
 class TransactionController extends BaseController {
 
@@ -260,6 +271,7 @@ class TransactionController extends BaseController {
                 return next(errorResponseMessage.createError(403, "You can only see a user's transactions from their profile", ErrorSeverity.HIGH));
             }
             if (typeof status === 'string' && status && status !== 'all') filter.status = status;
+            Object.assign(filter, historyFilters(req.query));
             const createdAt = this.buildDateRangeFilter(startDate, endDate);
             filter.createdFrom = createdAt?.from;
             filter.createdTo = createdAt?.to;
@@ -286,6 +298,7 @@ class TransactionController extends BaseController {
                 hideFailedReceives: true,
             };
             if (typeof status === 'string' && status && status !== 'all') filter.status = status;
+            Object.assign(filter, historyFilters(req.query));
             const createdAt = this.buildDateRangeFilter(startDate, endDate);
             filter.createdFrom = createdAt?.from;
             filter.createdTo = createdAt?.to;

@@ -36,7 +36,7 @@ export function cleanAccountName(raw: unknown): string {
 export function displayBankName(raw: string | null | undefined): string | null {
     const name = String(raw ?? "").replace(/\s+/g, " ").trim();
     if (!name) return null;
-    if (/affinity/i.test(name) && !/savings|s\s*&\s*l/i.test(name)) return `${name} (Savings & Loan)`;
+    if (/affinity/i.test(name) && !/savings|s\s*&\s*l/i.test(name)) return `${name} (Savings & Loans)`;
     return name;
 }
 
@@ -164,7 +164,7 @@ class GhanaAccountService {
         if (!account) throw errorResponseMessage.resourceNotFound("Account");
         const name = cleanAccountName(rawName);
         const reason = String(rawReason ?? "").replace(/\s+/g, " ").trim();
-        if (reason.length < 5) throw errorResponseMessage.payloadIncorrect("Tell us why you want to change the name");
+        if (reason.length < 5) throw errorResponseMessage.payloadIncorrect("Tell us why you want a replacement");
         if (reason.length > 500) throw errorResponseMessage.payloadIncorrect("Keep the reason under 500 characters");
         if (name.toLowerCase() === account.accountName.toLowerCase()) throw errorResponseMessage.payloadIncorrect("That's already the account's name");
         try {
@@ -172,8 +172,8 @@ class GhanaAccountService {
                 user: user.id, account: account.id, currentName: account.accountName, requestedName: name, reason,
             }).returning();
             Promise.resolve().then(() => this.notifications.notifyAdmins(config.ADMIN_EMAILS, {
-                title: "Account name change requested",
-                message: `A customer asked to rename their Ghana account "${account.accountName}" to "${name}". Reason: ${reason}`,
+                title: "Account replacement requested",
+                message: `A customer asked to replace their Ghana account "${account.accountName}" with a new one named "${name}". Reason: ${reason}`,
                 type: "account.name_request",
                 permission: "users.account_controls",
                 actionUrl: `${config.FRONTEND_URL}/dashboard/admin/platform-controls`,
@@ -181,7 +181,7 @@ class GhanaAccountService {
             } as any, config.ADMIN_PHONE_NUMBERS)).catch(() => undefined);
             return { id: row.id, requestedName: row.requestedName, reason: row.reason, status: row.status, createdAt: row.createdAt };
         } catch (error: any) {
-            if (String(error?.cause?.code ?? error?.code) === "23505") throw errorResponseMessage.createError(409, "You already have a name change waiting for review.", ErrorSeverity.LOW);
+            if (String(error?.cause?.code ?? error?.code) === "23505") throw errorResponseMessage.createError(409, "You already have an account replacement request waiting for review.", ErrorSeverity.LOW);
             throw error;
         }
     }
@@ -243,7 +243,7 @@ class GhanaAccountService {
         if (!approve) {
             await inboxService.toUser(request.user, {
                 type: "account.name_rejected",
-                title: "Your account name change wasn't approved",
+                title: "Your account replacement wasn't approved",
                 body: `We kept "${request.currentName}". ${note}`,
                 link: "/dashboard/user/ghana-account",
             }).catch(() => undefined);
@@ -273,8 +273,8 @@ class GhanaAccountService {
         logger.info("Ghana account renamed (new account)", { requestId, userId: request.user, accountId: account.id, by });
         await inboxService.toUser(request.user, {
             type: "account.name_approved",
-            title: "Your account has its new name",
-            body: `Your account is now "${account.accountName}" with a new account number, ${account.accountNumber}. Give payers the new number; money sent to the old one still reaches you.`,
+            title: "Your replacement account is ready",
+            body: `Your new account number is ${account.accountNumber}, in the name "${account.accountName}". Give payers the new number; money sent to the old one still reaches you.`,
             link: "/dashboard/user/ghana-account",
         }).catch(() => undefined);
         return { request, account: view(account) };

@@ -91,7 +91,7 @@ describe("a customer's own Ghana account number", () => {
     });
 
     it("says Affinity is a savings and loans company", () => {
-        expect(displayBankName("Affinity Bank")).toBe("Affinity Bank (Savings & Loan)");
+        expect(displayBankName("Affinity Bank")).toBe("Affinity Bank (Savings & Loans)");
         expect(displayBankName("AFFINITY GHANA SAVINGS AND LOANS")).toBe("AFFINITY GHANA SAVINGS AND LOANS");
         expect(displayBankName("GCB Bank")).toBe("GCB Bank");
         expect(displayBankName("")).toBeNull();

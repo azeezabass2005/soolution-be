@@ -14,7 +14,7 @@ import { eq } from "drizzle-orm";
 import { startTestDatabase, stopTestDatabase } from "./helpers/db";
 import { bootstrapLedger, createUser } from "./helpers/fixtures";
 import { exec } from "../src/repositories/utils";
-import { transactionDetails, transactions, walletTransactions, wallets } from "../src/db/schema";
+import { paymentLinks, transactionDetails, transactions, walletTransactions, wallets } from "../src/db/schema";
 import transactionRepository from "../src/repositories/transaction.repository";
 
 /** The history page: transactions and wallet fundings paged together, newest first */
@@ -124,5 +124,42 @@ describe("transaction history with wallet fundings", () => {
         expect(waiting.data.map((r: any) => r.reference)).toEqual(["W6"]);
         const found = await transactionRepository.paginateHistory({ user, search: "w2" }, { page: 1, limit: 20 });
         expect(found.data.map((r: any) => r.reference)).toEqual(["W2"]);
+    });
+
+    it("filters by type (sends, payment links, Ghana account, top-ups, other receives, deposits, withdrawals) and by currency", async () => {
+        const owner = (await createUser()).id;
+        const [wallet] = await exec().select().from(wallets).where(eq(wallets.user, owner));
+        const [link] = await exec().insert(paymentLinks).values({ user: owner, slug: `pl-${owner.slice(0, 8)}`, currency: "XOF", title: "Shop" } as any).returning();
+        const add = async (reference: string, values: Record<string, unknown>, detail: Record<string, unknown> = {}) => {
+            const [t] = await exec().insert(transactions).values({ user: owner, reference, amount: 100, status: "completed", createdAt: at(40), ...values } as any).returning();
+            await exec().insert(transactionDetails).values({ transactionId: t.id, type: (values.detailType ?? "bank") as any, ...detail } as any);
+        };
+        await add("SEND", { currency: "KES", fromCurrency: "NGN", detailType: "ogateway" }, { fundingCurrency: "NGN" });
+        await add("LINK", { currency: "NGN", fromCurrency: "XOF", detailType: "fincra", paymentLink: link.id });
+        await add("GHA", { currency: "NGN", fromCurrency: "GHS", detailType: "spotflow" }, { providerReference: "SFA:abc" });
+        await add("TOPUP", { currency: "NGN", fromCurrency: "GHS", detailType: "fincra", purpose: "top_up" });
+        await add("RECV", { currency: "NGN", fromCurrency: "KES", detailType: "ogateway" });
+        await exec().insert(walletTransactions).values([
+            { wallet: wallet.id, user: owner, type: "funding", status: "successful", amount: 1000, currency: "NGN", reference: `DEP-${owner}`, balanceBefore: 0, balanceAfter: 1000, createdAt: at(41) },
+            { wallet: wallet.id, user: owner, type: "withdrawal", status: "pending", amount: 500, currency: "NGN", reference: `WDR-${owner}`, balanceBefore: 1000, balanceAfter: 500, createdAt: at(42) },
+        ] as any);
+
+        const refs = async (extra: Record<string, unknown>) =>
+            (await transactionRepository.paginateHistory({ user: owner, ...extra } as any, { page: 1, limit: 20 })).data.map((r: any) => r.reference).sort();
+        expect(await refs({ kind: "send" })).toEqual(["SEND"]);
+        expect(await refs({ kind: "payment_link" })).toEqual(["LINK"]);
+        expect(await refs({ kind: "ghana_account" })).toEqual(["GHA"]);
+        expect(await refs({ kind: "top_up" })).toEqual(["TOPUP"]);
+        expect(await refs({ kind: "other_receive" })).toEqual(["RECV"]);
+        expect(await refs({ kind: "receive" })).toEqual([`DEP-${owner}`, "GHA", "LINK", "RECV", "TOPUP"].sort());
+        expect(await refs({ kind: "deposit" })).toEqual([`DEP-${owner}`]);
+        expect(await refs({ kind: "withdrawal" })).toEqual([`WDR-${owner}`]);
+        // Combined with status: in-progress withdrawals only
+        expect(await refs({ kind: "withdrawal", status: "in_progress" })).toEqual([`WDR-${owner}`]);
+        expect(await refs({ kind: "ghana_account", status: "in_progress" })).toEqual([]);
+        // Currency, on either side; wallet entries by their wallet's currency
+        expect(await refs({ anyCurrency: "GHS" })).toEqual(["GHA", "TOPUP"]);
+        expect(await refs({ anyCurrency: "KES", kind: "send" })).toEqual(["SEND"]);
+        expect((await refs({ anyCurrency: "NGN" })).length).toBe(7);
     });
 });

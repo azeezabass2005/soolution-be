@@ -1,5 +1,5 @@
 import { and, asc, count, desc, eq, gte, ilike, inArray, isNull, lte, ne, notInArray, sql, type SQL } from "drizzle-orm";
-import { fxConversions, paymentLinks, transactionDetails, transactions, users, walletTransactions } from "../db/schema";
+import { fxConversions, paymentLinks, transactionDetails, transactions, users, wallets, walletTransactions } from "../db/schema";
 import type { Executor } from "../db/client";
 import type { PublicUser, Transaction, TransactionDetail, TransactionView, WalletTransaction } from "../types/entities";
 import type { DetailType, TransactionStatus, WalletTransactionStatus } from "../types/enums";
@@ -57,7 +57,18 @@ export interface TransactionListFilter {
     search?: string;
     /** Leave out receives (collections and top-ups) that failed or were cancelled: users don't need them, admins do */
     hideFailedReceives?: boolean;
+    /** History only: what kind of entry (see HISTORY_KINDS) */
+    kind?: HistoryKind;
+    /** History only: paid or received in this currency, on either side (wallet entries by their wallet's currency) */
+    anyCurrency?: string;
 }
+
+/**
+ * The kinds of entry a history can be filtered to. Receives are split by how
+ * the money came in; deposits and withdrawals are wallet entries.
+ */
+export const HISTORY_KINDS = ["send", "receive", "payment_link", "ghana_account", "top_up", "other_receive", "exchange", "deposit", "withdrawal"] as const;
+export type HistoryKind = typeof HISTORY_KINDS[number];
 
 /**
  * A receive: a top-up, or money collected from a payer through a provider.
@@ -146,8 +157,38 @@ const STATUS_GROUPS: Record<string, TransactionStatus[]> = {
     unsuccessful: ["failed", "cancelled"] as TransactionStatus[],
 };
 
+/** Paid into a customer's own Ghana account number (crediting stores the provider reference as SFA:<ref>) */
+const isGhanaAccount = sql`exists (select 1 from transaction_details d where d.transaction_id = "transactions"."id" and d.provider_reference like 'SFA:%')`;
+
+/** Which transactions are of a kind; undefined for any kind */
+function kindWhere(kind?: HistoryKind): SQL | undefined {
+    switch (kind) {
+        case undefined: return undefined;
+        case "send": return sql`not ${isReceive} and ${transactions.detailType} <> 'exchange'`;
+        case "receive": return isReceive;
+        case "payment_link": return sql`${transactions.paymentLink} is not null`;
+        case "ghana_account": return isGhanaAccount;
+        case "top_up": return sql`coalesce(${transactions.purpose}, '') = 'top_up'`;
+        case "other_receive": return sql`${isReceive} and ${transactions.paymentLink} is null and coalesce(${transactions.purpose}, '') <> 'top_up' and not ${isGhanaAccount}`;
+        case "exchange": return sql`${transactions.detailType} = 'exchange'`;
+        // Wallet entries only
+        default: return sql`false`;
+    }
+}
+
+/** The wallet entry types a kind covers: undefined for every type, empty for none */
+function walletKinds(kind?: HistoryKind): Array<"funding" | "withdrawal"> | undefined {
+    if (!kind) return undefined;
+    if (kind === "deposit" || kind === "receive") return ["funding"];
+    if (kind === "withdrawal") return ["withdrawal"];
+    return [];
+}
+
 function listWhere(filter: TransactionListFilter): SQL | undefined {
     const where: SQL[] = [];
+    const kind = kindWhere(filter.kind);
+    if (kind) where.push(kind);
+    if (filter.anyCurrency) where.push(sql`(${transactions.currency} = ${filter.anyCurrency} or ${transactions.fromCurrency} = ${filter.anyCurrency})`);
     if (filter.user) where.push(eq(transactions.user, filter.user));
     if (Array.isArray(filter.currency)) where.push(inArray(transactions.currency, filter.currency));
     else if (filter.currency) where.push(eq(transactions.currency, filter.currency));
@@ -424,10 +465,12 @@ class TransactionRepository {
         if (filter.user !== undefined && !isUuid(filter.user)) return toPage([], 0, window);
 
         // Deposits into wallets and withdrawals to the user's bank
+        const types = walletKinds(filter.kind) ?? ["funding", "withdrawal"];
         const fundingWhere: SQL[] = [
-            inArray(walletTransactions.type, ["funding", "withdrawal"]),
+            types.length ? inArray(walletTransactions.type, types) : sql`false`,
             isNull(walletTransactions.transactionId),
         ];
+        if (filter.anyCurrency) fundingWhere.push(inArray(walletTransactions.wallet, exec().select({ id: wallets.id }).from(wallets).where(eq(wallets.currency, filter.anyCurrency as any))));
         if (filter.user) fundingWhere.push(eq(walletTransactions.user, filter.user));
         const statuses = fundingStatuses(filter.status);
         if (statuses) fundingWhere.push(statuses.length ? inArray(walletTransactions.status, statuses) : sql`false`);
