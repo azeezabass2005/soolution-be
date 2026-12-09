@@ -28,4 +28,18 @@ describe("Fincra checkout", () => {
         expect(request).toHaveBeenCalledTimes(1);
         request.mockRestore();
     });
+
+    it("sends the payer's phone only when it looks international, and drops it if Fincra refuses it", async () => {
+        const request = vi.spyOn(fincraService as any, "request")
+            .mockRejectedValueOnce(new FincraError("customer.phoneNumber is invalid", 400))
+            .mockResolvedValueOnce({ data: { link: "https://checkout.fincra.com/pay/y" } });
+        await fincraService.createCheckout({ ...input, currency: "XOF" as any, customer: { ...input.customer, phoneNumber: "+225 07 01 23 45 67" }, paymentMethods: ["mobile_money"] });
+        expect((request.mock.calls[0][2] as any).body.customer.phoneNumber).toBe("+2250701234567");
+        expect((request.mock.calls[1][2] as any).body.customer).toEqual({ name: input.customer.name, email: input.customer.email });
+
+        request.mockClear().mockResolvedValueOnce({ data: { link: "https://checkout.fincra.com/pay/z" } });
+        await fincraService.createCheckout({ ...input, currency: "XOF" as any, customer: { ...input.customer, phoneNumber: "0701" }, paymentMethods: ["mobile_money"] });
+        expect((request.mock.calls[0][2] as any).body.customer).not.toHaveProperty("phoneNumber");
+        request.mockRestore();
+    });
 });

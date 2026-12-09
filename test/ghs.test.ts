@@ -582,6 +582,29 @@ describe("GHS through Fincra", () => {
                 expect((await reconciliationService.runFullReconciliation()).status).toBe("clean");
             });
 
+            it("waits for the cedis to land at Fincra and converts straight away, without waiting for the sweeper", async () => {
+                const { default: ghsConversionService } = await import("../src/services/ghs-conversion.service");
+                const { default: fxConversionRepository } = await import("../src/repositories/fx-conversion.repository");
+                const { payment } = await pay();
+                fincra.getCheckout.mockResolvedValue({ status: "success", amount: 100, currency: "GHS" });
+                // Not settled for the first two looks, then it is
+                fincra.getBalances
+                    .mockResolvedValueOnce([{ currency: "GHS", available: 0 }])
+                    .mockResolvedValueOnce([{ currency: "GHS", available: 0 }])
+                    .mockResolvedValue([{ currency: "GHS", available: 500 }]);
+                fincra.convert.mockResolvedValue({ reference: "cnv-fast", quote: { reference: "q-fast" } });
+                fincra.getConversion.mockResolvedValue({ status: "processing" });
+                // The real kick, looking every 10ms instead of every 20 seconds
+                const realKick = ghsConversionService.kick.bind(ghsConversionService);
+                const kick = vi.spyOn(ghsConversionService, "kick").mockImplementationOnce((id: string) => realKick(id, { everyMs: 10, forMs: 2_000 }));
+                await fincraWebhookService.handle({ event: "charge.successful", data: { metadata: { reference: payment.reference } } });
+                const transaction = await transactionRepository.findByReference(payment.reference);
+                await vi.waitFor(async () => {
+                    expect(await fxConversionRepository.findByTransaction(transaction!.id)).toMatchObject({ status: "processing", providerReference: "cnv-fast", attempts: 1 });
+                }, { timeout: 3_000, interval: 20 });
+                kick.mockRestore();
+            });
+
             it("retries later when Fincra can't convert yet (e.g. the GHS isn't settled)", async () => {
                 const { default: ghsConversionService } = await import("../src/services/ghs-conversion.service");
                 const { default: fxConversionRepository } = await import("../src/repositories/fx-conversion.repository");

@@ -73,19 +73,14 @@ class MoneyMovementService {
 
     // ─────────────── Rates ───────────────
 
-    /** Naira per unit right now: USD and YellowCard's currencies (through USD), and OGateway's own KES / GHS */
+    /** Naira per unit right now: USD at YellowCard (USDT / USDC), and OGateway's own KES / GHS */
     async sampleRates(now = new Date()): Promise<number> {
         const rows: Array<{ key: string; ngnPer: number; at: Date }> = [];
         try {
             const quotes = await ycRateService.usdQuotes();
             const ngn = quotes.get("NGN")?.buy ?? 0;
-            if (ngn > 0) {
-                rows.push({ key: "USD", ngnPer: ngn, at: now });
-                for (const [code, q] of quotes) {
-                    if (code === "NGN" || code === "USD" || !(q.buy > 0)) continue;
-                    rows.push({ key: code, ngnPer: ngn / q.buy, at: now });
-                }
-            }
+            // YellowCard: only USD (what we hold there, as USDT / USDC) against the naira
+            if (ngn > 0) rows.push({ key: "USD", ngnPer: ngn, at: now });
         } catch (error: any) {
             logger.debug("Money movement: YellowCard rates unavailable for sampling", { error: error?.message });
         }
@@ -109,7 +104,11 @@ class MoneyMovementService {
         const since = new Date(now.getTime() - cfg.windowMinutes * MINUTE);
         const samples = await exec().select().from(rateSamples).where(gte(rateSamples.at, since)).orderBy(rateSamples.at);
         const byKey = new Map<string, number[]>();
-        for (const s of samples) byKey.set(s.key, [...(byKey.get(s.key) ?? []), num(s.ngnPer)]);
+        // USD at YellowCard and OGateway's currencies only (older samples of other YellowCard pairs are ignored)
+        for (const s of samples) {
+            if (s.key !== "USD" && !s.key.endsWith("@o")) continue;
+            byKey.set(s.key, [...(byKey.get(s.key) ?? []), num(s.ngnPer)]);
+        }
         let worst: Volatility["worst"] = null;
         for (const [key, values] of byKey) {
             if (values.length < 2) continue;

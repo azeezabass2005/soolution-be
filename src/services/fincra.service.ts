@@ -352,12 +352,20 @@ class FincraService {
         redirectUrl?: string;
         metadata?: Record<string, string>;
     }) {
+        // A payer's phone as typed on a payment link is often not in a form Fincra takes
+        // (it's optional there): send it only when it looks international, and drop it if refused
+        const phone = String(input.customer.phoneNumber ?? "").replace(/[\s()-]/g, "");
+        let customer: { name: string; email: string; phoneNumber?: string } = {
+            name: input.customer.name,
+            email: input.customer.email,
+            ...(/^\+?\d{10,15}$/.test(phone) ? { phoneNumber: phone } : {}),
+        };
         const send = (paymentMethods: string[]) => this.request("post", "/checkout/payments", {
             withPublicKey: true,
             body: {
                 currency: input.currency,
                 amount: input.amount,
-                customer: input.customer,
+                customer,
                 paymentMethods,
                 feeBearer: input.feeBearer,
                 settlementDestination: "wallet",
@@ -368,7 +376,14 @@ class FincraService {
         });
         let res: any;
         try {
-            res = await send(input.paymentMethods);
+            try {
+                res = await send(input.paymentMethods);
+            } catch (error: any) {
+                if (!customer.phoneNumber || /is not available for/i.test(String(error?.message || ""))) throw error;
+                logger.warn("Fincra checkout refused with the payer's phone; retrying without it", { currency: input.currency, providerMessage: error?.message });
+                customer = { name: customer.name, email: customer.email };
+                res = await send(input.paymentMethods);
+            }
         } catch (error: any) {
             // Fincra turned a method off for this currency: drop it and try once more with the rest,
             // so one unavailable method doesn't stop every payment

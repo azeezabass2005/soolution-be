@@ -79,15 +79,44 @@ class GhsConversionService {
         }, tx);
     }
 
-    /** Starts a receipt's conversion now, in the background (the sweeper retries if this fails) */
-    kick(transactionId: string): void {
+    /**
+     * Starts a receipt's conversion now, in the background (the sweeper retries if this fails).
+     * Fincra tells us a payment succeeded a little before the cedis reach our balance, so it
+     * first watches the balance (every 20 seconds, up to 10 minutes) and converts as soon as
+     * they land, instead of failing once and waiting for the sweeper.
+     */
+    kick(transactionId: string, wait = { everyMs: 20_000, forMs: 10 * MINUTE }): void {
         if (!this.enabled) return;
         Promise.resolve()
             .then(async () => {
                 const conversion = await fxConversionRepository.findByTransaction(transactionId);
-                if (conversion) await this.process(conversion);
+                if (!conversion) return;
+                if (conversion.status === "pending") await this.waitForSettlement(conversion, wait);
+                const fresh = await fxConversionRepository.findById(conversion.id);
+                if (fresh) await this.process(fresh);
             })
             .catch((error) => logger.warn("GHS conversion: background start failed", { transactionId, error: error?.message }));
+    }
+
+    /** True once Fincra's balance in the currency covers (nearly all of) the amount; false on timeout or if it can't be read */
+    private async waitForSettlement(conversion: FxConversion, wait: { everyMs: number; forMs: number }): Promise<boolean> {
+        const wanted = round2(Number(conversion.sourceAmount));
+        const until = Date.now() + wait.forMs;
+        for (;;) {
+            let available: number;
+            try {
+                const balance = (await fincraService.getBalances()).find((b) => b.currency === conversion.sourceCurrency);
+                available = Number(balance?.available) || 0;
+            } catch {
+                return false;
+            }
+            if (available >= wanted * 0.9) return true;
+            if (Date.now() + wait.everyMs > until) {
+                logger.warn("GHS conversion: not settled at Fincra yet; the sweeper will retry", { conversionId: conversion.id, wanted, available });
+                return false;
+            }
+            await new Promise((resolve) => setTimeout(resolve, wait.everyMs));
+        }
     }
 
     /** The sweeper: start, retry or check every conversion that's due */

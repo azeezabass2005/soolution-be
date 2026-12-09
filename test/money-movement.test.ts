@@ -150,4 +150,17 @@ describe("when money moves", () => {
         expect(first.status).toBe("done");
         expect(await moneyMovementService.run()).toEqual([]);
     });
+
+    it("watches only USD at YellowCard (not its other currency pairs) for a fast market", async () => {
+        const tenMinutesAgo = new Date(Date.now() - 10 * 60_000);
+        await exec().insert(rateSamples).values([{ key: "KES", ngnPer: 10, at: tenMinutesAgo }, { key: "USD", ngnPer: 1500, at: tenMinutesAgo }]);
+        // KES moved 50% at YellowCard, USD didn't move
+        state.quotes = new Map([["NGN", { buy: 1500, sell: 1490 }], ["KES", { buy: 100, sell: 99 }]]);
+        await moneyMovementService.sampleRates();
+        const samples = await exec().select().from(rateSamples);
+        expect(samples.filter((s) => s.key === "KES")).toHaveLength(1);
+        const vol = await moneyMovementService.volatility({ on: true, movePercent: 0.3, windowMinutes: 30, everyMinutes: 60 } as any);
+        expect(vol.active).toBe(false);
+        expect(vol.worst?.key).toBe("USD");
+    });
 });
