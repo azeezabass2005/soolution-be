@@ -105,6 +105,18 @@ export interface OperationsConfig {
     routes: RoutesConfig;
     moneyMovement: MoneyMovementConfig;
     ghanaAccount: GhanaAccountConfig;
+    treasury: TreasuryConfig;
+    adminDashboard: AdminDashboardConfig;
+}
+
+/** Our own wallets at providers that only show them on their portals (YellowCard's top-up addresses) */
+export interface TreasuryConfig {
+    topUpAddresses: Array<{ provider: "yellowcard"; coin: string; network: string; address: string }>;
+}
+
+/** Which sections of the admin dashboard are hidden (keys the admin app defines) */
+export interface AdminDashboardConfig {
+    hidden: string[];
 }
 
 export const DEFAULT_OPERATIONS: OperationsConfig = {
@@ -124,6 +136,8 @@ export const DEFAULT_OPERATIONS: OperationsConfig = {
         autoConvert: false,
     },
     ghanaAccount: { rate: 0, fee: { percent: 0, fixed: 0, min: 0, cap: 0 } },
+    treasury: { topUpAddresses: [] },
+    adminDashboard: { hidden: [] },
 };
 
 export class OperationsError extends Error {}
@@ -182,7 +196,35 @@ export function withOperationDefaults(stored: unknown): OperationsConfig {
             rate: Number(s.ghanaAccount?.rate) > 0 ? Number(s.ghanaAccount?.rate) : 0,
             fee: { ...DEFAULT_OPERATIONS.ghanaAccount.fee, ...(s.ghanaAccount?.fee ?? {}) },
         },
+        treasury: { topUpAddresses: Array.isArray(s.treasury?.topUpAddresses) ? s.treasury!.topUpAddresses.map((a) => ({ ...a })) : [] },
+        adminDashboard: { hidden: Array.isArray(s.adminDashboard?.hidden) ? s.adminDashboard!.hidden.map(String) : [] },
     };
+}
+
+/** Checks the saved top-up addresses (throws OperationsError) */
+function mergeTreasury(patch: unknown): TreasuryConfig {
+    const list = (patch as { topUpAddresses?: unknown })?.topUpAddresses;
+    if (!Array.isArray(list)) throw new OperationsError("Top-up addresses must be a list");
+    if (list.length > 20) throw new OperationsError("Up to 20 top-up addresses");
+    const out = list.map((raw: any) => {
+        const coin = String(raw?.coin ?? "").trim().toUpperCase();
+        const network = String(raw?.network ?? "").trim().toUpperCase();
+        const address = String(raw?.address ?? "").trim();
+        if (!/^[A-Z0-9]{2,10}$/.test(coin)) throw new OperationsError("Enter the coin (e.g. USDT)");
+        if (!/^[A-Z0-9 ()-]{2,20}$/.test(network)) throw new OperationsError("Enter the network (e.g. TRC20)");
+        if (!/^[A-Za-z0-9:_-]{20,120}$/.test(address)) throw new OperationsError(`That ${coin} address doesn't look right`);
+        return { provider: "yellowcard" as const, coin, network, address };
+    });
+    return { topUpAddresses: out };
+}
+
+/** Checks the hidden admin dashboard sections (throws OperationsError) */
+function mergeAdminDashboard(patch: unknown): AdminDashboardConfig {
+    const hidden = (patch as { hidden?: unknown })?.hidden;
+    if (!Array.isArray(hidden)) throw new OperationsError("Hidden sections must be a list");
+    const keys = [...new Set(hidden.map((k) => String(k).trim()).filter((k) => /^[a-z0-9_-]{1,40}$/.test(k)))];
+    if (keys.length > 50) throw new OperationsError("Too many hidden sections");
+    return { hidden: keys };
 }
 
 /** Checks a change to the Ghana account rate and fee (throws OperationsError) */
@@ -261,8 +303,10 @@ function mergeMoneyMovement(current: MoneyMovementConfig, patch: unknown): Money
 /** Checks an admin's change and merges it into the current config (throws OperationsError) */
 export function mergeOperations(current: OperationsConfig, patch: unknown): OperationsConfig {
     if (!patch || typeof patch !== "object") throw new OperationsError("Operations settings must be an object");
-    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig>; routes?: unknown; moneyMovement?: unknown; ghanaAccount?: unknown };
-    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) }, moneyMovement: structuredClone(current.moneyMovement ?? DEFAULT_OPERATIONS.moneyMovement), ghanaAccount: structuredClone(current.ghanaAccount ?? DEFAULT_OPERATIONS.ghanaAccount) };
+    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig>; routes?: unknown; moneyMovement?: unknown; ghanaAccount?: unknown; treasury?: unknown; adminDashboard?: unknown };
+    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) }, moneyMovement: structuredClone(current.moneyMovement ?? DEFAULT_OPERATIONS.moneyMovement), ghanaAccount: structuredClone(current.ghanaAccount ?? DEFAULT_OPERATIONS.ghanaAccount), treasury: structuredClone(current.treasury ?? DEFAULT_OPERATIONS.treasury), adminDashboard: structuredClone(current.adminDashboard ?? DEFAULT_OPERATIONS.adminDashboard) };
+    if (p.treasury !== undefined) next.treasury = mergeTreasury(p.treasury);
+    if (p.adminDashboard !== undefined) next.adminDashboard = mergeAdminDashboard(p.adminDashboard);
     if (p.moneyMovement !== undefined) next.moneyMovement = mergeMoneyMovement(next.moneyMovement, p.moneyMovement);
     if (p.ghanaAccount !== undefined) next.ghanaAccount = mergeGhanaAccount(next.ghanaAccount, p.ghanaAccount);
     if (p.routes !== undefined) {

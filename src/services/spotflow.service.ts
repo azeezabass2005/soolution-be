@@ -123,6 +123,39 @@ class SpotflowService {
         }
     }
 
+    /** Banks Spotflow pays out to in a currency */
+    async transferBanks(currency: SpotflowCurrency) {
+        return rows(await this.request("get", `/transfers/banks/${currency}`))
+            .filter((b: any) => b?.bankCode && b?.bankName)
+            .map((b: any) => ({ code: String(b.bankCode), name: String(b.bankName).trim() }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    /** The name on a bank account (Spotflow resolves Nigerian accounts only) */
+    async resolveTransferAccount(currency: SpotflowCurrency, bankCode: string, accountNumber: string) {
+        const body = one(await this.request("get", "/transfers/resolve-account", { params: { accountNumber, bankCode, currency } }));
+        return { accountName: String(body?.accountName ?? "").trim() || null };
+    }
+
+    /** Pays out from our Spotflow balance to a bank account (POST /transfers); `reference` makes a retry safe */
+    async transfer(input: { reference: string; currency: SpotflowCurrency; amount: number; bankCode: string; accountNumber: string; accountName: string; narration?: string }) {
+        return one(await this.request("post", "/transfers", {
+            body: {
+                reference: input.reference,
+                amount: Math.round(input.amount),
+                currency: input.currency,
+                destination: { accountNumber: input.accountNumber, accountName: input.accountName, bankCode: input.bankCode },
+                ...(input.narration ? { narration: input.narration } : {}),
+            },
+        }));
+    }
+
+    /** Payments into our account (GET /payments), newest first */
+    async listPayments(page = 0, size = 20) {
+        const body = await this.request("get", "/payments", { params: { page, size } });
+        return { payments: rows(body), total: Number(body?.totalElements) || rows(body).length, totalPages: Number(body?.totalPages) || 1 };
+    }
+
     /** Main account balances, one per currency */
     async mainBalances() {
         return rows(await this.request("get", "/balances", { params: { page: 0, size: 50 } }));

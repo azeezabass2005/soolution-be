@@ -738,6 +738,26 @@ class FincraService {
         return (res?.data ?? {}) as { id?: number | string; reference?: string; customerReference?: string; status?: string };
     }
 
+    // ───────────────────────── Our account's history (admin dashboard) ─────────────────────────
+
+    /**
+     * Payouts, money in and out of the wallets (wallet logs), or conversions, newest first.
+     * Fincra documents the filters of some of these as a body on a GET; they're sent both ways.
+     */
+    async history(kind: "payouts" | "wallet" | "conversions", input: { page?: number; perPage?: number; currency?: string; action?: "credit" | "debit" } = {}) {
+        const business = await this.getBusinessId();
+        const page = String(Math.max(1, input.page ?? 1));
+        const perPage = String(Math.min(100, Math.max(1, input.perPage ?? 20)));
+        const filters: Record<string, string> = { business, page, perPage };
+        if (kind === "payouts" && input.currency) filters.sourceCurrency = input.currency;
+        if (kind === "wallet") filters.action = input.action ?? "credit";
+        const path = kind === "payouts" ? "/disbursements/payouts" : kind === "wallet" ? "/wallets/logs" : "/conversions";
+        const res = await this.request("get", path, { params: kind === "conversions" ? { business } : filters, body: kind === "conversions" ? undefined : filters });
+        const results = rows(res?.data ?? res);
+        const total = Number(res?.data?.total ?? results.length) || results.length;
+        return { results, total };
+    }
+
     /** A payout by our reference; null when Fincra has no record of it */
     async getPayout(customerReference: string) {
         try {

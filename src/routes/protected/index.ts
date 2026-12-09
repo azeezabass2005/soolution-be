@@ -26,6 +26,8 @@ import adminFincraController from "../../controllers/base/protected/admin/fincra
 import adminOGatewayController from "../../controllers/base/protected/admin/ogateway.controller";
 import adminConversionsController from "../../controllers/base/protected/admin/conversions.controller";
 import adminSpotflowController from "../../controllers/base/protected/admin/spotflow.controller";
+import adminProviderAccountsController from "../../controllers/base/protected/admin/provider-accounts.controller";
+import adminDashboardLayoutController from "../../controllers/base/protected/admin/dashboard-layout.controller";
 import ghanaAccountController from "../../controllers/base/protected/ghana-account.controller";
 import adminHyperRailsController from "../../controllers/base/protected/admin/hyperrails.controller";
 import adminInsightsController from "../../controllers/base/protected/admin/insights.controller";
@@ -100,6 +102,8 @@ protectedRouter.use(`${path}/admin/fincra`, adminFincraController);
 protectedRouter.use(`${path}/admin/ogateway`, adminOGatewayController);
 protectedRouter.use(`${path}/admin/conversions`, adminConversionsController);
 protectedRouter.use(`${path}/admin/spotflow`, adminSpotflowController);
+protectedRouter.use(`${path}/admin/providers`, adminProviderAccountsController);
+protectedRouter.use(`${path}/admin/dashboard-layout`, adminDashboardLayoutController);
 protectedRouter.use(`${path}/admin/hyperrails`, adminHyperRailsController);
 protectedRouter.use(`${path}/admin/insights`, adminInsightsController);
 protectedRouter.use(`${path}/admin/team`, adminTeamController);

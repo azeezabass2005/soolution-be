@@ -671,6 +671,26 @@ class YellowCardService {
     }
 
     /**
+     * Our payments out (sends) or collections in (receives), newest first. The
+     * current docs call them /sends/ and /receives/; older accounts answer at
+     * /payments and /collections, so those are tried if the first isn't there.
+     */
+    public async history(kind: "payments" | "collections", input: { page?: number; perPage?: number } = {}) {
+        const perPage = Math.min(100, Math.max(1, input.perPage ?? 20));
+        const params = { perPage, startAt: Math.max(0, ((input.page ?? 1) - 1) * perPage), sortBy: "createdAt", orderBy: "desc" };
+        const [first, second] = kind === "payments" ? ["/sends/", "/payments"] : ["/receives/", "/collections"];
+        let data: any;
+        try {
+            data = await this.get(first, params, 0);
+        } catch (error: any) {
+            if (![404, 405].includes(Number(error?.response?.status))) throw error;
+            data = await this.get(second, params, 0);
+        }
+        const list = data?.[kind] ?? data?.payments ?? data?.collections ?? data?.data ?? (Array.isArray(data) ? data : []);
+        return { items: Array.isArray(list) ? list : [], perPage };
+    }
+
+    /**
      * Resolve/validate a bank account before sending payment.
      */
     public async resolveBankAccount(accountNumber: string, networkId: string, country: string) {
