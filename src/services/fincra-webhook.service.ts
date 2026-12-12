@@ -48,6 +48,12 @@ class FincraWebhookService {
             case "payout.failed": {
                 const status = data?.status || event.split(".")[1];
                 const customerReference = String(data?.customerReference || "");
+                // Profit sent to our bank from Money movement
+                if (customerReference.startsWith("TRM-")) {
+                    const { default: treasuryMovesService } = await import("./treasury-moves.service");
+                    const move = await treasuryMovesService.settlePayout(customerReference, status === "successful" ? "successful" : "failed", data?.reason);
+                    return move ? { outcome: "processed" } : { outcome: "ignored", note: "unknown money move" };
+                }
                 // Withdrawals use our WDR- references; GHS sends their own
                 if (customerReference.startsWith("WDR")) {
                     if (status === "successful") await this.walletService.processWithdrawalSuccess(String(data?.reference || ""), customerReference);

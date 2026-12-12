@@ -29,6 +29,8 @@ import fxExchangeService from "../src/services/fx-exchange.service";
 import walletTransactionRepository from "../src/repositories/wallet-transaction.repository";
 import walletRepository from "../src/repositories/wallet.repository";
 import userRepository from "../src/repositories/user.repository";
+import verificationRepository from "../src/repositories/verification.repository";
+import identityService from "../src/services/identity.service";
 import reconciliationService from "../src/services/reconciliation.service";
 import { SYSTEM_ACCOUNT_CODES, fincraCashCode, fincraPayoutInflightCode, userWalletAccountCode } from "../src/common/constant";
 import { WALLET_LIMITS } from "../src/config/wallet-limits.config";
@@ -110,6 +112,82 @@ describe("WalletService", () => {
                 data: { id: "65f0a1b2c3d4e5f6a7b8c9d1", status: "approved", accountInformation: { accountNumber: "9012345679", bankName: "Globus Bank" } },
             });
             expect(await walletRepository.findById(wallet!.id)).toMatchObject({ isDVAProvisioned: true, dvaAccountNumber: "9012345679" });
+        });
+
+        it("opens it in the BVN's own name, not the one typed at sign-up", async () => {
+            // Typed a middle name as the last name; the BVN says Ada (Chioma) Okafor
+            const user = await createUser({ firstName: "Ada", lastName: "Chioma" } as any);
+            await userRepository.updateIdentity(user.id, { bvnEnc: encryptIdentity("22212345678"), status: "verified", firstName: "ADA", middleName: "CHIOMA", lastName: "OKAFOR" } as any);
+            fincra.createVirtualAccount.mockResolvedValue({ _id: "65f0a1b2c3d4e5f6a7b8c9e0", status: "pending" });
+            const wallet = await walletRepository.findByUserAndCurrency(user.id, "NGN");
+
+            const pending = await walletService.provisionDVA(wallet!.id, { id: user.id });
+            expect(fincra.createVirtualAccount).toHaveBeenCalledWith(expect.objectContaining({ firstName: "ADA", lastName: "OKAFOR" }));
+            expect(pending).toMatchObject({ dvaNameSource: "bvn" });
+        });
+
+        it("asks once more with the BVN's name when Fincra declined the typed one, then stops", async () => {
+            const user = await createUser({ firstName: "Ada", lastName: "Chioma" } as any);
+            const wallet = await walletRepository.findByUserAndCurrency(user.id, "NGN");
+            // Declined earlier, when it was asked for with the typed name
+            await walletRepository.update(wallet!.id, { dvaProvider: "fincra", dvaExternalId: "65f0a1b2c3d4e5f6a7b8c9e1", dvaStatus: "declined" });
+            await userRepository.updateIdentity(user.id, { bvnEnc: encryptIdentity("22212345678"), status: "verified", firstName: "ADA", lastName: "OKAFOR" } as any);
+            fincra.createVirtualAccount.mockResolvedValue({ _id: "65f0a1b2c3d4e5f6a7b8c9e2", status: "approved", accountInformation: { accountNumber: "9012345611", bankName: "Moniepoint", accountName: "ADA OKAFOR" } });
+
+            expect(await walletService.retryDeclinedAccountNumbers()).toEqual({ scanned: 1, ready: 1 });
+            expect(fincra.createVirtualAccount).toHaveBeenCalledWith(expect.objectContaining({ firstName: "ADA", lastName: "OKAFOR", merchantReference: `sp-va-${wallet!.id}-bvn` }));
+            expect(await walletRepository.findById(wallet!.id)).toMatchObject({ isDVAProvisioned: true, dvaAccountNumber: "9012345611", dvaNameSource: "bvn" });
+        });
+
+        it("doesn't ask again when the BVN's name was already declined", async () => {
+            const user = await createUser();
+            const wallet = await walletRepository.findByUserAndCurrency(user.id, "NGN");
+            await walletRepository.update(wallet!.id, { dvaProvider: "fincra", dvaExternalId: "65f0a1b2c3d4e5f6a7b8c9e3", dvaStatus: "declined", dvaNameSource: "bvn" });
+            await userRepository.updateIdentity(user.id, { bvnEnc: encryptIdentity("22212345678"), status: "verified", firstName: "ADA", lastName: "OKAFOR" } as any);
+
+            await expect(walletService.provisionDVA(wallet!.id, { id: user.id })).rejects.toMatchObject({ response_code: 409 });
+            expect(await walletService.retryDeclinedAccountNumbers()).toEqual({ scanned: 0, ready: 0 });
+            expect(fincra.createVirtualAccount).not.toHaveBeenCalled();
+        });
+
+        it("fills in the BVN name parts from the passed Smile ID job for users verified before they were kept", async () => {
+            const user = await createUser({ firstName: "Ada", lastName: "Chioma" } as any);
+            await userRepository.updateIdentity(user.id, { bvnEnc: encryptIdentity("22212345678"), status: "verified" } as any);
+            await verificationRepository.create({ user: user.id, kind: "bvn", status: "passed" } as any);
+            const status = vi.spyOn((identityService as any).smileId, "getJobStatus").mockResolvedValue({
+                job_complete: true,
+                result: { PersonalInfo: { FirstName: "ADA", MiddleName: "CHIOMA", LastName: "OKAFOR" } },
+            });
+            fincra.createVirtualAccount.mockResolvedValue({ _id: "65f0a1b2c3d4e5f6a7b8c9e4", status: "pending" });
+            const wallet = await walletRepository.findByUserAndCurrency(user.id, "NGN");
+
+            await walletService.provisionDVA(wallet!.id, { id: user.id });
+            expect(fincra.createVirtualAccount).toHaveBeenCalledWith(expect.objectContaining({ firstName: "ADA", lastName: "OKAFOR" }));
+            expect((await userRepository.findById(user.id))?.identity).toMatchObject({ firstName: "ADA", middleName: "CHIOMA", lastName: "OKAFOR" });
+            // The profile name now matches the BVN, in normal capitals
+            expect(await userRepository.findById(user.id)).toMatchObject({ firstName: "Ada", lastName: "Okafor" });
+            status.mockRestore();
+        });
+
+        it("backfills verified users once: profile name set to the BVN's, and not looked up again", async () => {
+            const wrong = await createUser({ firstName: "Ada", lastName: "Chioma" } as any);
+            await userRepository.updateIdentity(wrong.id, { status: "verified", verifiedAt: new Date() } as any);
+            await verificationRepository.create({ user: wrong.id, kind: "bvn", status: "passed" } as any);
+            const right = await createUser({ firstName: "Bola", lastName: "Ade" } as any);
+            await userRepository.updateIdentity(right.id, { status: "verified", verifiedAt: new Date() } as any);
+            await verificationRepository.create({ user: right.id, kind: "bvn", status: "passed" } as any);
+            const status = vi.spyOn((identityService as any).smileId, "getJobStatus").mockImplementation(async (ref: any) => ({
+                job_complete: true,
+                result: { PersonalInfo: ref.userId.startsWith(wrong.id) ? { FirstName: "ADA", MiddleName: "CHIOMA", LastName: "OKAFOR" } : { FirstName: "BOLA", LastName: "ADE" } },
+            }));
+
+            expect(await identityService.backfillBvnNames()).toEqual({ scanned: 2, filled: 2 });
+            expect(await userRepository.findById(wrong.id)).toMatchObject({ firstName: "Ada", lastName: "Okafor" });
+            // Already right apart from capitals: left as typed
+            expect(await userRepository.findById(right.id)).toMatchObject({ firstName: "Bola", lastName: "Ade" });
+            expect(await identityService.backfillBvnNames()).toEqual({ scanned: 0, filled: 0 });
+            expect(status).toHaveBeenCalledTimes(2);
+            status.mockRestore();
         });
 
         it("asks unverified users to verify first", async () => {

@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, check, index, jsonb, pgTable, text, uuid } from "drizzle-orm/pg-core";
+import { boolean, check, index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { decimal, id, timestamps, timestamptz } from "../columns";
 import { users } from "./users";
 import { wallets } from "./wallets";
@@ -247,3 +247,99 @@ export const moneyMoves = pgTable(
     },
     (t) => [index("money_moves_created_idx").on(t.createdAt)]
 );
+
+/**
+ * Money moved between our provider accounts, or out to our bank, done in
+ * admin or recorded there (see MONEY-MOVEMENT.md):
+ *
+ *   ghs_ngn   GHS at Spotflow → USDT → NGN at Fincra
+ *   usd_ngn   USD at YellowCard (as USDT) → NGN at Fincra
+ *   ngn_usd   NGN at Fincra → USDT → USD at YellowCard
+ *   ngn_bank  NGN at Fincra → our bank (our own money only)
+ * (Neutral codes: staff responses have provider names replaced.)
+ *
+ * Rates are as the market quotes them: 1 USDT = `usdtLocal` GHS and
+ * 1 USDT = `usdtNgn` NGN. `ngnPerUnit` is what one unit of the money moved
+ * (a cedi, or a USD) was worth in naira on this move, worked out by the
+ * server; the transactions it covers are costed at it in profit.
+ * `chargesNgn` is the whole cost of the move, taken off net profit.
+ */
+export const treasuryMoves = pgTable(
+    "treasury_moves",
+    {
+        id: id(),
+        reference: text("reference").notNull(),
+        flow: text("flow").$type<"ghs_ngn" | "usd_ngn" | "ngn_usd" | "ngn_bank">().notNull(),
+        /** record: done outside and written down here; move_now: sent from here through the provider */
+        mode: text("mode").$type<"record" | "move_now">().notNull().default("record"),
+        /** float: our own money for pre-funding; user_funds: covers the transactions listed; own_money: profit to our bank */
+        purpose: text("purpose").$type<"float" | "user_funds" | "own_money">().notNull(),
+        /**
+         * recorded: counts. awaiting_approval: dated to a closed day, waiting for a super admin.
+         * processing / failed: a move-now payout. rejected / voided: doesn't count, its transactions are free again.
+         */
+        status: text("status").$type<"recorded" | "awaiting_approval" | "processing" | "failed" | "rejected" | "voided">().notNull(),
+        /** The day the money moved, YYYY-MM-DD (Lagos) */
+        occurredOn: text("occurred_on").notNull(),
+        sourceCurrency: text("source_currency").notNull(),
+        destinationCurrency: text("destination_currency").notNull(),
+        amountSent: decimal("amount_sent").notNull(),
+        amountLanded: decimal("amount_landed").notNull(),
+        /** GHS per USDT (Spotflow → Fincra only) */
+        usdtLocal: decimal("usdt_local"),
+        /** NGN per USDT (every flow through USDT) */
+        usdtNgn: decimal("usdt_ngn"),
+        /** Naira per unit of the money moved (per cedi or per USD); null for Fincra → our bank */
+        ngnPerUnit: decimal("ngn_per_unit"),
+        chargesNgn: decimal("charges_ngn").notNull().default(0),
+        /** The transactions' total in cedis (ghs_ngn) or USD (usd_ngn, ngn_usd), as worked out when recorded */
+        selectedTotal: decimal("selected_total").notNull().default(0),
+        transactionCount: integer("transaction_count").notNull().default(0),
+        note: text("note"),
+        /** Move now: the provider's reference, status and any failure */
+        payout: jsonb("payout").$type<Record<string, unknown>>(),
+        createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+        decidedBy: uuid("decided_by").references(() => users.id, { onDelete: "set null" }),
+        decidedAt: timestamptz("decided_at"),
+        decisionNote: text("decision_note"),
+        ...timestamps(),
+    },
+    (t) => [
+        uniqueIndex("treasury_moves_reference_key").on(t.reference),
+        index("treasury_moves_day_idx").on(t.occurredOn),
+        index("treasury_moves_status_idx").on(t.status),
+    ]
+);
+
+/**
+ * A transaction a move covers. Each transaction is covered once: the unique
+ * index enforces it, and a voided or rejected move's rows are deleted.
+ */
+export const treasuryMoveItems = pgTable(
+    "treasury_move_items",
+    {
+        id: id(),
+        moveId: uuid("move_id").notNull().references(() => treasuryMoves.id, { onDelete: "cascade" }),
+        transactionId: uuid("transaction_id").notNull(),
+        /** In the transaction's own currency */
+        amount: decimal("amount").notNull(),
+        currency: text("currency").notNull(),
+        /** What it came to in the move's source currency (cedis, or USD) */
+        sourceAmount: decimal("source_amount").notNull(),
+        /** Naira per unit of the transaction's currency on this move: its cost (send) or worth (receive) in profit */
+        unitRateNgn: decimal("unit_rate_ngn").notNull(),
+        ...timestamps(),
+    },
+    (t) => [
+        uniqueIndex("treasury_move_items_transaction_key").on(t.transactionId),
+        index("treasury_move_items_move_idx").on(t.moveId),
+    ]
+);
+
+/** Days whose moves are locked: changing them, or adding to them, needs a super admin */
+export const treasuryDays = pgTable("treasury_days", {
+    day: text("day").primaryKey(),
+    closedAt: timestamptz("closed_at").notNull().defaultNow(),
+    closedBy: uuid("closed_by").references(() => users.id, { onDelete: "set null" }),
+    ...timestamps(),
+});

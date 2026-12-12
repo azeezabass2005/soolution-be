@@ -23,6 +23,18 @@ class AdminConversionsController extends BaseController {
         this.router.use(RoleMiddleware.isAdmin);
         this.router.get('/', this.list.bind(this));
         this.router.post('/:transactionId/convert', this.convert.bind(this));
+        // Let the user withdraw this receipt's naira without waiting for the conversion
+        this.router.post('/:transactionId/release', async (req: Request, res: Response, next: NextFunction) => {
+            try {
+                if (!isUuid(req.params.transactionId)) throw errorResponseMessage.createError(400, 'Invalid transaction id', ErrorSeverity.LOW);
+                const released = await ghsConversionService.releaseHoldNow(req.params.transactionId);
+                if (!released) throw errorResponseMessage.createError(409, "This receipt's naira isn't held (it may already be released).", ErrorSeverity.LOW);
+                logger.info('Admin released a conversion hold', { transactionId: req.params.transactionId, admin: res.locals.user?.id });
+                return this.sendSuccess(res, { released });
+            } catch (error) {
+                return next(error);
+            }
+        });
     }
 
     private async list(req: Request, res: Response, next: NextFunction) {

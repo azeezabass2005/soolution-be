@@ -691,6 +691,28 @@ class YellowCardService {
     }
 
     /**
+     * Withdraw our USD balance as USDT/USDC to a wallet YellowCard has whitelisted
+     * (POST /business/send/crypto, the "external wallet" form). Travel-rule info is
+     * our own company: the money goes to our own wallet.
+     */
+    public async sendCrypto(input: { amount: number; coin: string; network: string; address: string; sequenceId: string; companyName: string; registrationNumber: string }) {
+        return this.post("/send/crypto", {
+            walletAddress: input.address,
+            cryptoNetwork: input.network,
+            cryptoCurrency: input.coin,
+            amount: input.amount,
+            fiatWallet: "USD",
+            sequenceId: input.sequenceId,
+            travelRuleInfo: { name: input.companyName, businessRegistrationNumber: input.registrationNumber },
+        });
+    }
+
+    /** How a crypto withdrawal stands (pending, processing, complete, failed…) */
+    public async getCryptoSend(id: string) {
+        return this.get(`/send/crypto/${encodeURIComponent(id)}`, undefined, 0);
+    }
+
+    /**
      * Resolve/validate a bank account before sending payment.
      */
     public async resolveBankAccount(accountNumber: string, networkId: string, country: string) {

@@ -76,6 +76,12 @@ export const users = pgTable(
         identityProofOfAddress: jsonb("identity_proof_of_address").$type<IdentityProofOfAddress>(),
         identityDetailsUpdatedAt: timestamptz("identity_details_updated_at"),
         identityVerifiedName: text("identity_verified_name"),
+        /** The name parts on the BVN record (what Fincra checks the account name against) */
+        identityFirstName: text("identity_first_name"),
+        identityMiddleName: text("identity_middle_name"),
+        identityLastName: text("identity_last_name"),
+        /** When we last looked for the BVN's name parts (set even if none were found, so it isn't repeated) */
+        identityNamesCheckedAt: timestamptz("identity_names_checked_at"),
         identityVerifiedAt: timestamptz("identity_verified_at"),
         identityMethod: text("identity_method"),
         identityFailureReason: text("identity_failure_reason"),
@@ -109,6 +115,7 @@ export const users = pgTable(
         sessionsValidAfter: timestamptz("sessions_valid_after"),
         lastLogin: text("last_login"),
         phoneNumber: text("phone_number"),
+        /** WhatsApp number from sign-up (the phone number is asked separately; often the same) */
         whatsappNumber: text("whatsapp_number"),
         countryOfOrigin: text("country_of_origin"),
         countryOfResidence: text("country_of_residence"),
@@ -200,7 +207,7 @@ export const adminActionCodes = pgTable(
     {
         id: id(),
         adminId: uuid("admin_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-        action: text("action").$type<"delete_user" | "reset_verification">().notNull(),
+        action: text("action").$type<"delete_user" | "reset_verification" | "debit_balance">().notNull(),
         /** The user acted on (no foreign key: a deleted user's codes stay as a record) */
         targetUserId: uuid("target_user_id").notNull(),
         codeHash: text("code_hash").notNull(),

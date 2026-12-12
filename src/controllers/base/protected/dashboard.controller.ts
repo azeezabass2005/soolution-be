@@ -1,3 +1,4 @@
+import treasuryMovesService from "../../../services/treasury-moves.service";
 import RoleMiddleware, { allowed } from "../../../middlewares/role.middleware";
 import treasuryService from "../../../services/treasury.service";
 import adminProfitService from "../../../services/admin-profit.service";
@@ -56,7 +57,8 @@ class DashboardController extends BaseController {
             if (await allowed(res, "profit_balances")) {
                 const rows = await adminProfitService.rows({ from: range?.from, to: range?.to });
                 const day = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined);
-                const expenses = await treasuryService.expenses(day(req.query.startDate), day(req.query.endDate));
+                // Old "cost of moving money" entries and the charges on money moves
+                const expenses = [...await treasuryService.expenses(day(req.query.startDate), day(req.query.endDate)), ...await treasuryMovesService.charges(day(req.query.startDate), day(req.query.endDate))];
                 data.treasury = treasuryService.summarize(rows, expenses.reduce((sum, e) => sum + (Number(e.amountNgn) || 0), 0), await usdFigures(expenses));
             }
             // The recent list is transaction history

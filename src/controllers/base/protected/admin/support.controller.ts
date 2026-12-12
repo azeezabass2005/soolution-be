@@ -2,13 +2,15 @@ import { Request, Response, NextFunction } from "express";
 import BaseController from "../../base-controller";
 import RoleMiddleware, { accessOf } from "../../../../middlewares/role.middleware";
 import supportService, { type TicketKind } from "../../../../services/support.service";
+import { filesOf, supportImages } from "../support.controller";
 
 /**
  * The team's side of support (mounted at /protected/admin/support). Support
  * conversations need "support"; disputes need "transactions.disputes".
  *   GET   /?kind=support|dispute&status=waiting|closed|all|<status>
  *   GET   /:id
- *   POST  /:id/messages   { body }
+ *   POST  /              { userId, subject, body } (+ images[]): the team starts a conversation
+ *   POST  /:id/messages   { body } (+ images[])
  *   PATCH /:id            { status, resolution? }
  */
 class AdminSupportController extends BaseController {
@@ -24,7 +26,9 @@ class AdminSupportController extends BaseController {
             status: typeof req.query.status === "string" ? req.query.status : undefined,
         })));
         this.router.get("/:id", this.handle((req, kinds) => supportService.getForTeam(kinds, req.params.id)));
-        this.router.post("/:id/messages", this.handle((req, kinds, res) => supportService.replyAsTeam(kinds, res.locals.user.id, req.params.id, req.body?.body)));
+        // Start a conversation with a user ({ userId, subject, body } + images[])
+        this.router.post("/", supportImages, this.handle((req, kinds, res) => supportService.startAsTeam(kinds, res.locals.user.id, String(req.body?.userId ?? ""), req.body, filesOf(req))));
+        this.router.post("/:id/messages", supportImages, this.handle((req, kinds, res) => supportService.replyAsTeam(kinds, res.locals.user.id, req.params.id, req.body?.body, filesOf(req))));
         this.router.patch("/:id", this.handle((req, kinds, res) => supportService.setStatus(kinds, res.locals.user.id, req.params.id, req.body)));
     }
 

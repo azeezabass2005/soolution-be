@@ -70,6 +70,11 @@ export interface UserIdentity {
     proofOfAddress?: IdentityProofOfAddress;
     detailsUpdatedAt?: Date;
     verifiedName?: string;
+    /** Name parts on the BVN record */
+    firstName?: string;
+    middleName?: string;
+    lastName?: string;
+    namesCheckedAt?: Date;
     verifiedAt?: Date;
     method?: string;
     failureReason?: string;

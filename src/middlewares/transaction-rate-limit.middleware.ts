@@ -3,10 +3,13 @@ import errorResponseMessage from "../common/messages/error-response-message";
 import transactionRepository from "../repositories/transaction.repository";
 import { ErrorSeverity, ErrorResponseCode } from "../common/messages/error-response-message";
 
+/** How many transactions a user can start in 15 minutes */
+export const MAX_PER_15_MINUTES = 20;
+
 class TransactionRateLimitMiddleware {
     /**
      * Middleware to limit transaction creation per user and detect duplicates
-     * Limits: 5 transactions per user per 15 minutes
+     * Limits: 20 transactions per user per 15 minutes (failed and cancelled ones don't count)
      * Also checks for duplicate transactions (same amount, currency within 5 minutes)
      */
     checkTransactionRateLimit = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -26,10 +29,10 @@ class TransactionRateLimitMiddleware {
             // Check transaction count in last 15 minutes
             const recentCount = await transactionRepository.countCreatedSince(userId, fifteenMinutesAgo);
 
-            if (recentCount >= 5) {
+            if (recentCount >= MAX_PER_15_MINUTES) {
                 return next(errorResponseMessage.createError(
                     ErrorResponseCode.TOO_MANY_REQUESTS,
-                    "Too many transactions. Please wait before creating another transaction.",
+                    "You've started a lot of transactions in the last few minutes. Please wait a few minutes and try again.",
                     ErrorSeverity.HIGH
                 ));
             }

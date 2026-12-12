@@ -7,7 +7,7 @@ import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-re
 import EmailService from "../utils/email.utils";
 import logger from "../utils/logger.utils";
 
-export type AdminAction = "delete_user" | "reset_verification";
+export type AdminAction = "delete_user" | "reset_verification" | "debit_balance";
 
 const TTL_MS = 10 * 60_000;
 const MAX_ATTEMPTS = 5;
@@ -17,6 +17,7 @@ const RESEND_GAP_MS = 30_000;
 const ACTION_WORDS: Record<AdminAction, string> = {
     delete_user: "delete the account of",
     reset_verification: "reset the identity verification of",
+    debit_balance: "take money out of the wallet of",
 };
 
 const hashCode = (id: string, code: string) => crypto.createHmac("sha256", config.JWT_SECRET).update(`admin-action:${id}:${code}`).digest("hex");

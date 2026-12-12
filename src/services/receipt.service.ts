@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import transactionRepository from "../repositories/transaction.repository";
 import transactionDetailRepository from "../repositories/transaction-detail.repository";
+import userRepository from "../repositories/user.repository";
 import { isUniqueViolation } from "../db/errors";
 import { TRANSACTION_STATUS } from "../common/constant";
 import logger from "../utils/logger.utils";
@@ -115,16 +116,26 @@ class ReceiptService {
             return { verified: false };
         }
         const detail = await transactionDetailRepository.findByTransactionId(tx.id);
+        // A receive (GHS, KES… paid in, credited as naira) keeps the foreign amount in `amount`
+        // and the naira in `fromAmount`, the other way round from a send's currencies
+        const isReceive = tx.currency === "NGN" && !!tx.fromCurrency && tx.fromCurrency !== "NGN";
+        const owner = isReceive ? await userRepository.findById(String(tx.user)) : null;
 
         return {
             verified: true,
             receipt: {
+                kind: isReceive ? "receive" : "send",
                 reference: tx.reference,
                 status: tx.status,
+                // What was paid, in its own currency; and its naira side
                 amount: tx.amount,
-                currency: tx.currency,
-                fromCurrency: tx.fromCurrency,
+                currency: isReceive ? tx.fromCurrency : tx.currency,
+                fromCurrency: isReceive ? tx.currency : tx.fromCurrency,
                 fromAmount: detail?.fromAmount ?? null,
+                ...(isReceive ? {
+                    payerName: this.maskName((tx as any).payer?.name || detail?.momoName || detail?.accountName),
+                    paidToName: this.maskName(`${owner?.firstName ?? ""} ${owner?.lastName ?? ""}`.trim() || undefined),
+                } : {}),
                 completedAt: tx.completedAt ?? null,
                 initiatedAt: tx.initiatedAt ?? null,
                 recipientName: this.maskName(detail?.momoName || detail?.accountName),

@@ -38,6 +38,14 @@ function allowedOrigins(): string[] {
  * Express application wrapper class
  * @class App
  */
+
+/** The visitor's own address: Cloudflare's CF-Connecting-IP when it's there, else what the proxy saw */
+export const clientIp = (req: Request): string => {
+    const cf = req.headers['cf-connecting-ip'];
+    const ip = (Array.isArray(cf) ? cf[0] : cf)?.trim();
+    return ip && /^[0-9a-fA-F:.]{3,45}$/.test(ip) ? ip : (req.ip || 'unknown');
+};
+
 class App {
     public app: Express;
     private dbService: DatabaseService;
@@ -80,9 +88,13 @@ class App {
             limit: config.RATE_LIMIT_MAX,
             standardHeaders: true,
             legacyHeaders: false,
+            // Cloudflare sits in front of Traefik, so req.ip is a Cloudflare address many
+            // customers share; count each person's own address (Cloudflare sends it)
+            keyGenerator: (req: Request) => clientIp(req),
+            validate: { xForwardedForHeader: false },
             handler: (req: Request, res: Response) => {
                 logger.warn('Rate limit exceeded', {
-                    ip: req.ip,
+                    ip: clientIp(req),
                     path: req.path
                 });
                 res.status(429).json({

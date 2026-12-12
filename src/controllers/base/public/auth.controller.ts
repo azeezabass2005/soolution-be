@@ -132,7 +132,10 @@ class AuthController extends BaseController {
      */
     private async register (req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
-            const { email, password, firstName, lastName, phoneNumber } = req.body;
+            const { email, password, firstName, lastName, phoneNumber, whatsappNumber } = req.body;
+            const phone = typeof phoneNumber === "string" && phoneNumber.trim() ? phoneNumber.trim() : undefined;
+            // An older client's single number is the WhatsApp number (and the phone, as before)
+            const whatsapp = typeof whatsappNumber === "string" && whatsappNumber.trim() ? whatsappNumber.trim() : phone;
 
             // Check if user already exists
             const existingUser = await this.userService.findByEmail(email);
@@ -155,7 +158,8 @@ class AuthController extends BaseController {
                 lastName,
                 password: hashedPassword.password,
                 isVerified: false,
-                ...(typeof phoneNumber === "string" && phoneNumber.trim() ? { phoneNumber: phoneNumber.trim() } : {}),
+                ...(phone || whatsapp ? { phoneNumber: phone ?? whatsapp } : {}),
+                ...(whatsapp ? { whatsappNumber: whatsapp } : {}),
             });
 
             // Every account starts with an NGN wallet. If this fails, the wallet

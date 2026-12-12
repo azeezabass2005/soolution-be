@@ -29,6 +29,7 @@ import {
 } from "../common/identity.constants";
 import { decryptIdentity, encryptIdentity } from "../utils/identity-crypto.utils";
 import { matchNameOnId } from "../utils/name-match.utils";
+import { bvnNameParts, nameCase, sameName } from "../utils/bvn-name.utils";
 import config from "../config/env.config";
 import logger from "../utils/logger.utils";
 import { FileUploadFactory } from "./file-upload.factory";
@@ -168,6 +169,62 @@ class IdentityService {
     /** Each attempt is its own Smile ID user, so a retry never collides with an earlier enrollment */
     private smileRef(verification: Pick<IVerification, "user" | "id">): SmileJobRef {
         return { userId: `${String(verification.user)}-${verification.id}`, jobId: String(verification.id) };
+    }
+
+    /**
+     * The BVN's first, middle and last name for a verified user. Users verified
+     * before these were kept get them from their passed Smile ID job (a status
+     * lookup, no new check and no charge). Null when they can't be found.
+     */
+    async ensureBvnNameParts(user: IUser): Promise<{ firstName: string; lastName: string; middleName?: string } | null> {
+        const have = user.identity;
+        if (have?.firstName && have?.lastName) return { firstName: have.firstName, lastName: have.lastName, middleName: have.middleName };
+        if (have?.status !== IDENTITY_STATUS.VERIFIED) return null;
+        const passed = (await verificationRepository.listForUser(user.id, 20)).find((v) => v.kind === "bvn" && v.status === "passed");
+        const status = passed ? await this.smileId.getJobStatus(this.smileRef(passed)) : null;
+        // A lookup that didn't answer is tried again later; one that answered without names isn't
+        if (passed && !status) return null;
+        const parts = bvnNameParts(status?.result ? personalInfoFrom(status.result) : undefined);
+        if (!parts.firstName || !parts.lastName) {
+            await userRepository.updateIdentity(user.id, { namesCheckedAt: new Date() });
+            logger.warn("BVN name parts not found", { userId: user.id, verificationId: passed?.id, complete: status?.job_complete });
+            return null;
+        }
+        await userRepository.updateIdentity(user.id, { ...parts, namesCheckedAt: new Date() });
+        logger.info("BVN name parts filled in from the passed Smile ID job", { userId: user.id, verificationId: passed!.id });
+        await this.matchProfileNameToBvn(user, parts);
+        return { firstName: parts.firstName, lastName: parts.lastName, middleName: parts.middleName };
+    }
+
+    /**
+     * Sets the profile's first and last name to the BVN's (in normal capitals),
+     * so the account name everywhere is the one banks check against. People
+     * often type a middle name as their last name at sign-up.
+     */
+    async matchProfileNameToBvn(user: Pick<IUser, "id" | "firstName" | "lastName">, parts: { firstName?: string; lastName?: string }) {
+        if (!parts.firstName || !parts.lastName) return;
+        if (sameName(user.firstName, parts.firstName) && sameName(user.lastName, parts.lastName)) return;
+        const next = { firstName: nameCase(parts.firstName), lastName: nameCase(parts.lastName) };
+        await userRepository.update(user.id, next);
+        await this.auditLog.logAction(undefined, user.id, "PROFILE_NAME_MATCHED_TO_BVN", undefined, {
+            from: { firstName: user.firstName, lastName: user.lastName },
+            to: next,
+        }).catch(() => undefined);
+        logger.info("Profile name set to the name on the BVN", { userId: user.id });
+    }
+
+    /** Verified users from before the BVN's name parts were kept: fill them in and fix the profile name */
+    async backfillBvnNames(limit = 20): Promise<{ scanned: number; filled: number }> {
+        const list = await userRepository.listVerifiedWithoutNameCheck(limit);
+        let filled = 0;
+        for (const user of list) {
+            try {
+                if (await this.ensureBvnNameParts(user)) filled++;
+            } catch (error: any) {
+                logger.warn("Filling in BVN name parts failed", { userId: user.id, error: error?.message });
+            }
+        }
+        return { scanned: list.length, filled };
     }
 
     private async countedFailures(userId: string) {
@@ -449,6 +506,7 @@ class IdentityService {
                     bvnHash: verification.idHash,
                     bvnLast4: verification.idLast4,
                     verifiedName: outcome.nameOnId,
+                    ...bvnNameParts(record),
                     verifiedAt: new Date(),
                     method: SMILE_METHOD,
                     ...this.detailsUpdate({
@@ -460,6 +518,9 @@ class IdentityService {
                     }),
                     failureReason: null,
                 });
+                const parts = bvnNameParts(record);
+                if (parts.firstName) await userRepository.updateIdentity(user.id, { namesCheckedAt: new Date() });
+                await this.matchProfileNameToBvn(user, parts).catch((error: any) => logger.warn("Setting the profile name to the BVN's failed", { userId: user.id, error: error?.message }));
             } catch (error: any) {
                 if (!isUniqueViolation(error)) throw error;
                 outcome = { passed: false, reason: "This BVN or NIN is already linked to another SolutionPay account. Contact support if you think this is a mistake." };

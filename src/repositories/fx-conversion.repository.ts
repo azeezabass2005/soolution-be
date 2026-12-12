@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, lte } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte } from "drizzle-orm";
 import { fxConversions } from "../db/schema";
 import type { Executor } from "../db/client";
 import { exec, isUuid, stripNulls } from "./utils";
@@ -12,6 +12,13 @@ class FxConversionRepository {
     async queue(data: NewFxConversion, tx?: Executor): Promise<FxConversion | undefined> {
         const [row] = await exec(tx).insert(fxConversions).values(data).onConflictDoNothing({ target: fxConversions.transactionId }).returning();
         return row ? stripNulls(row) : undefined;
+    }
+
+    /** Marks the receipt's hold released; false if it already was */
+    async markHoldReleased(id: string, tx?: Executor): Promise<boolean> {
+        const rows = await exec(tx).update(fxConversions).set({ holdReleasedAt: new Date() })
+            .where(and(eq(fxConversions.id, id), isNull(fxConversions.holdReleasedAt))).returning({ id: fxConversions.id });
+        return rows.length > 0;
     }
 
     async findById(id: string, tx?: Executor): Promise<FxConversion | undefined> {

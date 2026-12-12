@@ -174,6 +174,8 @@ export const transactionDetails = pgTable(
          * (receive). For YellowCard it's through USD, with our own USD rate when set.
          */
         providerRate: decimal("provider_rate"),
+        /** YellowCard: the naira per USD providerRate was priced through (so a money move's real rate can replace it) */
+        providerUsdRate: decimal("provider_usd_rate"),
         checkoutUrl: text("checkout_url"),
         providerPayload: jsonb("provider_payload").$type<unknown>(),
 
@@ -276,6 +278,10 @@ export const fxConversions = pgTable(
         lastError: text("last_error"),
         nextAttemptAt: timestamptz("next_attempt_at").notNull().defaultNow(),
         completedAt: timestamptz("completed_at"),
+        /** Naira credited for this receipt that can't leave the wallet until it's converted */
+        heldNgn: decimal("held_ngn"),
+        heldWalletId: uuid("held_wallet_id"),
+        holdReleasedAt: timestamptz("hold_released_at"),
         ...timestamps(),
     },
     (t) => [

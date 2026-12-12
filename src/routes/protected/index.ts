@@ -31,6 +31,7 @@ import adminDashboardLayoutController from "../../controllers/base/protected/adm
 import ghanaAccountController from "../../controllers/base/protected/ghana-account.controller";
 import adminHyperRailsController from "../../controllers/base/protected/admin/hyperrails.controller";
 import adminInsightsController from "../../controllers/base/protected/admin/insights.controller";
+import adminTreasuryMovesController from "../../controllers/base/protected/admin/treasury-moves.controller";
 import kycController from "../../controllers/base/protected/kyc.controller";
 import beneficiaryController from "../../controllers/base/protected/beneficiary.controller";
 import paymentLinkController from "../../controllers/base/protected/payment-link.controller";
@@ -106,6 +107,7 @@ protectedRouter.use(`${path}/admin/providers`, adminProviderAccountsController);
 protectedRouter.use(`${path}/admin/dashboard-layout`, adminDashboardLayoutController);
 protectedRouter.use(`${path}/admin/hyperrails`, adminHyperRailsController);
 protectedRouter.use(`${path}/admin/insights`, adminInsightsController);
+protectedRouter.use(`${path}/admin/money-moves`, adminTreasuryMovesController);
 protectedRouter.use(`${path}/admin/team`, adminTeamController);
 protectedRouter.use(`${path}/admin/approvals`, adminApprovalsController);
 protectedRouter.use(`${path}/admin/analytics`, adminAnalyticsController);

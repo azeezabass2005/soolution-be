@@ -48,23 +48,23 @@ class UserNoticesService {
             const credited = Number(d?.fromAmount) > 0 ? ` ${amount("NGN", d!.fromAmount)} has been added to your NGN wallet.` : " It's been added to your NGN wallet.";
             // A top-up: money the user paid in themselves
             if (t.purpose === "top_up") {
-                return { type: "transaction.top_up", title: "Your top-up arrived", message: `The ${amount(t.fromCurrency, t.amount)} you paid in has arrived.${credited} Reference: ${ref}.`, link };
+                return { type: "transaction.top_up", title: "Your top-up arrived", message: `The ${amount(t.fromCurrency, t.amount)} you paid in has arrived.${credited}`, link };
             }
             const from = t.payerName ? ` from ${t.payerName}` : "";
             const forWhat = linkTitle ? ` for "${linkTitle}"` : t.paymentLink ? " through your payment link" : "";
-            return { type: "transaction.received", title: "Payment received", message: `You received ${amount(t.fromCurrency, t.amount)}${from}${forWhat}.${credited} Reference: ${ref}.`, link };
+            return { type: "transaction.received", title: "Payment received", message: `You received ${amount(t.fromCurrency, t.amount)}${from}${forWhat}.${credited}`, link };
         }
         const recipient = d?.accountName || d?.momoName || d?.alipayName || null;
         const to = recipient ? ` to ${recipient}` : "";
         const what = `${amount(t.currency, t.amount)}${to}`;
         if (t.status === "completed" || t.status === "successful") {
-            return { type: "transaction.completed", title: "Money sent", message: `${what} has been paid. Reference: ${ref}.`, link };
+            return { type: "transaction.completed", title: "Money sent", message: `${what} has been paid.`, link };
         }
         if (t.status === "failed") {
-            return { type: "transaction.failed", title: "Your transfer didn't go through", message: `${what} couldn't be paid.${reason} If money left your wallet for it, it's been returned. Reference: ${ref}.`, link };
+            return { type: "transaction.failed", title: "Your transfer didn't go through", message: `${what} couldn't be paid.${reason} If money left your wallet for it, it's been returned.`, link };
         }
         if (t.status === "cancelled") {
-            return { type: "transaction.cancelled", title: "Your transfer was cancelled", message: `${what} was cancelled.${reason} Reference: ${ref}.`, link };
+            return { type: "transaction.cancelled", title: "Your transfer was cancelled", message: `${what} was cancelled.${reason}`, link };
         }
         return null;
     }
@@ -76,15 +76,15 @@ class UserNoticesService {
         // Money from a transaction (a receive, a top-up) is told once, by the transaction's own notice
         if (w.type === "funding" && w.transactionId) return null;
         if (w.type === "funding" && w.status === "successful") {
-            return { type: "wallet.funded", title: "Your wallet has been funded", message: `${amount(cur, w.amount)} has been added to your ${cur} wallet. Your balance is now ${amount(cur, w.balanceAfter)}. Reference: ${w.reference}.`, link };
+            return { type: "wallet.funded", title: "Your wallet has been funded", message: `${amount(cur, w.amount)} has been added to your ${cur} wallet. Your balance is now ${amount(cur, w.balanceAfter)}.`, link };
         }
         if (w.type !== "withdrawal") return null;
         const to = w.recipientAccountName ? ` to ${w.recipientAccountName}${w.recipientBankName ? ` (${w.recipientBankName})` : ""}` : "";
         if (w.status === "successful") {
-            return { type: "withdrawal.completed", title: "Withdrawal successful", message: `Your withdrawal of ${amount(cur, w.amount)}${to} was successful. Reference: ${w.reference}.`, link };
+            return { type: "withdrawal.completed", title: "Withdrawal successful", message: `Your withdrawal of ${amount(cur, w.amount)}${to} was successful.`, link };
         }
         const reason = w.failureReason ? ` Reason: ${w.failureReason}.` : "";
-        return { type: "withdrawal.failed", title: "Your withdrawal didn't go through", message: `${amount(cur, w.amount)}${to} couldn't be paid.${reason} The money is back in your wallet. Reference: ${w.reference}.`, link };
+        return { type: "withdrawal.failed", title: "Your withdrawal didn't go through", message: `${amount(cur, w.amount)}${to} couldn't be paid.${reason} The money is back in your wallet.`, link };
     }
 
     /** For a path that tells the user itself (e.g. with a receipt attached): don't tell them again */

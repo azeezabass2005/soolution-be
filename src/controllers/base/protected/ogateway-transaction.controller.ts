@@ -121,6 +121,10 @@ class OGatewayTransactionController extends BaseController {
                 toCurrency: "NGN",
                 idempotencyKey: typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey : undefined,
                 payer: { name: `${user.firstName ?? ""} ${user.lastName ?? ""}`.trim(), email: user.email },
+                // A saved mobile money number fills in Fincra's page (no network: it stays the checkout page)
+                ...(typeof req.body?.payFrom?.number === "string" && /^[+\d\s()-]{6,20}$/.test(req.body.payFrom.number)
+                    ? { sender: { accountNumber: req.body.payFrom.number, accountName: typeof req.body.payFrom.name === "string" ? req.body.payFrom.name.slice(0, 120) : undefined } }
+                    : {}),
                 redirectUrl: `${config.FRONTEND_URL}/dashboard/user/wallet?topup=done`,
                 topUp: true,
             }, user.id));

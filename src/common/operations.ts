@@ -112,6 +112,14 @@ export interface OperationsConfig {
 /** Our own wallets at providers that only show them on their portals (YellowCard's top-up addresses) */
 export interface TreasuryConfig {
     topUpAddresses: Array<{ provider: "yellowcard"; coin: string; network: string; address: string }>;
+    /** Our wallets YellowCard has whitelisted: the only places a YellowCard withdrawal can go */
+    withdrawAddresses?: Array<{ provider: "yellowcard"; coin: string; network: string; address: string }>;
+    /** Our company registration number (YellowCard's travel rule asks for it on withdrawals) */
+    registrationNumber?: string;
+    /** Naira always kept at Fincra: profit above it can be withdrawn to our bank */
+    reserveNgn?: number;
+    /** Our bank account, where profit is withdrawn from Fincra */
+    payoutBank?: { bankCode: string; bankName: string; accountNumber: string; accountName: string } | null;
 }
 
 /** Which sections of the admin dashboard are hidden (keys the admin app defines) */
@@ -136,7 +144,7 @@ export const DEFAULT_OPERATIONS: OperationsConfig = {
         autoConvert: false,
     },
     ghanaAccount: { rate: 0, fee: { percent: 0, fixed: 0, min: 0, cap: 0 } },
-    treasury: { topUpAddresses: [] },
+    treasury: { topUpAddresses: [], withdrawAddresses: [], registrationNumber: "", reserveNgn: 0, payoutBank: null },
     adminDashboard: { hidden: [] },
 };
 
@@ -196,17 +204,54 @@ export function withOperationDefaults(stored: unknown): OperationsConfig {
             rate: Number(s.ghanaAccount?.rate) > 0 ? Number(s.ghanaAccount?.rate) : 0,
             fee: { ...DEFAULT_OPERATIONS.ghanaAccount.fee, ...(s.ghanaAccount?.fee ?? {}) },
         },
-        treasury: { topUpAddresses: Array.isArray(s.treasury?.topUpAddresses) ? s.treasury!.topUpAddresses.map((a) => ({ ...a })) : [] },
+        treasury: {
+            topUpAddresses: Array.isArray(s.treasury?.topUpAddresses) ? s.treasury!.topUpAddresses.map((a) => ({ ...a })) : [],
+            withdrawAddresses: Array.isArray(s.treasury?.withdrawAddresses) ? s.treasury!.withdrawAddresses.map((a) => ({ ...a })) : [],
+            registrationNumber: typeof s.treasury?.registrationNumber === "string" ? s.treasury.registrationNumber : "",
+            reserveNgn: Number(s.treasury?.reserveNgn) > 0 ? Number(s.treasury!.reserveNgn) : 0,
+            payoutBank: s.treasury?.payoutBank ? { ...s.treasury.payoutBank } : null,
+        },
         adminDashboard: { hidden: Array.isArray(s.adminDashboard?.hidden) ? s.adminDashboard!.hidden.map(String) : [] },
     };
 }
 
 /** Checks the saved top-up addresses (throws OperationsError) */
-function mergeTreasury(patch: unknown): TreasuryConfig {
-    const list = (patch as { topUpAddresses?: unknown })?.topUpAddresses;
-    if (!Array.isArray(list)) throw new OperationsError("Top-up addresses must be a list");
-    if (list.length > 20) throw new OperationsError("Up to 20 top-up addresses");
-    const out = list.map((raw: any) => {
+function mergeTreasury(patch: unknown, current?: TreasuryConfig): TreasuryConfig {
+    const p = (patch ?? {}) as { topUpAddresses?: unknown; withdrawAddresses?: unknown; registrationNumber?: unknown; reserveNgn?: unknown; payoutBank?: unknown };
+    const registrationNumber = p.registrationNumber === undefined ? current?.registrationNumber ?? "" : String(p.registrationNumber ?? "").trim();
+    if (registrationNumber && !/^[A-Za-z0-9 /-]{3,30}$/.test(registrationNumber)) throw new OperationsError("Enter the company registration number (e.g. RC1234567)");
+    let reserveNgn = current?.reserveNgn ?? 0;
+    if (p.reserveNgn !== undefined) {
+        const n = Number(p.reserveNgn);
+        if (!Number.isFinite(n) || n < 0 || n > 1e12) throw new OperationsError("Enter the reserve in naira (0 or more)");
+        reserveNgn = Math.round(n * 100) / 100;
+    }
+    return {
+        topUpAddresses: p.topUpAddresses === undefined ? current?.topUpAddresses ?? [] : cleanAddresses(p.topUpAddresses, "top-up"),
+        withdrawAddresses: p.withdrawAddresses === undefined ? current?.withdrawAddresses ?? [] : cleanAddresses(p.withdrawAddresses, "withdrawal"),
+        registrationNumber,
+        reserveNgn,
+        payoutBank: p.payoutBank === undefined ? current?.payoutBank ?? null : cleanPayoutBank(p.payoutBank),
+    };
+}
+
+function cleanPayoutBank(raw: unknown): TreasuryConfig["payoutBank"] {
+    if (raw === null) return null;
+    const b = (raw ?? {}) as Record<string, unknown>;
+    const bankCode = String(b.bankCode ?? "").trim();
+    const bankName = String(b.bankName ?? "").trim().slice(0, 80);
+    const accountNumber = String(b.accountNumber ?? "").replace(/\s/g, "");
+    const accountName = String(b.accountName ?? "").trim().replace(/\s+/g, " ").slice(0, 100);
+    if (!/^[0-9A-Za-z]{2,12}$/.test(bankCode) || !bankName) throw new OperationsError("Pick our bank");
+    if (!/^\d{10}$/.test(accountNumber)) throw new OperationsError("Enter the 10-digit account number");
+    if (accountName.length < 3) throw new OperationsError("Check the account name");
+    return { bankCode, bankName, accountNumber, accountName };
+}
+
+function cleanAddresses(list: unknown, what: string): TreasuryConfig["topUpAddresses"] {
+    if (!Array.isArray(list)) throw new OperationsError(`The ${what} addresses must be a list`);
+    if (list.length > 20) throw new OperationsError(`Up to 20 ${what} addresses`);
+    return list.map((raw: any) => {
         const coin = String(raw?.coin ?? "").trim().toUpperCase();
         const network = String(raw?.network ?? "").trim().toUpperCase();
         const address = String(raw?.address ?? "").trim();
@@ -215,7 +260,6 @@ function mergeTreasury(patch: unknown): TreasuryConfig {
         if (!/^[A-Za-z0-9:_-]{20,120}$/.test(address)) throw new OperationsError(`That ${coin} address doesn't look right`);
         return { provider: "yellowcard" as const, coin, network, address };
     });
-    return { topUpAddresses: out };
 }
 
 /** Checks the hidden admin dashboard sections (throws OperationsError) */
@@ -305,7 +349,7 @@ export function mergeOperations(current: OperationsConfig, patch: unknown): Oper
     if (!patch || typeof patch !== "object") throw new OperationsError("Operations settings must be an object");
     const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig>; routes?: unknown; moneyMovement?: unknown; ghanaAccount?: unknown; treasury?: unknown; adminDashboard?: unknown };
     const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) }, moneyMovement: structuredClone(current.moneyMovement ?? DEFAULT_OPERATIONS.moneyMovement), ghanaAccount: structuredClone(current.ghanaAccount ?? DEFAULT_OPERATIONS.ghanaAccount), treasury: structuredClone(current.treasury ?? DEFAULT_OPERATIONS.treasury), adminDashboard: structuredClone(current.adminDashboard ?? DEFAULT_OPERATIONS.adminDashboard) };
-    if (p.treasury !== undefined) next.treasury = mergeTreasury(p.treasury);
+    if (p.treasury !== undefined) next.treasury = mergeTreasury(p.treasury, next.treasury);
     if (p.adminDashboard !== undefined) next.adminDashboard = mergeAdminDashboard(p.adminDashboard);
     if (p.moneyMovement !== undefined) next.moneyMovement = mergeMoneyMovement(next.moneyMovement, p.moneyMovement);
     if (p.ghanaAccount !== undefined) next.ghanaAccount = mergeGhanaAccount(next.ghanaAccount, p.ghanaAccount);

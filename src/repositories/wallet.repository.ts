@@ -76,6 +76,20 @@ class WalletRepository {
         return { wallet: existing, created: false };
     }
 
+    /** Fincra declined the account number and it hasn't been asked for with the BVN's name yet */
+    async listDeclinedForNameRetry(limit: number): Promise<Wallet[]> {
+        const rows = await exec().select().from(wallets)
+            .where(and(
+                eq(wallets.dvaProvider, "fincra"),
+                eq(wallets.dvaStatus, "declined"),
+                eq(wallets.isDVAProvisioned, false),
+                sql`coalesce(${wallets.dvaNameSource}, 'profile') = 'profile'`,
+            ))
+            .orderBy(asc(wallets.updatedAt))
+            .limit(limit);
+        return rows.map((row) => stripNulls(row));
+    }
+
     async update(id: string, patch: WalletUpdate, tx?: Executor): Promise<Wallet | undefined> {
         const [row] = await exec(tx).update(wallets).set(definedOnly(patch)).where(eq(wallets.id, id)).returning();
         return row ? stripNulls(row) : undefined;

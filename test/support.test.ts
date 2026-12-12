@@ -85,6 +85,22 @@ describe("support and disputes", () => {
         expect((await call("POST", `/protected/support/${id}/messages`, user, { body: "One more thing" })).status).toBe(409);
     });
 
+    it("lets the support team start a conversation with a user, who can reply", async () => {
+        const boss = await createUser({ role: ROLE_MAP.ADMIN } as any);
+        const role = await adminAccessService.createRole({ name: "Support desk 2", permissions: ["support"] }, boss.id);
+        const agent = await createUser({ role: ROLE_MAP.ADMIN, adminRoleId: role.id } as any);
+        const user = await createUser({ email: "reach.out@example.test" });
+        const started = await call("POST", "/protected/admin/support", agent, { userId: user.id, subject: "About your top-up", body: "Your top-up is held for a quick check." });
+        expect(started.body.data).toMatchObject({ kind: "support", status: "answered", messages: [{ fromTeam: true, body: "Your top-up is held for a quick check." }] });
+        expect(sentToUsers.at(-1)).toMatchObject({ to: "reach.out@example.test", title: "Message from SolutionPay: About your top-up" });
+        const id = started.body.data.id;
+        expect((await call("POST", `/protected/support/${id}/messages`, user, { body: "Okay, thanks" })).body.data.status).toBe("open");
+        // Someone without support access can't
+        const other = await adminAccessService.createRole({ name: "Disputes only", permissions: ["transactions.disputes"] }, boss.id);
+        const disputer = await createUser({ role: ROLE_MAP.ADMIN, adminRoleId: other.id } as any);
+        expect((await call("POST", "/protected/admin/support", disputer, { userId: user.id, subject: "Hello there", body: "Hi" })).status).toBe(403);
+    });
+
     it("keeps disputes to the disputes team, one open per transaction, with an outcome the user sees", async () => {
         const boss = await createUser({ role: ROLE_MAP.ADMIN } as any);
         const supportOnly = await adminAccessService.createRole({ name: "Support only 2", permissions: ["support"] }, boss.id);

@@ -11,6 +11,8 @@ import WalletTransactionService from "./wallet-transaction.service";
 import { isLowBalanceError } from "../utils/provider-errors";
 import fincraService, { FincraError } from "./fincra.service";
 import userRepository from "../repositories/user.repository";
+import identityService from "./identity.service";
+import { accountNameFor } from "../utils/bvn-name.utils";
 import { decryptIdentity } from "../utils/identity-crypto.utils";
 import { IDENTITY_STATUS, IDENTITY_REQUIRED_CODE } from "../common/identity.constants";
 import journalRepository from "../repositories/journal.repository";
@@ -233,32 +235,60 @@ class WalletService {
      * re-checked instead.
      */
     async provisionDVA(walletId: string, owner: DvaOwner): Promise<Wallet> {
-        const wallet = await walletRepository.findById(walletId);
+        let wallet = await walletRepository.findById(walletId);
         if (!wallet) throw errorResponseMessage.resourceNotFound("Wallet");
         if (wallet.isDVAProvisioned) return wallet;
 
+        const loadUser = async () => {
+            const found = await userRepository.findById(owner.id, { withSecrets: true });
+            if (!found) throw errorResponseMessage.resourceNotFound("User");
+            return found;
+        };
+        const bvnName = async (u: Awaited<ReturnType<typeof loadUser>>) =>
+            identityService.ensureBvnNameParts(u).catch((error: any) => {
+                logger.warn("Couldn't get the BVN name parts", { userId: u.id, error: error?.message });
+                return null;
+            });
+
         // Requested before: see whether Fincra has approved it
+        let retry = false;
         if (wallet.dvaProvider === FINCRA && wallet.dvaExternalId) {
             if (wallet.dvaStatus === "declined") {
-                throw errorResponseMessage.createError(409, "We couldn't open your account number. Please contact support.", ErrorSeverity.MEDIUM, { code: "DVA_DECLINED" });
+                // Most declines are the name not matching the BVN (a middle name typed as the
+                // last name). If it wasn't asked for with the BVN's own name, ask once more with it.
+                const tried = wallet.dvaNameSource === "bvn" || wallet.dvaNameSource === "no_bvn_name";
+                const declinedUser = tried ? null : await loadUser();
+                const declinedName = declinedUser ? await bvnName(declinedUser) : null;
+                if (!declinedName) {
+                    // Nothing better to ask with: don't look again (support handles it)
+                    if (!tried) await walletRepository.update(wallet.id, { dvaNameSource: "no_bvn_name" });
+                    throw errorResponseMessage.createError(409, "We couldn't open your account number. Please contact support.", ErrorSeverity.MEDIUM, { code: "DVA_DECLINED" });
+                }
+                logger.info("Virtual account was declined; asking again with the name on the BVN", { walletId, externalId: wallet.dvaExternalId });
+                wallet = (await walletRepository.update(wallet.id, { dvaProvider: null, dvaExternalId: null, dvaStatus: null })) ?? wallet;
+                retry = true;
+            } else {
+                const account = await fincraService.getVirtualAccount(wallet.dvaExternalId);
+                return (await this.applyVirtualAccount(wallet, account)) ?? wallet;
             }
-            const account = await fincraService.getVirtualAccount(wallet.dvaExternalId);
-            return (await this.applyVirtualAccount(wallet, account)) ?? wallet;
         }
 
-        const user = await userRepository.findById(owner.id, { withSecrets: true });
-        if (!user) throw errorResponseMessage.resourceNotFound("User");
+        const user = await loadUser();
         const bvnEnc = user.identity?.bvnEnc;
         if (user.identity?.status !== IDENTITY_STATUS.VERIFIED || !bvnEnc) {
             throw errorResponseMessage.createError(403, "Verify your identity to get your account number.", ErrorSeverity.LOW, { code: IDENTITY_REQUIRED_CODE });
         }
 
+        // The BVN's own first and last name: Fincra checks the account name against it
+        const parts = await bvnName(user);
+        const name = parts ? { firstName: parts.firstName, lastName: parts.lastName, source: "bvn" as const } : accountNameFor(user);
         const request = {
-            firstName: user.firstName || "",
-            lastName: user.lastName || "",
+            firstName: name.firstName,
+            lastName: name.lastName,
             email: user.email,
             bvn: decryptIdentity(bvnEnc),
-            merchantReference: `sp-va-${wallet.id}`,
+            // A new reference for the second request: Fincra refuses a reused one
+            merchantReference: retry ? `sp-va-${wallet.id}-bvn` : `sp-va-${wallet.id}`,
         };
         // Moniepoint (FINCRA_VA_CHANNEL) by default. If Fincra refuses that bank,
         // the user still gets an account number, at Fincra's default bank.
@@ -274,9 +304,27 @@ class WalletService {
         }
         const externalId = String(account?._id || account?.id || "");
         if (!externalId) throw errorResponseMessage.createError(500, "Our payment provider didn't return an account. Please try again.", ErrorSeverity.HIGH);
-        const pending = await walletRepository.update(wallet.id, { dvaProvider: FINCRA, dvaExternalId: externalId, dvaStatus: String(account?.status || "pending") });
-        logger.info("Fincra virtual account requested", { walletId, externalId, status: account?.status });
+        const pending = await walletRepository.update(wallet.id, { dvaProvider: FINCRA, dvaExternalId: externalId, dvaStatus: String(account?.status || "pending"), dvaNameSource: name.source });
+        logger.info("Fincra virtual account requested", { walletId, externalId, status: account?.status, nameSource: name.source, retry });
         return (await this.applyVirtualAccount(pending ?? wallet, account)) ?? pending ?? wallet;
+    }
+
+    /**
+     * Wallets whose account number Fincra declined when it was asked for with
+     * the name the user typed: ask again with the BVN's own name (once each).
+     */
+    async retryDeclinedAccountNumbers(limit = 10): Promise<{ scanned: number; ready: number }> {
+        const declined = await walletRepository.listDeclinedForNameRetry(limit);
+        let ready = 0;
+        for (const wallet of declined) {
+            try {
+                const after = await this.provisionDVA(wallet.id, { id: wallet.user });
+                if (after.isDVAProvisioned) ready++;
+            } catch (error: any) {
+                logger.warn("Retrying a declined account number failed", { walletId: wallet.id, error: error?.message });
+            }
+        }
+        return { scanned: declined.length, ready };
     }
 
     /**

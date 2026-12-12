@@ -1,3 +1,4 @@
+import ledgerService from "../../../services/ledger.service";
 import inboxService from "../../../services/inbox.service";
 import adminActionCodesService, { type AdminAction } from "../../../services/admin-action-codes.service";
 import paymentLinkService from "../../../services/payment-link.service";
@@ -79,6 +80,8 @@ class UserController extends BaseController {
         this.router.put("/:id/currencies", RoleMiddleware.can("platform_controls"), this.setUserCurrencies.bind(this));
         // Destructive actions need a code emailed to the admin first: ask for it here
         this.router.post("/:id/action-code", RoleMiddleware.isStaff, this.requestActionCode.bind(this));
+        // Take money out of a user's naira wallet (with a reason and the emailed code)
+        this.router.post("/:id/debit", RoleMiddleware.can("users.debit"), this.debitUser.bind(this));
         // Delete a customer for good (super admins only, with the emailed code)
         this.router.delete("/:id", RoleMiddleware.isAdmin, this.deleteUser.bind(this));
         // Large-payout approvals for one user: exempt, or their own limit (super admins: platform controls)
@@ -378,15 +381,25 @@ class UserController extends BaseController {
     private async requestActionCode(req: Request, res: Response, next: NextFunction) {
         try {
             const action = String(req.body?.action || "") as AdminAction;
-            if (action !== "delete_user" && action !== "reset_verification") {
+            if (action !== "delete_user" && action !== "reset_verification" && action !== "debit_balance") {
                 return next(errorResponseMessage.createError(400, "Unknown action", ErrorSeverity.LOW));
             }
             const access = await accessOf(res);
-            const ok = action === "delete_user" ? access.superAdmin : hasPermission(access, "users.identity");
+            const ok = action === "delete_user" ? access.superAdmin : action === "debit_balance" ? hasPermission(access, "users.debit") : hasPermission(access, "users.identity");
             if (!ok) return next(errorResponseMessage.createError(403, action === "delete_user" ? "Only a super admin can delete a user" : "You don't have permission to perform this action", ErrorSeverity.HIGH));
             const target = await this.userService.findById(req.params.id);
             if (!target) return next(errorResponseMessage.resourceNotFound("User"));
             this.sendSuccess(res, await adminActionCodesService.request(res.locals.user, action, target));
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    private async debitUser(req: Request, res: Response, next: NextFunction) {
+        try {
+            if (!isUuid(req.params.id)) return next(errorResponseMessage.resourceNotFound("User"));
+            await adminActionCodesService.consume(res.locals.user.id, "debit_balance", req.params.id, req.body?.challengeId, req.body?.code);
+            this.sendSuccess(res, await ledgerService.adminDebit({ userId: req.params.id, amount: Number(req.body?.amount), reason: String(req.body?.reason ?? ""), adminId: res.locals.user.id }));
         } catch (error) {
             next(error);
         }

@@ -1,3 +1,4 @@
+import treasuryMovesService from "./treasury-moves.service";
 import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import { fxConversions, fxQuotes, transactionDetails, transactions, users, walletTransactions } from "../db/schema";
 import { exec } from "../repositories/utils";
@@ -45,6 +46,8 @@ export interface ProfitRow {
     volumeNgn?: number;
     /** profitNgn as a % of volumeNgn */
     profitPercent?: number | null;
+    /** The provider rate came from a money move (the real rate), not the estimate made when it was priced */
+    moveReference?: string;
 }
 
 export interface ProfitFilter {
@@ -107,17 +110,24 @@ class AdminProfitService {
                 : [];
             const converted = new Map(conversions.map((c) => [c.transactionId, c]));
             const pricing = await platformSettingsService.getPricing();
+            // The real rate from the money move that covered it (YellowCard, and Ghana account receives at Spotflow)
+            const moved = await treasuryMovesService.ratesFor(rows.filter((r) => r.t.detailType === "yellowcard" || r.t.detailType === "spotflow").map((r) => r.t.id));
+            const fromMove = (id: string) => {
+                const m = moved.get(id);
+                return m ? { rate: m.unitRateNgn, extra: { moveReference: m.reference, note: `Rate from money move ${m.reference}` } } : null;
+            };
 
             for (const { t, d } of rows) {
                 const fee = n(d?.feeAmount);
                 // YellowCard: priced at the provider's rate (stored, or worked back from the old global markup)
                 if (t.detailType === "yellowcard" && (d?.type ?? "yellowcard") === "yellowcard") {
                     const units = n(t.amount);
+                    const move = fromMove(t.id);
                     const markup = n(d?.markupPercent) / 100;
                     // Paid from a wallet in the send's own currency: nothing was converted here (the
                     // spread was earned when the user exchanged into it), so only the wallet fee counts
                     if (kinds.includes("send") && d?.fundingCurrency && d.fundingCurrency !== "NGN") {
-                        const unitCost = n(d?.providerRate);
+                        const unitCost = move?.rate || n(d?.providerRate);
                         const walletFee = n(d?.fundingFee);
                         const feeNgn = r2(walletFee * unitCost);
                         out.push({ ...this.base(t, "send"), feeNgn, spreadNgn: 0, profitNgn: unitCost > 0 ? feeNgn : null, userRate: null, providerRate: unitCost > 0 ? rate(unitCost) : null, volumeNgn: unitCost > 0 ? r2(units * unitCost) : undefined, note: `Paid from ${d.fundingCurrency} wallet: no conversion` });
@@ -127,7 +137,7 @@ class AdminProfitService {
                         const charged = n(d?.fromAmount);
                         const subtotal = charged - fee;
                         const userRate = units > 0 ? subtotal / units : 0;
-                        const providerRate = n(d?.providerRate) || (userRate > 0 ? userRate / (1 + markup) : 0);
+                        const providerRate = move?.rate || n(d?.providerRate) || (userRate > 0 ? userRate / (1 + markup) : 0);
                         if (!(units > 0 && providerRate > 0 && charged > 0)) {
                             out.push({ ...this.base(t, "send"), feeNgn: fee, spreadNgn: null, profitNgn: null, userRate: userRate || null, providerRate: null, note: "Rate not recorded" });
                             continue;
@@ -137,12 +147,12 @@ class AdminProfitService {
                         const ycFee = ycFeeUnits(d?.ycRawPayload);
                         const providerFee = ycFee !== null ? ycFee * providerRate : subtotal * n(d?.providerFeePercent) / 100;
                         const profit = r2(charged - (units * providerRate + providerFee));
-                        out.push({ ...this.base(t, "send"), feeNgn: fee, spreadNgn: r2(profit - r2(fee - providerFee)), profitNgn: profit, userRate: rate(userRate), providerRate: rate(providerRate), volumeNgn: r2(charged) });
+                        out.push({ ...this.base(t, "send"), feeNgn: fee, spreadNgn: r2(profit - r2(fee - providerFee)), profitNgn: profit, userRate: rate(userRate), providerRate: rate(providerRate), volumeNgn: r2(charged), ...move?.extra });
                     } else if (t.currency === "NGN" && t.fromCurrency !== "NGN" && kinds.includes("receive")) {
                         const credited = n(d?.fromAmount);
                         const gross = credited + fee;
                         const userRate = units > 0 ? gross / units : 0;
-                        const providerRate = n(d?.providerRate) || (userRate > 0 && markup < 1 ? userRate / (1 - markup) : 0);
+                        const providerRate = move?.rate || n(d?.providerRate) || (userRate > 0 && markup < 1 ? userRate / (1 - markup) : 0);
                         if (!(units > 0 && providerRate > 0)) {
                             out.push({ ...this.base(t, "receive"), feeNgn: fee, spreadNgn: null, profitNgn: null, userRate: userRate || null, providerRate: null, note: "Rate not recorded" });
                             continue;
@@ -152,7 +162,7 @@ class AdminProfitService {
                         const ycFee = ycFeeUnits(d?.ycRawPayload);
                         const providerFee = ycFee !== null ? ycFee * providerRate : gross * n(d?.providerFeePercent) / 100;
                         const profit = r2(units * providerRate - providerFee - credited);
-                        out.push({ ...this.base(t, "receive"), feeNgn: fee, spreadNgn: r2(profit - r2(fee - providerFee)), profitNgn: profit, userRate: rate(userRate), providerRate: rate(providerRate), volumeNgn: r2(gross) });
+                        out.push({ ...this.base(t, "receive"), feeNgn: fee, spreadNgn: r2(profit - r2(fee - providerFee)), profitNgn: profit, userRate: rate(userRate), providerRate: rate(providerRate), volumeNgn: r2(gross), ...move?.extra });
                     }
                     continue;
                 }
@@ -204,6 +214,17 @@ class AdminProfitService {
                     const c = converted.get(t.id);
                     const units = n(t.amount);
                     const userRate = units > 0 && gross > 0 ? rate(gross / units) : null;
+                    // Ghana account receives: the cedis stay at Spotflow until a money move takes them to naira
+                    if (t.detailType === "spotflow") {
+                        const move = fromMove(t.id);
+                        if (!move || !(units > 0)) {
+                            out.push({ ...this.base(t, "receive"), feeNgn: fee, spreadNgn: null, profitNgn: null, userRate, providerRate: null, note: "Waiting for a money move" });
+                            continue;
+                        }
+                        const profit = r2(units * move.rate - credited);
+                        out.push({ ...this.base(t, "receive"), feeNgn: fee, spreadNgn: r2(profit - platformFee), profitNgn: profit, userRate, providerRate: rate(move.rate), volumeNgn: r2(gross), ...move.extra });
+                        continue;
+                    }
                     if (!c || c.status !== "successful" || !(n(c.amountReceived) > 0)) {
                         out.push({ ...this.base(t, "receive"), feeNgn: fee, spreadNgn: null, profitNgn: null, userRate, providerRate: null, note: c ? "Converting to naira" : "Not converted to naira" });
                         continue;

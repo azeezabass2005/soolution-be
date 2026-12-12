@@ -267,6 +267,34 @@
       "when": 1796633327721,
       "tag": "0037_ghana_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796987755172,
+      "tag": "0038_conversion_holds",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796988801306,
+      "tag": "0039_backfill_whatsapp_numbers",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797042354925,
+      "tag": "0040_bvn_names_and_dva_name_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797043945480,
+      "tag": "0041_treasury_moves",
+      "breakpoints": true
     }
   ]
 }

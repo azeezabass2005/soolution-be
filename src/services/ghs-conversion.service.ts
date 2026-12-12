@@ -1,5 +1,6 @@
 import fincraService, { FincraError } from "./fincra.service";
 import fxConversionRepository, { type FxConversion } from "../repositories/fx-conversion.repository";
+import walletRepository from "../repositories/wallet.repository";
 import transactionRepository from "../repositories/transaction.repository";
 import transactionDetailRepository from "../repositories/transaction-detail.repository";
 import ledgerService from "./ledger.service";
@@ -66,9 +67,13 @@ class GhsConversionService {
     }
 
     /** Queues the conversion for a receipt, in the same database transaction as the credit */
-    async queueForReceipt(input: { transactionId: string; ghsAmount: number; bookedNgn: number; currency?: string }, tx: Executor): Promise<void> {
+    async queueForReceipt(input: { transactionId: string; ghsAmount: number; bookedNgn: number; currency?: string; hold?: { walletId: string; ngn: number } }, tx: Executor): Promise<void> {
         if (!this.enabled || !(input.ghsAmount > 0)) return;
-        await fxConversionRepository.queue({
+        // The naira credited can't be withdrawn, sent or exchanged until the cedis have
+        // settled at Fincra and been converted (released when the conversion is booked)
+        const hold = input.hold && input.hold.ngn > 0 ? { heldNgn: round2(input.hold.ngn), heldWalletId: input.hold.walletId } : {};
+        const row = await fxConversionRepository.queue({
+            ...hold,
             transactionId: input.transactionId,
             provider: WEBHOOK_PROVIDER.FINCRA,
             // GHS, or another currency Fincra collected (KES, XOF…): all converted to naira
@@ -77,6 +82,22 @@ class GhsConversionService {
             sourceAmount: round2(input.ghsAmount),
             bookedNgn: round2(input.bookedNgn),
         }, tx);
+        if (row && input.hold && input.hold.ngn > 0) await walletRepository.hold(input.hold.walletId, round2(input.hold.ngn), tx);
+    }
+
+    /** Lets the receipt's naira leave the wallet (once) */
+    private async releaseHold(conversion: FxConversion, tx: Executor): Promise<void> {
+        if (!(Number(conversion.heldNgn) > 0) || !conversion.heldWalletId || conversion.holdReleasedAt) return;
+        const claimed = await fxConversionRepository.markHoldReleased(conversion.id, tx);
+        if (claimed) await walletRepository.release(conversion.heldWalletId, Number(conversion.heldNgn), tx);
+    }
+
+    /** Admin: let the naira be withdrawn without waiting for the conversion */
+    async releaseHoldNow(transactionId: string): Promise<boolean> {
+        const conversion = await fxConversionRepository.findByTransaction(transactionId);
+        if (!conversion || !(Number(conversion.heldNgn) > 0) || conversion.holdReleasedAt) return false;
+        await withTransaction((tx) => this.releaseHold(conversion, tx));
+        return true;
     }
 
     /**
@@ -336,6 +357,7 @@ class GhsConversionService {
                 lastError: null,
             }, tx);
             if (!claimed) return;
+            await this.releaseHold(conversion, tx);
             const legs = [
                 { accountCode: fincraCashCode("NGN"), direction: JOURNAL_DIRECTION.DEBIT, amount: receivedNgn },
                 { accountCode: fincraCashCode(conversion.sourceCurrency), direction: JOURNAL_DIRECTION.CREDIT, amount: booked },

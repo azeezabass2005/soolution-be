@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, ilike, inArray, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, isNull, eq, gte, ilike, inArray, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { users, userTierHistory } from "../db/schema";
 import type { Executor } from "../db/client";
 import type { PublicUser, User, UserIdentity, UserTierHistoryEntry } from "../types/entities";
@@ -36,6 +36,10 @@ const IDENTITY_COLUMNS = {
     proofOfAddress: "identityProofOfAddress",
     detailsUpdatedAt: "identityDetailsUpdatedAt",
     verifiedName: "identityVerifiedName",
+    firstName: "identityFirstName",
+    middleName: "identityMiddleName",
+    lastName: "identityLastName",
+    namesCheckedAt: "identityNamesCheckedAt",
     verifiedAt: "identityVerifiedAt",
     method: "identityMethod",
     failureReason: "identityFailureReason",
@@ -146,6 +150,15 @@ class UserRepository {
     }
 
     /** Returns the updated user, or undefined if it doesn't exist */
+    /** Verified users whose BVN name parts haven't been looked for yet (oldest first) */
+    async listVerifiedWithoutNameCheck(limit: number): Promise<User[]> {
+        const rows = await exec().select().from(users)
+            .where(and(eq(users.identityStatus, "verified"), isNull(users.identityNamesCheckedAt), isNull(users.identityFirstName)))
+            .orderBy(asc(users.identityVerifiedAt))
+            .limit(limit);
+        return rows.map((row) => toUser(row));
+    }
+
     async update(id: string, patch: UserUpdate, tx?: Executor): Promise<User | undefined> {
         if (!isUuid(id)) return undefined;
         const values = definedOnly(patch as Record<string, unknown>);

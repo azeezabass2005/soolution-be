@@ -329,6 +329,57 @@ class LedgerService {
     }
 
     /**
+     * An admin takes money out of a user's naira wallet (a correction, a
+     * reversal of something credited by mistake). Posts debit USER_WALLET_NGN,
+     * credit SUSPENSE_NGN, so the money sits in suspense until it's dealt with;
+     * shows in the user's history with the reason. Only what isn't held can go.
+     */
+    async adminDebit(opts: { userId: string; amount: number; reason: string; adminId: string }) {
+        const amount = Math.round(Number(opts.amount) * 100) / 100;
+        const reason = String(opts.reason || '').trim();
+        if (!(amount > 0)) throw errorResponseMessage.payloadIncorrect('Enter the amount to take out');
+        if (reason.length < 5) throw errorResponseMessage.payloadIncorrect('Say why (at least a few words); the user sees it in their history');
+        return withTransaction(async (tx) => {
+            const wallet = await walletRepository.findByUserAndCurrency(opts.userId, 'NGN', tx);
+            if (!wallet) throw errorResponseMessage.resourceNotFound('Wallet for user');
+            const debited = await walletRepository.debit(wallet.id, amount, tx);
+            if (!debited) throw errorResponseMessage.payloadIncorrect(`The wallet doesn't have ₦${amount.toLocaleString('en-NG')} it can give up (part may be held, or the wallet is frozen)`);
+            const userAccountCode = userWalletAccountCode(opts.userId, wallet.currency);
+            await accountRepository.createIfMissing({
+                code: userAccountCode, type: ACCOUNT_TYPE.LIABILITY, currency: wallet.currency,
+                name: `User wallet ${wallet.currency} — ${opts.userId}`, ownerUser: opts.userId, ownerWallet: wallet.id, balance: 0, isSystem: false,
+            }, tx);
+            const reference = `ADJ-${Date.now().toString(36).toUpperCase()}`;
+            const post = await this.post({
+                legs: [
+                    { accountCode: userAccountCode, direction: JOURNAL_DIRECTION.DEBIT, amount },
+                    { accountCode: SYSTEM_ACCOUNT_CODES.SUSPENSE_NGN, direction: JOURNAL_DIRECTION.CREDIT, amount },
+                ],
+                source: JOURNAL_SOURCE.MANUAL_ATTRIBUTION,
+                reference,
+                description: `Admin debit from user ${opts.userId} — ${reason}`,
+                metadata: { adminDebit: true, reason, debitedBy: opts.adminId },
+                postedBy: opts.adminId,
+                tx,
+            });
+            await walletTransactionRepository.create({
+                wallet: wallet.id,
+                user: opts.userId,
+                type: WALLET_TRANSACTION_TYPE.REVERSAL,
+                status: WALLET_TRANSACTION_STATUS.SUCCESSFUL,
+                amount,
+                reference,
+                balanceBefore: Math.round((debited.balance + amount) * 100) / 100,
+                balanceAfter: debited.balance,
+                description: `Adjustment by SolutionPay: ${reason}`,
+                currency: wallet.currency,
+            }, tx);
+            logger.warn('Admin debited a user wallet', { userId: opts.userId, amount, adminId: opts.adminId, reference, txGroupId: post.txGroupId });
+            return { reference, amount, balance: debited.balance };
+        });
+    }
+
+    /**
      * Convenience helper for callers that don't already have a transaction.
      * Wraps post() in its own transaction. Avoid in money paths that need to
      * coordinate with other writes (use post() with the caller's tx there).

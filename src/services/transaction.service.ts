@@ -1218,6 +1218,7 @@ class TransactionService {
                 markupPercent,
                 // What each unit cost us at YellowCard (our USD rate when set), for profit
                 providerRate,
+                providerUsdRate: price.ngnPerUsd,
                 accountName: destination.accountName,
                 accountNumber: destination.accountNumber,
                 institutionType: destination.accountType,
@@ -1728,6 +1729,7 @@ class TransactionService {
                 markupPercent,
                 // What each unit fetches us at YellowCard (our USD rate when set), for profit
                 providerRate,
+                providerUsdRate: price.ngnPerUsd,
                 accountName: destination?.accountName,
                 accountNumber: destination?.accountNumber,
                 institutionType: destination?.accountType,
@@ -3653,6 +3655,8 @@ class TransactionService {
             const credited = await withTransaction(async (tx) => {
                 if (!(await this.claimStatus(transaction, TRANSACTION_STATUS.COMPLETED as TransactionStatus, { completedAt: new Date() }, tx))) return false;
                 await this.creditWalletFromGhsCollection(transaction, detail, wallet.id, tx);
+                // A large receive is already held for checks: that hold covers it
+                const heldForChecks = Number((await transactionRepository.findById(transaction.id, tx))?.heldAmount) || 0;
                 await transactionDetailRepository.update(detail.id, { providerStatus: status, providerPayload: checkout }, tx);
                 // Turn the cedis into naira at Fincra (booked against the NGN value credited above)
                 await ghsConversionService.queueForReceipt({
@@ -3660,6 +3664,8 @@ class TransactionService {
                     currency: transaction.fromCurrency,
                     ghsAmount: settledGhs,
                     bookedNgn: Math.round(((detail.fromAmount || 0) + (detail.feeAmount || 0)) * 100) / 100,
+                    // Withdrawable once the money has settled and been converted
+                    hold: { walletId: wallet.id, ngn: Math.max(0, (Number(detail.fromAmount) || 0) - heldForChecks) },
                 }, tx);
                 return true;
             });

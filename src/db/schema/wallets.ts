@@ -36,6 +36,8 @@ export const wallets = pgTable(
         dvaProvider: text("dva_provider"),
         dvaExternalId: text("dva_external_id"),
         dvaStatus: text("dva_status"),
+        /** Whose name the account was requested with: "bvn" (the BVN record's) or "profile" (as typed at sign-up) */
+        dvaNameSource: text("dva_name_source"),
         ...timestamps(),
     },
     (t) => [

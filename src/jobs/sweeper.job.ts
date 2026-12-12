@@ -158,6 +158,26 @@ async function convertReceivedGhs(): Promise<number> {
     }
 }
 
+/** Account numbers Fincra declined over a name mismatch: asked again with the BVN's own name */
+async function retryDeclinedAccountNumbers(): Promise<{ scanned: number; ready: number }> {
+    try {
+        return await walletSvc.retryDeclinedAccountNumbers();
+    } catch (error) {
+        logger.warn('Sweeper: retrying declined account numbers failed', { error: error instanceof Error ? error.message : String(error) });
+        return { scanned: 0, ready: 0 };
+    }
+}
+
+/** Users verified before the BVN's name parts were kept: fill them in and set the profile name to the BVN's */
+async function backfillBvnNames(): Promise<{ scanned: number; filled: number }> {
+    try {
+        return await (await import('../services/identity.service')).default.backfillBvnNames();
+    } catch (error) {
+        logger.warn('Sweeper: filling in BVN names failed', { error: error instanceof Error ? error.message : String(error) });
+        return { scanned: 0, filled: 0 };
+    }
+}
+
 export async function runStaleTransactionSweep(): Promise<void> {
     // Low provider balances alert the team (at most every 6 hours each)
     await treasuryService.checkLiquidity().catch((error) => logger.warn('Sweeper: liquidity check failed', { error: error instanceof Error ? error.message : String(error) }));
@@ -173,7 +193,7 @@ export async function runStaleTransactionSweep(): Promise<void> {
     // Payouts that waited for a provider's balance go out as soon as it's topped up
     await (await import('../services/approval.service')).default.retryWaitingForFunds()
         .catch((error) => logger.warn('Sweeper: retrying payouts waiting for funds failed', { error: error instanceof Error ? error.message : String(error) }));
-    const [yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions, ghanaAccountsCredited] = await Promise.all([
+    const [yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions, ghanaAccountsCredited, accountNumbers, bvnNames] = await Promise.all([
         sweepStaleYC(),
         sweepStaleWithdrawals(),
         sweepStaleGhs(),
@@ -181,8 +201,10 @@ export async function runStaleTransactionSweep(): Promise<void> {
         closeUnpaidGhsAccounts(),
         convertReceivedGhs(),
         syncGhanaAccounts(),
+        retryDeclinedAccountNumbers(),
+        backfillBvnNames(),
     ]);
     // Only worth a line when it found something
-    const found = [yc, withdrawals, ghs, ogateway].some((r: any) => (r?.scanned ?? 0) > 0) || Number(ghsAccountsClosed) > 0 || Number((ghsConversions as any)?.due ?? ghsConversions) > 0 || ghanaAccountsCredited > 0;
-    logger.log(found ? 'info' : 'debug', 'Sweep complete', { yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions, ghanaAccountsCredited });
+    const found = [yc, withdrawals, ghs, ogateway].some((r: any) => (r?.scanned ?? 0) > 0) || Number(ghsAccountsClosed) > 0 || Number((ghsConversions as any)?.due ?? ghsConversions) > 0 || ghanaAccountsCredited > 0 || accountNumbers.scanned > 0 || bvnNames.scanned > 0;
+    logger.log(found ? 'info' : 'debug', 'Sweep complete', { yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions, ghanaAccountsCredited, accountNumbers, bvnNames });
 }

@@ -26,6 +26,8 @@ export interface YcPrice {
     userRate: number;
     /** Where the NGN-per-USD came from */
     usdSource: UsdPricing["mode"];
+    /** The NGN per USD providerRate went through */
+    ngnPerUsd: number;
     /** amount × userRate */
     subtotalNgn: number;
     providerFee: number;
@@ -140,7 +142,7 @@ class YcRateService {
     /** The full price of sending or receiving `amount` of a YellowCard currency */
     async price(direction: RateDirection, currency: string, amount: number, country?: string | null): Promise<YcPrice> {
         const cur = currency.toUpperCase();
-        const [{ rate: providerRate, usdSource }, pairRules] = await Promise.all([this.providerRate(direction, cur), this.rules(direction, cur, country)]);
+        const [{ rate: providerRate, usdSource, ngnPerUsd }, pairRules] = await Promise.all([this.providerRate(direction, cur), this.rules(direction, cur, country)]);
         // The admin's band for this amount, if there is one
         const rules = rulesForAmount(pairRules, amount);
         const userRate = applyRateRule(rules?.rate, providerRate, direction);
@@ -153,6 +155,7 @@ class YcRateService {
             providerRate,
             userRate,
             usdSource,
+            ngnPerUsd,
             subtotalNgn: fees.subtotalNgn,
             providerFee: fees.providerFee,
             platformFee: fees.platformFee,

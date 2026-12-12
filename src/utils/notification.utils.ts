@@ -354,14 +354,14 @@ class NotificationService {
             payment_completed: {
                 type: 'transaction.completed',
                 title: '✅ Payment Completed',
-                message: `Your payment of ${details.amount} to ${details.recipient} has been successfully completed (Ref: ${details.reference})`,
+                message: `Your payment of ${details.amount} to ${details.recipient} has been successfully completed`,
                 actionUrl: details.actionUrl,
                 buttonText: 'View Details',
             },
             payment_initiated: {
                 type: 'transaction.initiated',
                 title: '📋 Payment Request Created',
-                message: `Your payment request of ${details.amount} to ${details.recipient} has been created (Ref: ${details.reference}). Please upload your payment receipt to confirm your request and allow us to process it.`,
+                message: `Your payment request of ${details.amount} to ${details.recipient} has been created. Please upload your payment receipt to confirm your request and allow us to process it.`,
                 actionUrl: details.actionUrl,
                 buttonText: 'Upload Receipt',
             },

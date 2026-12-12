@@ -26,6 +26,7 @@ export const PERMISSIONS = [
     { key: "analytics", group: "Stats & Analytics", label: "Stats & Analytics", description: "Funnels, day/week/month comparisons, countries, sign-up breakdowns, retention and activity." },
     { key: "dashboard.platform_controls", group: "Dashboard", label: "Platform controls on the dashboard", description: "The pause switches shown on the dashboard." },
     { key: "dashboard.volume", group: "Dashboard", label: "Stats cards: transaction volume", description: "Amounts transacted, funded, sent and received." },
+    { key: "dashboard.provider_balances", group: "Dashboard", label: "Our provider balances on the dashboard", description: "Fincra NGN, YellowCard USD and Spotflow GHS (sub-accounts) on the dashboard." },
 
     // Transactions
     { key: "transactions", group: "Transactions", label: "Transaction history", description: "Every transaction and deposit; confirming or rejecting manual payments." },
@@ -35,9 +36,11 @@ export const PERMISSIONS = [
     // Single units, super admin only
     { key: "platform_controls", group: "Platform controls", label: "Platform controls", description: "The platform controls page.", superAdminOnly: true },
     { key: "profit_balances", group: "Profit & balances", label: "Profit & balances", description: "Profit, provider balances and our books.", superAdminOnly: true },
+    { key: "treasury.moves", group: "Profit & balances", label: "Money movement", description: "Record money moved between our provider accounts and the transactions it covers, and close days. Approving moves on closed days and sending to our bank stay with super admins." },
 
     // User management
     { key: "users.stats", group: "User management", label: "Stats cards: held in naira wallets", description: "How much users hold in their naira wallets." },
+    { key: "users.debit", group: "User management", label: "Debit a user's balance", description: "Take money out of a user's wallet (a reversal or correction), with a reason. Recorded in the books and the admin log." },
     { key: "users.directory", group: "User management", label: "Directory", description: "The list of users, and opening a user." },
     { key: "users.cards", group: "User management · inside a user", label: "Cards", description: "A user's funded, received, sent and withdrawn totals." },
     { key: "users.account_controls", group: "User management · inside a user", label: "Account controls", description: "Suspend, freeze and unfreeze." },

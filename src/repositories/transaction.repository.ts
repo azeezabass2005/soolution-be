@@ -343,7 +343,8 @@ class TransactionRepository {
         const [row] = await exec()
             .select({ n: count() })
             .from(transactions)
-            .where(and(eq(transactions.user, userId), gte(transactions.createdAt, since)));
+            // Ones that failed or were cancelled (a payer who never paid, a refused payout) don't count
+            .where(and(eq(transactions.user, userId), gte(transactions.createdAt, since), notInArray(transactions.status, ['failed', 'cancelled', 'expired'] as any)));
         return Number(row?.n ?? 0);
     }
 

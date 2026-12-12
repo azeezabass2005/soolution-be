@@ -26,7 +26,17 @@ const ACTIONS: Array<[string, RegExp, string]> = [
     ["DELETE", /^\/admin\/team\/invites\/[^/]+$/, "Withdrew an invitation"],
     ["POST", /^\/admin\/team\/sessions\/[^/]+\/sign-out$/, "Signed an admin out everywhere"],
     ["POST", /^\/admin\/support\/[^/]+\/messages$/, "Replied to a customer"],
+    ["POST", /^\/admin\/support\/?$/, "Messaged a customer"],
     ["PATCH", /^\/admin\/support\/[^/]+$/, "Changed a ticket's status"],
+    ["POST", /^\/admin\/money-moves\/send-to-bank$/, "Sent profit from Fincra to our bank"],
+    ["POST", /^\/admin\/money-moves\/days\/[^/]+\/close$/, "Closed a day's money moves"],
+    ["POST", /^\/admin\/money-moves\/days\/[^/]+\/reopen$/, "Reopened a day's money moves"],
+    ["POST", /^\/admin\/money-moves\/[^/]+\/approve$/, "Approved a money move on a closed day"],
+    ["POST", /^\/admin\/money-moves\/[^/]+\/reject$/, "Rejected a money move on a closed day"],
+    ["POST", /^\/admin\/money-moves\/[^/]+\/void$/, "Voided a money move"],
+    ["POST", /^\/admin\/money-moves\/[^/]+\/refresh$/, "Checked a payout to our bank"],
+    ["PUT", /^\/admin\/money-moves\/settings$/, "Changed the Fincra reserve or our bank account"],
+    ["POST", /^\/admin\/money-moves\/?$/, "Recorded a money move"],
     ["POST", /^\/admin\/insights\/expenses$/, "Recorded an expense"],
     ["DELETE", /^\/admin\/insights\/expenses\/[^/]+$/, "Removed an expense"],
     ["POST", /^\/admin\/reconciliation/, "Ran a reconciliation"],
@@ -35,6 +45,7 @@ const ACTIONS: Array<[string, RegExp, string]> = [
     ["POST", /^\/admin\/webhooks/, "Replayed a webhook"],
     ["PUT", /^\/features\/admin\/users\/[^/]+$/, "Changed a beta user"],
     ["PUT", /^\/users\/[^/]+\/approval$/, "Changed a user's approval limit"],
+    ["POST", /^\/users\/[^/]+\/debit$/, "Debited a user's wallet"],
     ["PATCH", /^\/users\/[^/]+/, "Changed a user's account"],
     ["PUT", /^\/users\/[^/]+/, "Changed a user's account"],
     ["POST", /^\/users\/[^/]+/, "Acted on a user's account"],
@@ -50,7 +61,7 @@ const ACTIONS: Array<[string, RegExp, string]> = [
 ];
 
 /** Admin requests that aren't actions (reading notifications, refreshing) */
-const NOT_ACTIONS = [/^\/notifications\/read$/, /^\/logs/];
+const NOT_ACTIONS = [/^\/notifications\/read$/, /^\/logs/, /^\/admin\/money-moves\/preview$/];
 
 export const describeAction = (method: string, path: string) =>
     ACTIONS.find(([m, re]) => m === method && re.test(path))?.[2] ?? null;

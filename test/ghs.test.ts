@@ -60,6 +60,7 @@ import fincraWebhookService from "../src/services/fincra-webhook.service";
 import TransactionService from "../src/services/transaction.service";
 import paymentLinkService from "../src/services/payment-link.service";
 import transactionRepository from "../src/repositories/transaction.repository";
+import walletRepository from "../src/repositories/wallet.repository";
 import { resetTestDatabase, startTestDatabase, stopTestDatabase } from "./helpers/db";
 import { TEST_PIN, accountBalance, bootstrapLedger, createUser, fundWallet, walletBalance } from "./helpers/fixtures";
 import reconciliationService from "../src/services/reconciliation.service";
@@ -564,9 +565,13 @@ describe("GHS through Fincra", () => {
                 fincra.getCheckout.mockResolvedValue({ status: "success", amount: 100, amountReceived: 99, currency: "GHS" });
                 await fincraWebhookService.handle({ event: "charge.successful", data: { metadata: { reference: payment.reference } } });
                 expect(await walletBalance(owner.id)).toBe(9_850);
+                // Credited, but held until the cedis have been converted
+                const held = async () => Number((await walletRepository.findByUserAndCurrency(owner.id, "NGN"))?.heldBalance);
+                expect(await held()).toBe(9_850);
 
                 const transaction = await transactionRepository.findByReference(payment.reference);
                 await ghsConversionService.processDue(new Date(Date.now() + 60_000));
+                expect(await held()).toBe(9_850);
                 expect(fincra.convert).toHaveBeenCalledWith(expect.objectContaining({ sourceCurrency: "GHS", destinationCurrency: "NGN", amount: 99 }));
                 expect(await fxConversionRepository.findByTransaction(transaction!.id)).toMatchObject({ status: "processing", providerReference: "cnv-1", bookedNgn: 10_000 });
 
@@ -578,6 +583,8 @@ describe("GHS through Fincra", () => {
                 expect(await accountBalance(fincraCashCode("NGN"))).toBe(9_700);
                 expect(await accountBalance(SYSTEM_ACCOUNT_CODES.FX_CONVERSION_NGN)).toBe(-300);
                 expect(await fxConversionRepository.findByTransaction(transaction!.id)).toMatchObject({ status: "successful", amountReceived: 9_700 });
+                // Converted: the naira can leave the wallet, released once despite two webhooks
+                expect(await held()).toBe(0);
                 expect(fincra.convert).toHaveBeenCalledTimes(1);
                 expect((await reconciliationService.runFullReconciliation()).status).toBe("clean");
             });

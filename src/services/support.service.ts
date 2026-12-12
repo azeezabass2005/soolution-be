@@ -207,16 +207,37 @@ class SupportService {
         });
     }
 
-    async replyAsTeam(kinds: TicketKind[], adminId: string, id: string, body: unknown) {
+    async replyAsTeam(kinds: TicketKind[], adminId: string, id: string, body: unknown, files: UploadedImage[] = []) {
         const text = parse(ZBody, body);
-        this.requireContent(text);
+        this.requireContent(text, files);
         const ticket = await this.find(id);
         if (!ticket || !kinds.includes(ticket.kind)) throw notFound();
-        await exec().insert(supportMessages).values({ ticket: ticket.id, author: adminId, fromTeam: true, body: text });
+        const attachments = await this.storeImages(ticket.id, files);
+        await exec().insert(supportMessages).values({ ticket: ticket.id, author: adminId, fromTeam: true, body: text, attachments: attachments.length ? attachments : null });
         // Support: now waiting on the user. Disputes: being looked at.
         const status: TicketStatus = CLOSED.includes(ticket.status) ? ticket.status : ticket.kind === "support" ? "answered" : "investigating";
         const [updated] = await exec().update(supportTickets).set({ status, lastMessageAt: new Date(), assignedTo: ticket.assignedTo ?? adminId }).where(eq(supportTickets.id, ticket.id)).returning();
-        await this.tellUser(updated, `New reply: ${ticket.subject}`, text);
+        await this.tellUser(updated, `New reply: ${ticket.subject}`, withImages(text, attachments));
+        return this.getForTeam(kinds, ticket.id);
+    }
+
+    /** The team starts a conversation with a user (it waits on their reply) */
+    async startAsTeam(kinds: TicketKind[], adminId: string, userId: string, body: unknown, files: UploadedImage[] = []) {
+        if (!kinds.includes("support")) throw errorResponseMessage.createError(403, "You don't have access to support conversations", ErrorSeverity.LOW);
+        const data = parse(ZOpen, { ...(body as object ?? {}), kind: "support" });
+        this.requireContent(data.body, files);
+        const [user] = await exec().select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1);
+        if (!user) throw errorResponseMessage.resourceNotFound("User");
+        const [ticket] = await exec().insert(supportTickets).values({ user: userId, kind: "support", subject: data.subject, status: "answered", assignedTo: adminId }).returning();
+        let attachments: SupportAttachment[];
+        try {
+            attachments = await this.storeImages(ticket.id, files);
+        } catch (error) {
+            await exec().delete(supportTickets).where(eq(supportTickets.id, ticket.id));
+            throw error;
+        }
+        await exec().insert(supportMessages).values({ ticket: ticket.id, author: adminId, fromTeam: true, body: data.body, attachments: attachments.length ? attachments : null });
+        await this.tellUser(ticket, `Message from SolutionPay: ${ticket.subject}`, withImages(data.body, attachments));
         return this.getForTeam(kinds, ticket.id);
     }
 

@@ -1,3 +1,4 @@
+import receiptService from "./receipt.service";
 import featuresService from "./features.service";
 import crypto from "crypto";
 import currencyAccessService from "./currency-access.service";
@@ -551,6 +552,11 @@ class PaymentLinkService {
             provider: detail?.bankName || detail?.momoNetwork || detail?.ogNetwork || null,
             account: account.length > 5 ? `${account.slice(0, 3)}${"*".repeat(Math.max(3, account.length - 6))}${account.slice(-3)}` : null,
             completedAt: transaction.completedAt || transaction.updatedAt || null,
+            // The same check code as the owner's receipt: its QR opens the verify page
+            verifyToken: await receiptService.getOrCreateToken(transaction.id, String(transaction.user)).catch((error: any) => {
+                logger.warn("Payer receipt token failed", { transactionId: transaction.id, error: error?.message });
+                return null;
+            }),
         };
     }
 

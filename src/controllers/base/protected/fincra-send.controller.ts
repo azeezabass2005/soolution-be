@@ -1,3 +1,4 @@
+import { COUNTRY_DIAL_CODE } from "../../../common/payment-link.constants";
 import { Request, Response, NextFunction } from "express";
 import BaseController from "../base-controller";
 import TransactionService from "../../../services/transaction.service";
@@ -20,6 +21,20 @@ import config from "../../../config/env.config";
  * endpoint. Receives (KES, UGX, TZS, ZMW, XAF, XOF, ZAR): Fincra's hosted
  * checkout, then converted to naira. GHS keeps its own endpoints.
  */
+
+/** A saved number in international form (+225…), from local digits and the currency's country */
+const intlPhone = (raw: unknown, currency: string, country?: unknown): string | null => {
+    if (typeof raw !== "string") return null;
+    const digits = raw.replace(/[\s()-]/g, "");
+    if (!/^\+?\d{6,15}$/.test(digits)) return null;
+    if (digits.startsWith("+")) return digits;
+    const dial = COUNTRY_DIAL_CODE[ycCountryFor(currency, typeof country === "string" ? country : null)];
+    if (!dial) return null;
+    const code = dial.slice(1);
+    if (digits.startsWith(code) && digits.length > code.length + 6) return `+${digits}`;
+    return `${dial}${digits.replace(/^0/, "")}`;
+};
+
 class FincraSendController extends BaseController {
     private transactionService = new TransactionService();
 
@@ -138,6 +153,8 @@ class FincraSendController extends BaseController {
                 const transaction = await transactionLimitService.withUserLock(user.id, () => this.transactionService.createFincraCollectionTransaction(currency, {
                     amount: Number(body.amount),
                     country: typeof body.country === "string" ? body.country : undefined,
+                    // A saved mobile money number fills in Fincra's page
+                    ...(intlPhone(body.payFrom?.number, currency, body.country) ? { payer: { phone: intlPhone(body.payFrom?.number, currency, body.country)! } } : {}),
                     topUp: true,
                     // Fincra sends the user back to their wallet once they've paid
                     redirectUrl: `${config.FRONTEND_URL}/dashboard/user/wallet?topup=done`,

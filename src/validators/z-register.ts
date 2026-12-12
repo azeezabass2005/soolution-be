@@ -26,8 +26,10 @@ const ZRegister = z.object({
             return emailRegex.test(email);
         }, "Invalid email format"),
     password: z.string({ required_error: "Choose a password" }),
-    // WhatsApp number, asked on the first page (optional here so older clients still work)
-    phoneNumber: z.string().trim().regex(/^\+?[0-9 ()-]{7,20}$/, "Enter a valid WhatsApp number").optional(),
+    // Asked on the first page: the WhatsApp number, and the phone number (often the same).
+    // Older clients sent only phoneNumber, meaning the WhatsApp number. Optional so they still work.
+    whatsappNumber: z.string().trim().regex(/^\+?[0-9 ()-]{7,20}$/, "Enter a valid WhatsApp number").optional(),
+    phoneNumber: z.string().trim().regex(/^\+?[0-9 ()-]{7,20}$/, "Enter a valid phone number").optional(),
 }).superRefine((data, ctx) => {
     // Strong enough, and not built from the person's name or email
     const problem = passwordProblem(data.password, data);

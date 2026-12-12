@@ -61,7 +61,7 @@ class MarketingService {
                     count(*) filter (where created_at >= now() - interval '30 days') as recent_events
                 from ev group by user_id
             )
-            select u.id, u.first_name, u.last_name, u.email, u.phone_number, u.created_at, u.tier, u.marketing_opt_out_at,
+            select u.id, u.first_name, u.last_name, u.email, u.phone_number, u.whatsapp_number, u.created_at, u.tier, u.marketing_opt_out_at,
                 coalesce(a.events, 0) as events, a.last_event
             from users u left join a on a.user_id = u.id
             where u.role <> ${ADMIN} and u.status = 'active' and ${segmentWhere(segment)}
@@ -94,6 +94,7 @@ class MarketingService {
             name: `${r.first_name ?? ""} ${r.last_name ?? ""}`.trim(),
             email: String(r.email),
             phone: r.phone_number ? String(r.phone_number) : null,
+            whatsapp: r.whatsapp_number ? String(r.whatsapp_number) : r.phone_number ? String(r.phone_number) : null,
             signedUpAt: r.created_at,
             verified: Number(r.tier) >= 1,
             transactions: Number(r.events) || 0,
@@ -191,11 +192,11 @@ class MarketingService {
 
     /** Follow-ups that are due (for one staff member, or everyone) */
     async followUps(staffId?: string) {
-        const list = await exec().select({ o: outreachLogs, cf: users.firstName, cl: users.lastName, email: users.email, phone: users.phoneNumber })
+        const list = await exec().select({ o: outreachLogs, cf: users.firstName, cl: users.lastName, email: users.email, phone: users.phoneNumber, whatsapp: users.whatsappNumber })
             .from(outreachLogs).innerJoin(users, eq(users.id, outreachLogs.customerId))
             .where(and(isNotNull(outreachLogs.followUpAt), isNull(outreachLogs.followUpDoneAt), lte(outreachLogs.followUpAt, new Date(Date.now() + 24 * 3600_000)), staffId ? eq(outreachLogs.staffId, staffId) : undefined))
             .orderBy(outreachLogs.followUpAt).limit(300);
-        return list.map(({ o, cf, cl, email, phone }) => ({ ...o, customer: { id: o.customerId, name: `${cf ?? ""} ${cl ?? ""}`.trim(), email, phone } }));
+        return list.map(({ o, cf, cl, email, phone, whatsapp }) => ({ ...o, customer: { id: o.customerId, name: `${cf ?? ""} ${cl ?? ""}`.trim(), email, phone, whatsapp: whatsapp ?? phone } }));
     }
 
     async completeFollowUp(id: string) {

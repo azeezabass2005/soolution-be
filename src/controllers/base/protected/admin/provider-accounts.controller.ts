@@ -5,6 +5,8 @@ import RoleMiddleware from "../../../../middlewares/role.middleware";
 import fincraService, { FincraError } from "../../../../services/fincra.service";
 import spotflowService, { SpotflowError } from "../../../../services/spotflow.service";
 import yellowCardService from "../../../../services/yellowcard.service";
+import config from "../../../../config/env.config";
+import ghanaAccountService from "../../../../services/ghana-account.service";
 import platformSettingsService from "../../../../services/platform-settings.service";
 import errorResponseMessage, { ErrorSeverity } from "../../../../common/messages/error-response-message";
 
@@ -43,6 +45,14 @@ class AdminProviderAccountsController extends BaseController {
     }
 
     protected setupRoutes(): void {
+        // The dashboard's summary: our main balances, for roles the super admin chooses
+        this.router.get("/summary", RoleMiddleware.can("dashboard.provider_balances", "profit_balances", "treasury.moves"), this.handle(async () => {
+            // One reading a minute: the GHS total asks Spotflow for every account's balance
+            if (this.summaryCache && Date.now() - this.summaryCache.at < 60_000) return this.summaryCache.value;
+            const value = await this.readSummary();
+            this.summaryCache = { at: Date.now(), value };
+            return value;
+        }));
         this.router.use(RoleMiddleware.can("profit_balances"));
 
         // ─── Fincra ───
@@ -119,6 +129,8 @@ class AdminProviderAccountsController extends BaseController {
             if (!bank || accountNumber.length < 6) throw bad("Choose the bank and enter the account number");
             return spotflowService.resolveTransferAccount(currency, bank, accountNumber);
         }));
+        // Customers' Ghana account numbers: each one's own balance, and the total
+        this.router.get("/spotflow/sub-accounts", this.handle(async () => this.subAccounts()));
         this.router.get("/spotflow/history", this.handle(async (req) => spotflowService.listPayments(pageOf(req.query.page) - 1, 20)));
         this.router.post("/spotflow/withdraw", this.handle(async (req) => {
             const currency = spotflowCurrency(req.body?.currency);
@@ -148,11 +160,76 @@ class AdminProviderAccountsController extends BaseController {
             const kind = req.query.kind === "collections" ? "collections" : "payments";
             return yellowCardService.history(kind, { page: pageOf(req.query.page) });
         }));
-        this.router.get("/yellowcard/addresses", this.handle(async () => ({ addresses: (await platformSettingsService.getOperations()).treasury.topUpAddresses })));
+        this.router.get("/yellowcard/addresses", this.handle(async () => {
+            const t = (await platformSettingsService.getOperations()).treasury;
+            return { addresses: t.topUpAddresses, withdrawAddresses: t.withdrawAddresses ?? [], registrationNumber: t.registrationNumber ?? "" };
+        }));
+        // The whitelisted wallets (YellowCard has no API listing them) and our registration number
+        this.router.put("/yellowcard/withdraw-addresses", this.handle(async (req, res) => {
+            await platformSettingsService.updateSettings({ operations: { treasury: { withdrawAddresses: req.body?.addresses, ...(req.body?.registrationNumber !== undefined ? { registrationNumber: req.body.registrationNumber } : {}) } } } as any, res.locals.user?.id);
+            const t = (await platformSettingsService.getOperations()).treasury;
+            return { withdrawAddresses: t.withdrawAddresses ?? [], registrationNumber: t.registrationNumber ?? "" };
+        }));
+        // Withdraw our USD balance as USDT/USDC to one of the whitelisted wallets
+        this.router.post("/yellowcard/withdraw", this.handle(async (req, res) => {
+            const t = (await platformSettingsService.getOperations()).treasury;
+            const address = String(req.body?.address ?? "").trim();
+            const to = (t.withdrawAddresses ?? []).find((a) => a.address === address);
+            if (!to) throw bad("Choose one of the whitelisted wallets");
+            if (!t.registrationNumber) throw bad("Save the company registration number first (YellowCard asks for it)");
+            const amount = amountOf(req.body?.amount, 1);
+            if (req.body?.confirm !== true) throw bad("Confirm the withdrawal");
+            const sequenceId = ref("YCADM-WD");
+            const send = await yellowCardService.sendCrypto({ amount, coin: to.coin, network: to.network, address: to.address, sequenceId, companyName: config.COMPANY_LEGAL_NAME, registrationNumber: t.registrationNumber });
+            this.logger.warn("YellowCard: USD balance withdrawn by an admin", { amount, coin: to.coin, network: to.network, address: `…${to.address.slice(-6)}`, sequenceId, admin: res.locals.user?.id, id: (send as any)?.id, status: (send as any)?.status });
+            return { send };
+        }));
+        this.router.get("/yellowcard/withdraw/:id", this.handle(async (req) => ({ send: await yellowCardService.getCryptoSend(String(req.params.id)) })));
         this.router.put("/yellowcard/addresses", this.handle(async (req, res) => {
             const updated = await platformSettingsService.updateSettings({ operations: { treasury: { topUpAddresses: req.body?.addresses } } } as any, res.locals.user?.id);
             return { addresses: (updated as any)?.operations?.treasury?.topUpAddresses ?? (await platformSettingsService.getOperations()).treasury.topUpAddresses };
         }));
+    }
+
+    /** Each customer Ghana account's own balance at Spotflow, and the total */
+    private async subAccounts() {
+        const accounts = await ghanaAccountService.allForSync(500);
+        const rows: Array<{ accountNumber: string; accountName: string; status: string; balance: number | null; available: number | null }> = [];
+        for (let i = 0; i < accounts.length; i += 8) {
+            rows.push(...await Promise.all(accounts.slice(i, i + 8).map(async (a) => {
+                try {
+                    const b: any = await spotflowService.accountBalance(a.providerAccountId);
+                    return { accountNumber: a.accountNumber, accountName: a.accountName, status: a.status, balance: Number(b?.balance ?? 0), available: Number(b?.availableBalance ?? b?.balance ?? 0) };
+                } catch {
+                    return { accountNumber: a.accountNumber, accountName: a.accountName, status: a.status, balance: null, available: null };
+                }
+            })));
+        }
+        const sum = (k: "balance" | "available") => Math.round(rows.reduce((t, r) => t + (r[k] ?? 0), 0) * 100) / 100;
+        return { currency: "GHS", total: sum("balance"), available: sum("available"), unreadable: rows.filter((r) => r.balance === null).length, accounts: rows.sort((x, y) => (y.balance ?? 0) - (x.balance ?? 0)) };
+    }
+
+    private async subAccountsTotal(): Promise<number> {
+        return (await this.subAccounts()).total;
+    }
+
+    private summaryCache: { at: number; value: unknown } | null = null;
+
+    private async readSummary() {
+        const settle = async <T>(p: Promise<T>): Promise<T | null> => p.catch(() => null);
+        const [fincra, yc, spotflow] = await Promise.all([
+            settle(fincraService.getBalances()),
+            settle(yellowCardService.getAccount()),
+            settle(this.subAccountsTotal()),
+        ]);
+        const ycList: any[] = Array.isArray((yc as any)?.accounts) ? (yc as any).accounts : [];
+        const ycUsd = ycList.find((a) => String(a.currency).toUpperCase() === "USD");
+        // Neutral keys: staff responses drop anything named after a provider
+        return {
+            ngn: fincra ? Number((fincra as any[]).find((b) => b.currency === "NGN")?.available ?? 0) : null,
+            usd: yc ? Number(ycUsd?.available ?? (yc as any)?.available ?? 0) : null,
+            ghs: spotflow,
+        };
     }
 
     private handle(fn: (req: Request, res: Response) => Promise<unknown>) {

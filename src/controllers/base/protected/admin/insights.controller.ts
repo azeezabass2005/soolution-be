@@ -1,3 +1,4 @@
+import treasuryMovesService from "../../../../services/treasury-moves.service";
 import { NextFunction, Request, Response } from "express";
 import treasuryService from "../../../../services/treasury.service";
 import dashboardService from "../../../../services/dashboard.service";
@@ -50,8 +51,10 @@ class AdminInsightsController extends BaseController {
             if (!move) throw errorResponseMessage.createError(409, "This move was already marked", ErrorSeverity.LOW);
             return { move };
         }));
-        this.router.post("/expenses", this.wrap(async (req, res) => treasuryService.addExpense(req.body, res.locals.user.id)));
-        this.router.delete("/expenses/:id", this.wrap(async (req, res) => treasuryService.removeExpense(req.params.id, res.locals.user.id)));
+        // "Cost of moving money" is now the charges on each money move: old entries are kept, read-only
+        const replaced = this.wrap(async () => { throw errorResponseMessage.createError(409, "Record the charges on the money move instead (Money movement).", ErrorSeverity.LOW); });
+        this.router.post("/expenses", replaced);
+        this.router.delete("/expenses/:id", replaced);
     }
 
     private async profit(req: Request, res: Response, next: NextFunction) {
@@ -70,7 +73,8 @@ class AdminInsightsController extends BaseController {
             // Naira through user wallets in the same window: funded, received, sent, paid out
             const walletFlows = await dashboardService.walletFlows({ from: from ? lagosDay(from, false) : undefined, to: to ? lagosDay(to, true) : undefined });
             // Revenue, gross and net profit for the same days (net takes off recorded expenses)
-            const expenses = await treasuryService.expenses(from, to);
+            // Old "cost of moving money" entries and the charges on money moves
+            const expenses = [...await treasuryService.expenses(from, to), ...await treasuryMovesService.charges(from, to)];
             const summary = treasuryService.summarize(rows, expenses.reduce((sum, e) => sum + (Number(e.amountNgn) || 0), 0), await usdFigures(expenses));
             return this.sendSuccess(res, {
                 summary,

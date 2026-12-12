@@ -9,9 +9,9 @@ describe("migrations", () => {
     afterAll(stopTestDatabase);
 
     it("creates every table", async () => {
-        // 28 + admin_roles and admin_invites (staff roles) + notifications + payout_holds + support_tickets and support_messages + treasury_expenses + admin_activity + admin_action_codes + usd_rate_days + marketing_campaigns + outreach_logs + push_subscriptions + push_keys + known_accounts + app_events
+        // 28 + admin_roles and admin_invites (staff roles) + notifications + payout_holds + support_tickets and support_messages + treasury_expenses + admin_activity + admin_action_codes + usd_rate_days + marketing_campaigns + outreach_logs + push_subscriptions + push_keys + known_accounts + app_events + treasury_moves, treasury_move_items and treasury_days
         const result: any = await db.execute(sql`select count(*)::int as n from pg_tables where schemaname = 'public'`);
         const rows = result.rows ?? result;
-        expect(rows[0].n).toBe(48);
+        expect(rows[0].n).toBe(51);
     });
 });
