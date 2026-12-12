@@ -79,7 +79,7 @@ class Token {
             expiresIn: '168h'
         }
     ): string {
-        const { type = TokenType.ACCESS, expiresIn = '15m', rememberMe, sessionStartedAt, passwordFingerprint } = options;
+        const { type = TokenType.ACCESS, expiresIn = '15m', rememberMe, sessionStartedAt, client, passwordFingerprint } = options;
 
         const payload: ITokenPayload = {
             userId: user?.id,
@@ -95,6 +95,7 @@ class Token {
                 tokenId: TokenUtils.generateRefreshTokenId(),
                 ...(rememberMe !== undefined ? { rememberMe } : {}),
                 ...(sessionStartedAt !== undefined ? { sessionStartedAt } : {}),
+                ...(client ? { client } : {}),
             };
             return Jwt.sign(
                 {

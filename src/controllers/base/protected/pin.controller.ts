@@ -14,6 +14,7 @@ import config from "../../../config/env.config";
  *  - POST /set     set the PIN for the first time
  *  - POST /change  change an existing PIN
  *  - POST /forgot  email a reset link (always returns generic success)
+ *  - POST /verify  check the PIN (unlocks the mobile app); counts toward the lockout
  *  - GET  /status  pre-flight: { isTransactionPinSet, isLocked, lockedUntil }
  */
 class PinController extends BaseController {
@@ -31,6 +32,7 @@ class PinController extends BaseController {
         this.router.post("/set", validateSetTransactionPin, this.setPin.bind(this));
         this.router.post("/change", validateChangeTransactionPin, this.changePin.bind(this));
         this.router.post("/forgot", validateForgotTransactionPin, this.forgotPin.bind(this));
+        this.router.post("/verify", validateSetTransactionPin, this.verifyPin.bind(this));
         this.router.get("/status", this.getStatus.bind(this));
     }
 
@@ -39,6 +41,20 @@ class PinController extends BaseController {
             const user = res.locals.user;
             await this.pinService.setPin(user.id, req.body.pin);
             return this.sendSuccess(res, { message: "Transaction PIN set successfully" });
+        } catch (error) {
+            return next(error);
+        }
+    }
+
+    /**
+     * Checks the PIN without spending it on anything. The mobile app uses it to
+     * reopen a locked session; wrong attempts count toward the same lockout as payments.
+     */
+    private async verifyPin(req: Request, res: Response, next: NextFunction) {
+        try {
+            const user = res.locals.user;
+            await this.pinService.verifyPin(user.id, req.body.pin);
+            return this.sendSuccess(res, { verified: true });
         } catch (error) {
             return next(error);
         }

@@ -15,6 +15,7 @@ vi.mock("../src/utils/notification.utils", () => ({
             sendPasswordResetEmail: vi.fn(async () => undefined),
             sendLoginCodeEmail: vi.fn(async (to: string, data: { code: string }) => { sentCodes.set(to, data.code); }),
             sendVerificationEmail: vi.fn(async (to: string, data: { verificationUrl: string }) => { sentLinks.set(to, data.verificationUrl); }),
+            sendPinResetEmail: vi.fn(async (to: string, data: { resetUrl: string }) => { sentLinks.set(`pin:${to}`, data.resetUrl); }),
             verifyConnection: vi.fn(async () => true),
         };
         sendTransactionNotification = vi.fn();
@@ -218,6 +219,91 @@ describe("HTTP API", () => {
 
         const again = await fetch(`${base}/api/v1/public/auth/refresh-token`, { method: "POST", headers: { "content-type": "application/json", cookie: refresh }, body: "{}" });
         expect(again.status).toBe(401);
+    });
+
+    it("lets the mobile app refresh and sign out with the refresh token in the body", async () => {
+        const login = await call("POST", "/public/auth/login", { email: "grace@example.test", password: "correct-horse-battery", rememberMe: true });
+        const verified = await call("POST", "/public/auth/login/verify", { challengeId: login.body.data.challengeId, code: sentCodes.get("grace@example.test") });
+        expect(verified.status).toBe(200);
+        const { refreshToken } = verified.body.data;
+        expect(refreshToken).toBeTruthy();
+
+        // No cookies at all: the token comes from the body, and a new pair comes back
+        const refreshed = await call("POST", "/public/auth/refresh-token", { refreshToken });
+        expect(refreshed.status).toBe(200);
+        expect(refreshed.body.data.accessToken).toBeTruthy();
+        const next = refreshed.body.data.refreshToken;
+        expect(next).toBeTruthy();
+
+        // A spent token is refused
+        expect((await call("POST", "/public/auth/refresh-token", { refreshToken })).status).toBe(401);
+
+        // Signing out with the body token ends that session
+        expect((await call("POST", "/public/auth/logout", { refreshToken: next })).status).toBe(200);
+        expect((await call("POST", "/public/auth/refresh-token", { refreshToken: next })).status).toBe(401);
+        expect((await call("POST", "/public/auth/refresh-token", {})).status).toBe(400);
+    });
+
+    let mobileAccessToken = "";
+
+    it("gives mobile sign-ins a 30-day session that refreshing keeps, and only sign-in decides it", async () => {
+        const lifetimeDays = (jwt: string) => {
+            const { exp, iat } = JSON.parse(Buffer.from(jwt.split(".")[1]!, "base64url").toString());
+            return (exp - iat) / 86400;
+        };
+        const signIn = async (headers: Record<string, string>) => {
+            const login = await call("POST", "/public/auth/login", { email: "grace@example.test", password: "correct-horse-battery" });
+            return fetch(`${base}/api/v1/public/auth/login/verify`, {
+                method: "POST",
+                headers: { "content-type": "application/json", ...headers },
+                body: JSON.stringify({ challengeId: login.body.data.challengeId, code: sentCodes.get("grace@example.test") }),
+            });
+        };
+
+        const mobile = await signIn({ "x-client": "mobile" });
+        expect(mobile.status).toBe(200);
+        expect(mobile.headers.get("set-cookie")).toBeNull();
+        const mobileSession = (await mobile.json()).data;
+        mobileAccessToken = mobileSession.accessToken;
+        const mobileToken = mobileSession.refreshToken;
+        expect(lifetimeDays(mobileToken)).toBeGreaterThan(29);
+        const renewed = await call("POST", "/public/auth/refresh-token", { refreshToken: mobileToken });
+        expect(lifetimeDays(renewed.body.data.refreshToken)).toBeGreaterThan(29);
+
+        // A web session stays on the 45-minute idle limit, even if a refresh claims to be mobile
+        const web = await signIn({});
+        const webToken = (await web.json()).data.refreshToken;
+        expect(lifetimeDays(webToken)).toBeLessThan(1);
+        const claimed = await fetch(`${base}/api/v1/public/auth/refresh-token`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-client": "mobile" },
+            body: JSON.stringify({ refreshToken: webToken }),
+        });
+        expect(lifetimeDays((await claimed.json()).data.refreshToken)).toBeLessThan(1);
+    });
+
+    it("verifies the transaction PIN for unlocking, counting wrong attempts", async () => {
+        const token = mobileAccessToken;
+
+        const status = await call("GET", "/protected/pin/status", undefined, token);
+        if (!status.body.data.isTransactionPinSet) {
+            expect((await call("POST", "/protected/pin/set", { pin: "2580" }, token)).status).toBe(200);
+        }
+        expect((await call("POST", "/protected/pin/verify", { pin: "2580" }, token)).status).toBe(200);
+        const wrong = await call("POST", "/protected/pin/verify", { pin: "1111" }, token);
+        expect(wrong.status).toBe(401);
+        expect(wrong.body.message).toMatch(/attempt/);
+        expect(wrong.body.details).toMatchObject({ code: "INCORRECT_PIN", attemptsRemaining: expect.any(Number) });
+        expect((await call("POST", "/protected/pin/verify", { pin: "12" }, token)).status).toBe(400);
+        // A correct PIN clears the count
+        expect((await call("POST", "/protected/pin/verify", { pin: "2580" }, token)).status).toBe(200);
+
+        // A reset link works once
+        expect((await call("POST", "/protected/pin/forgot", {}, token)).status).toBe(200);
+        const resetToken = new URL(sentLinks.get("pin:grace@example.test")!).searchParams.get("token");
+        expect((await call("POST", "/public/auth/reset-pin", { token: resetToken, newPin: "3690" })).status).toBe(200);
+        expect((await call("POST", "/protected/pin/verify", { pin: "3690" }, token)).status).toBe(200);
+        expect((await call("POST", "/public/auth/reset-pin", { token: resetToken, newPin: "1470" })).status).toBe(401);
     });
 
     it("returns the current user without secrets, with id and _id", async () => {

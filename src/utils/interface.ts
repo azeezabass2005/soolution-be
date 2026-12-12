@@ -40,6 +40,8 @@ export interface ITokenOptions {
     rememberMe?: boolean;
     /** Refresh tokens only: when the user last entered their password (ms) */
     sessionStartedAt?: number;
+    /** Refresh tokens only: the client the session was started in */
+    client?: SessionClient;
     /** Reset tokens only: fingerprint of the current password */
     passwordFingerprint?: string;
 }
@@ -50,4 +52,9 @@ export interface IRefreshTokenPayload extends ITokenPayload {
     rememberMe?: boolean;
     /** When the user last entered their password (ms); caps how long refreshing can keep them in */
     sessionStartedAt?: number;
+    /** Set when the session was started in the mobile app; refreshes keep its lifetime */
+    client?: SessionClient;
 }
+
+/** Where a session was started. Absent means the web app. */
+export type SessionClient = 'mobile';

@@ -5,7 +5,7 @@ import { passwordProblem } from "../../../common/password-policy";
 import HashService from "../../../utils/hash.utils";
 import TokenBuilder, {TokenUtils} from "../../../utils/token.utils";
 import errorResponseMessage, {ErrorResponseCode, ErrorSeverity} from "../../../common/messages/error-response-message";
-import {IRefreshTokenPayload, TokenType} from "../../../utils/interface";
+import {IRefreshTokenPayload, SessionClient, TokenType} from "../../../utils/interface";
 import {ROLE_MAP} from "../../../common/constant";
 import RefreshTokenService from "../../../services/refresh.service";
 import authMiddleware from "../../../middlewares/auth.middleware";
@@ -43,6 +43,25 @@ function describeDevice(userAgent?: string): string {
  * @class AuthController
  * @extends BaseController
  */
+
+/**
+ * Refresh tokens a request carries: browsers send them as cookies, the mobile app
+ * (which has no cookie jar) sends `{ refreshToken }` in the body.
+ */
+const presentedRefreshTokens = (req: Request): string[] => {
+    const fromCookies = cookieValues(req.headers?.cookie, 'refreshToken');
+    const fromBody = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken.trim() : '';
+    return fromBody && !fromCookies.includes(fromBody) ? [...fromCookies, fromBody] : fromCookies;
+};
+
+/**
+ * The mobile app marks its sign-ins with `X-Client: mobile`. Only sign-in reads
+ * it: refreshes keep the client recorded in the refresh token, so a header
+ * can't stretch a web session.
+ */
+const sessionClientOf = (req: Request): SessionClient | undefined =>
+    String(req.headers?.['x-client'] ?? '').toLowerCase() === 'mobile' ? 'mobile' : undefined;
+
 class AuthController extends BaseController {
     private tokenBuilder: TokenBuilder;
     private refreshTokenService: RefreshTokenService;
@@ -259,7 +278,7 @@ class AuthController extends BaseController {
             }
 
             // Sign the new user in (a persistent session, as before)
-            const { accessToken, refreshToken } = await this.issueSession(req, res, completeUser, true);
+            const { accessToken, refreshToken } = await this.issueSession(req, res, completeUser, true, Date.now(), sessionClientOf(req));
 
             // Update last login timestamp
             await this.userService.update(completeUser.id, {
@@ -413,7 +432,7 @@ class AuthController extends BaseController {
                 });
             }
 
-            const { accessToken, refreshToken } = await this.issueSession(req, res, user, challenge.rememberMe);
+            const { accessToken, refreshToken } = await this.issueSession(req, res, user, challenge.rememberMe, Date.now(), sessionClientOf(req));
 
             // Update last login timestamp
             await this.userService.update(user.id, {
@@ -683,7 +702,7 @@ class AuthController extends BaseController {
 
             // A browser can send refreshToken twice (an old shared-domain cookie
             // next to this environment's): use the ones this server signed
-            const presented = cookieValues(req.headers?.cookie, 'refreshToken');
+            const presented = presentedRefreshTokens(req);
             if (!presented.length) {
                 return next(errorResponseMessage.payloadIncorrect("Refresh token is required"));
             }
@@ -755,7 +774,7 @@ class AuthController extends BaseController {
 
             // Re-issue with the policy chosen at login (tokens from before the option existed stay persistent)
             const { accessToken: newAccessToken, refreshToken: newRefreshToken } =
-                await this.issueSession(req, res, user, refreshPayload.rememberMe !== false, sessionStartedAt);
+                await this.issueSession(req, res, user, refreshPayload.rememberMe !== false, sessionStartedAt, refreshPayload.client);
 
             this.sendSuccess(res, {
                 accessToken: newAccessToken,
@@ -776,9 +795,18 @@ class AuthController extends BaseController {
      * from sign-in. The choice is stored in the refresh token so refreshes keep it.
      * @private
      */
-    private async issueSession(req: Request, res: Response, user: IUser, rememberMe: boolean, sessionStartedAt: number = Date.now()) {
+    private async issueSession(
+        req: Request,
+        res: Response,
+        user: IUser,
+        rememberMe: boolean,
+        sessionStartedAt: number = Date.now(),
+        client?: SessionClient,
+    ) {
         // The refresh token lives for the idle window, but never past the session's hard cap
-        const idleMs = rememberMe ? SESSION.REMEMBERED_REFRESH_TTL_MS : SESSION.REFRESH_TTL_MS;
+        const idleMs = client === 'mobile'
+            ? SESSION.MOBILE_REFRESH_TTL_MS
+            : rememberMe ? SESSION.REMEMBERED_REFRESH_TTL_MS : SESSION.REFRESH_TTL_MS;
         const refreshMs = Math.max(60 * 1000, Math.min(idleMs, sessionStartedAt + SESSION.MAX_SESSION_MS - Date.now()));
         const accessToken = this.tokenBuilder.build().createToken(user, {
             type: TokenType.ACCESS,
@@ -789,6 +817,7 @@ class AuthController extends BaseController {
             expiresIn: `${Math.round(refreshMs / 1000)}s`,
             rememberMe,
             sessionStartedAt,
+            client,
         });
 
         const decodedRefresh = await this.tokenBuilder.setToken(refreshToken).build().verifyToken();
@@ -801,6 +830,11 @@ class AuthController extends BaseController {
                 undefined,
                 new Date(Date.now() + refreshMs)
             );
+        }
+
+        // The app keeps tokens in its keychain and sends them itself; cookies would only duplicate them
+        if (client === 'mobile') {
+            return { accessToken, refreshToken };
         }
 
         const base = authCookieBase();
@@ -827,7 +861,7 @@ class AuthController extends BaseController {
      */
     private async logout (req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
-            for (const value of cookieValues(req.headers?.cookie, 'refreshToken')) {
+            for (const value of presentedRefreshTokens(req)) {
                 try {
                     const decoded: any = await this.tokenBuilder.setToken(value).build().verifyToken();
                     if (decoded?.type === TokenType.REFRESH) {

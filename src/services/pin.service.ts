@@ -5,6 +5,12 @@ import TokenBuilder from "../utils/token.utils";
 import { TokenType } from "../utils/interface";
 import logger from "../utils/logger.utils";
 import userRepository from "../repositories/user.repository";
+import crypto from "crypto";
+import config from "../config/env.config";
+
+/** Changes whenever the PIN does, so a reset link only works once */
+const pinFingerprint = (pinHash?: string | null) =>
+    crypto.createHmac("sha256", config.JWT_SECRET).update(`pin:${pinHash || ""}`).digest("hex").slice(0, 24);
 
 /**
  * Single source of truth for transaction-PIN operations.
@@ -13,6 +19,12 @@ import userRepository from "../repositories/user.repository";
  * transactionPinAttempts, transactionPinLockedUntil) and is required to
  * authorize any outbound money movement.
  */
+/** Error codes clients act on (shake and count down, or show the lockout) */
+export const PIN_ERROR_CODE = {
+    INCORRECT: "INCORRECT_PIN",
+    LOCKED: "PIN_LOCKED",
+} as const;
+
 class PinService {
     private tokenBuilder: TokenBuilder;
 
@@ -73,7 +85,8 @@ class PinService {
             throw errorResponseMessage.createError(
                 429,
                 `Transaction PIN is locked. Try again in ${remainingMinutes} minute(s).`,
-                ErrorSeverity.HIGH
+                ErrorSeverity.HIGH,
+                { code: PIN_ERROR_CODE.LOCKED, lockedUntil: user.transactionPinLockedUntil.toISOString() }
             );
         }
 
@@ -93,7 +106,11 @@ class PinService {
                 remaining > 0
                     ? `Incorrect PIN. ${remaining} attempt(s) remaining.`
                     : `Too many incorrect attempts. PIN locked for ${WALLET_LIMITS.PIN_LOCKOUT_MINUTES} minutes.`,
-                ErrorSeverity.HIGH
+                ErrorSeverity.HIGH,
+                // The 401 is about the PIN, not the session: clients must not refresh and resend it
+                remaining > 0
+                    ? { code: PIN_ERROR_CODE.INCORRECT, attemptsRemaining: remaining }
+                    : { code: PIN_ERROR_CODE.LOCKED, lockedUntil: new Date(Date.now() + WALLET_LIMITS.PIN_LOCKOUT_MINUTES * 60 * 1000).toISOString() }
             );
         }
 
@@ -119,12 +136,14 @@ class PinService {
      * to avoid account enumeration.
      */
     async issueResetToken(email: string): Promise<string | null> {
-        const user = await userRepository.findByEmail(email);
+        const user = await userRepository.findByEmail(email, { withSecrets: true });
         if (!user) return null;
 
         return this.tokenBuilder.build().createToken(user, {
             type: TokenType.RESET_PIN,
             expiresIn: "30m",
+            // Ties the link to the current PIN: once it's reset (or changed), the link is spent
+            passwordFingerprint: pinFingerprint(user.transactionPinHash),
         });
     }
 
@@ -141,8 +160,11 @@ class PinService {
             throw errorResponseMessage.unauthorized("Invalid PIN reset token payload");
         }
 
-        const user = await userRepository.findById(userId);
+        const user = await userRepository.findById(userId, { withSecrets: true });
         if (!user) throw errorResponseMessage.resourceNotFound("User");
+        if (!decoded.data?.pfp || pinFingerprint(user.transactionPinHash) !== decoded.data.pfp) {
+            throw errorResponseMessage.unauthorized("This PIN reset link has already been used. Request a new one.");
+        }
 
         const { password: transactionPinHash } = await HashService.hashPassword(newPin);
         await userRepository.update(userId, {

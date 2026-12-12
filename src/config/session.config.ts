@@ -25,6 +25,13 @@ export const SESSION = {
      */
     REFRESH_TTL_MS: 45 * MINUTE,
     REMEMBERED_REFRESH_TTL_MS: 45 * MINUTE,
+    /**
+     * Sessions started in the mobile app. The app locks itself after a few
+     * minutes in the background and reopens only with biometrics or the
+     * transaction PIN, so the server doesn't need the 45-minute idle cut.
+     * MAX_SESSION_MS still applies.
+     */
+    MOBILE_REFRESH_TTL_MS: 30 * DAY,
     /** Nobody stays signed in longer than this without entering their password again */
     MAX_SESSION_MS: 30 * DAY,
     /**
