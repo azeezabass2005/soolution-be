@@ -38,6 +38,8 @@ export const wallets = pgTable(
         dvaStatus: text("dva_status"),
         /** Whose name the account was requested with: "bvn" (the BVN record's) or "profile" (as typed at sign-up) */
         dvaNameSource: text("dva_name_source"),
+        /** When the provider issued the account number (Fincra's createdAt; backfilled for older accounts) */
+        dvaIssuedAt: timestamptz("dva_issued_at"),
         ...timestamps(),
     },
     (t) => [

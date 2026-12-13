@@ -67,6 +67,27 @@ class GhanaAccountService {
         return exec().select().from(receiveAccounts).where(eq(receiveAccounts.provider, PROVIDER)).orderBy(desc(receiveAccounts.createdAt)).limit(limit);
     }
 
+    /**
+     * Each account's balance at the provider, read 8 at a time (null when it
+     * couldn't be read). Slow with many accounts, so it's asked for on its own.
+     */
+    async balances(limit = 500): Promise<Array<{ id: string; accountNumber: string; accountName: string; status: string; balance: number | null; available: number | null }>> {
+        const accounts = await this.allForSync(limit);
+        const rows: Array<{ id: string; accountNumber: string; accountName: string; status: string; balance: number | null; available: number | null }> = [];
+        for (let i = 0; i < accounts.length; i += 8) {
+            rows.push(...await Promise.all(accounts.slice(i, i + 8).map(async (a) => {
+                const base = { id: a.id, accountNumber: a.accountNumber, accountName: a.accountName, status: a.status };
+                try {
+                    const b: any = await spotflowService.accountBalance(a.providerAccountId);
+                    return { ...base, balance: Number(b?.balance ?? 0), available: Number(b?.availableBalance ?? b?.balance ?? 0) };
+                } catch {
+                    return { ...base, balance: null, available: null };
+                }
+            })));
+        }
+        return rows;
+    }
+
     async byProviderAccount(providerAccountId: string): Promise<ReceiveAccount | undefined> {
         if (!providerAccountId) return undefined;
         const [row] = await exec().select().from(receiveAccounts)

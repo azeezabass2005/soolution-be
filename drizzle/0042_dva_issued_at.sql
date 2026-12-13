@@ -1,0 +1,1 @@
+ALTER TABLE "wallets" ADD COLUMN "dva_issued_at" timestamp with time zone;

@@ -7,6 +7,9 @@ import fxRateService from "./fx-rate.service";
 import platformSettingsService from "./platform-settings.service";
 import { YELLOWCARD_FLOW_CURRENCIES } from "../common/payment-link.constants";
 import logger from "../utils/logger.utils";
+import providerRoutesService from "./provider-routes.service";
+import providerRateService from "./provider-rate.service";
+import ycRateService from "./yc-rate.service";
 
 /** A rate as users see it: live from the provider where there is one, else the admin's */
 export type PublicExchangeRate = ExchangeRate & { source: "live" | "admin" };
@@ -61,14 +64,14 @@ class ExchangeRateService {
         const ops = await platformSettingsService.getOperations();
         const rmbRate = Number(ops.manual.rates.RMB) || 0;
         const now = new Date();
-        const result: PublicExchangeRate[] = rmbRate > 0 && !ops.currencies.off.includes("RMB")
+        const result: PublicExchangeRate[] = rmbRate > 0
             ? [{ id: "manual-NGN-RMB", from: "NGN" as CurrencyCode, to: "RMB" as CurrencyCode, rate: Number((1 / rmbRate).toPrecision(8)), isActive: true, createdAt: now, updatedAt: now, source: "admin" } as PublicExchangeRate]
             : [];
 
-        // Currencies the admin turned off for everyone aren't offered
-        const live = await Promise.all(LIVE_PAIRS.filter((p) => !ops.currencies.off.includes(p.currency)).map(async (pair) => {
+        // Every currency's rate shows, even ones the admin turned off for sending and receiving
+        const live = await Promise.all(LIVE_PAIRS.map(async (pair) => {
             try {
-                const { rate: ngnPerUnit, source } = await fxRateService.ngnPerUnit(pair.currency, pair.side);
+                const { rate: ngnPerUnit, source } = await this.routedRate(pair.currency, pair.side);
                 if (!(ngnPerUnit > 0)) throw new Error("no rate");
                 const rate = pair.from === "NGN" ? 1 / ngnPerUnit : ngnPerUnit;
                 const now = new Date();
@@ -87,6 +90,26 @@ class ExchangeRateService {
             }
         }));
         return [...live.filter((r): r is PublicExchangeRate => !!r), ...result];
+    }
+
+    /**
+     * NGN per unit from the provider sends ("buy") or receives ("sell") of this
+     * currency are routed to now, with that provider's buffer: the rate the
+     * send and receive flows quote. Switching a currency's provider switches it here.
+     */
+    private async routedRate(currency: string, side: "buy" | "sell"): Promise<{ rate: number; source: string }> {
+        const direction = side === "buy" ? "send" : "receive";
+        const provider = await providerRoutesService.providerFor(direction, currency, null).catch(() => null);
+        if (provider === "ogateway" || (provider === "fincra" && currency !== "GHS")) {
+            const price = await providerRateService.price(direction, currency, 1, null, provider);
+            return { rate: price.userRate, source: provider };
+        }
+        if (provider === "yellowcard" && currency === "GHS") {
+            const { userRate } = await ycRateService.userRate(direction, currency);
+            return { rate: userRate, source: provider };
+        }
+        // GHS at Fincra and the YellowCard currencies: priced as before
+        return fxRateService.ngnPerUnit(currency, side);
     }
 
     public async create(data: { from: CurrencyCode; to: CurrencyCode; rate: number; isActive?: boolean }): Promise<ExchangeRate> {

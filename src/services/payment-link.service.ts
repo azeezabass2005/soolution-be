@@ -14,6 +14,8 @@ import { DETAIL_TYPE, TRANSACTION_STATUS } from "../common/constant";
 import { USER_TIER } from "../common/tier.constants";
 import {
     COUNTRY_DIAL_CODE,
+    intlPhone,
+    KEEPS_LEADING_ZERO,
     CURRENCY_COUNTRY,
     MULTI_COUNTRY_CURRENCIES,
     ycCountryFor,
@@ -83,7 +85,8 @@ const toIntl = (phone: string, country: string) => {
     const dial = COUNTRY_DIAL_CODE[country] || "";
     const digits = dial.replace("+", "");
     if (digits && p.startsWith(digits) && p.length > digits.length + 6) return `+${p}`;
-    return dial ? `${dial}${p.startsWith("0") ? p.slice(1) : p}` : p;
+    // Côte d'Ivoire and Benin keep the leading 0 (+225 07…)
+    return dial ? `${dial}${p.startsWith("0") && !KEEPS_LEADING_ZERO.has(country) ? p.slice(1) : p}` : p;
 };
 
 /** "0241234567" for OGateway */
@@ -383,6 +386,15 @@ class PaymentLinkService {
         if ((input.method === "checkout") !== hosted) {
             throw badRequest(hosted ? "Continue to the payment page to pay" : "Choose how you'll pay", { issues: [{ path: "method", message: "Choose how you'll pay" }] });
         }
+        // Fincra's page only asks for the operator and number: the payer's details come from here
+        if (hosted) {
+            const problems: Array<{ path: string; message: string }> = [];
+            if (!input.payerName || input.payerName.trim().length < 2) problems.push({ path: "payerName", message: "Enter your full name" });
+            if (!input.email) problems.push({ path: "email", message: "Enter your email address" });
+            if (!input.payerPhone) problems.push({ path: "payerPhone", message: "Enter your phone number" });
+            else if (!intlPhone(input.payerPhone, link.currency, link.country)) problems.push({ path: "payerPhone", message: "Enter your phone number with its country code, e.g. +225…" });
+            if (problems.length) throw badRequest(problems[0].message, { issues: problems });
+        }
         if (input.method === "bank" && PAYMENT_LINK_MOMO_ONLY.includes(link.currency)) {
             throw badRequest(`${link.currency} payments are by mobile money only`, { issues: [{ path: "method", message: "Pay by mobile money" }] });
         }
@@ -453,7 +465,8 @@ class PaymentLinkService {
                 return this.transactionService.createFincraCollectionTransaction(link.currency, {
                     amount,
                     country: link.country ?? undefined,
-                    payer,
+                    // In the form Fincra takes (+225…), so its page has it filled in
+                    payer: { ...payer, phone: intlPhone(payer.phone, link.currency, link.country) ?? undefined },
                     paymentLinkId,
                     redirectUrl: `${config.FRONTEND_URL}/pay/${encodeURIComponent(link.slug)}`,
                 }, owner.id);

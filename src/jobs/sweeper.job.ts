@@ -178,6 +178,16 @@ async function backfillBvnNames(): Promise<{ scanned: number; filled: number }> 
     }
 }
 
+/** Account numbers from before we kept when they were issued: the time from Fincra */
+async function backfillDvaIssuedAt(): Promise<{ scanned: number; filled: number }> {
+    try {
+        return await walletSvc.backfillDvaIssuedAt();
+    } catch (error) {
+        logger.warn('Sweeper: filling in account number issue times failed', { error: error instanceof Error ? error.message : String(error) });
+        return { scanned: 0, filled: 0 };
+    }
+}
+
 export async function runStaleTransactionSweep(): Promise<void> {
     // Low provider balances alert the team (at most every 6 hours each)
     await treasuryService.checkLiquidity().catch((error) => logger.warn('Sweeper: liquidity check failed', { error: error instanceof Error ? error.message : String(error) }));
@@ -193,7 +203,7 @@ export async function runStaleTransactionSweep(): Promise<void> {
     // Payouts that waited for a provider's balance go out as soon as it's topped up
     await (await import('../services/approval.service')).default.retryWaitingForFunds()
         .catch((error) => logger.warn('Sweeper: retrying payouts waiting for funds failed', { error: error instanceof Error ? error.message : String(error) }));
-    const [yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions, ghanaAccountsCredited, accountNumbers, bvnNames] = await Promise.all([
+    const [yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions, ghanaAccountsCredited, accountNumbers, bvnNames, accountIssueTimes] = await Promise.all([
         sweepStaleYC(),
         sweepStaleWithdrawals(),
         sweepStaleGhs(),
@@ -203,8 +213,9 @@ export async function runStaleTransactionSweep(): Promise<void> {
         syncGhanaAccounts(),
         retryDeclinedAccountNumbers(),
         backfillBvnNames(),
+        backfillDvaIssuedAt(),
     ]);
     // Only worth a line when it found something
-    const found = [yc, withdrawals, ghs, ogateway].some((r: any) => (r?.scanned ?? 0) > 0) || Number(ghsAccountsClosed) > 0 || Number((ghsConversions as any)?.due ?? ghsConversions) > 0 || ghanaAccountsCredited > 0 || accountNumbers.scanned > 0 || bvnNames.scanned > 0;
-    logger.log(found ? 'info' : 'debug', 'Sweep complete', { yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions, ghanaAccountsCredited, accountNumbers, bvnNames });
+    const found = [yc, withdrawals, ghs, ogateway].some((r: any) => (r?.scanned ?? 0) > 0) || Number(ghsAccountsClosed) > 0 || Number((ghsConversions as any)?.due ?? ghsConversions) > 0 || ghanaAccountsCredited > 0 || accountNumbers.scanned > 0 || bvnNames.scanned > 0 || accountIssueTimes.filled > 0;
+    logger.log(found ? 'info' : 'debug', 'Sweep complete', { yc, withdrawals, ghs, ogateway, ghsAccountsClosed, ghsConversions, ghanaAccountsCredited, accountNumbers, bvnNames, accountIssueTimes });
 }

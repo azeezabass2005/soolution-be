@@ -76,3 +76,25 @@ export const PENDING_PAYMENT_WINDOW_MS = 30 * 60 * 1000;
 
 export const PAYMENT_LINK_DESCRIPTION_MAX = 140;
 export const PAYMENT_LINK_TITLE_MAX = 80;
+
+/**
+ * A phone number in international form (+225…), from what someone typed:
+ * kept if it starts with +, else the currency's (or given country's) dial
+ * code is put in front. Null when it doesn't look like a phone number.
+ */
+export const intlPhone = (raw: unknown, currency: string, country?: unknown): string | null => {
+    if (typeof raw !== "string") return null;
+    const digits = raw.replace(/[\s()-]/g, "");
+    if (!/^\+?\d{6,15}$/.test(digits)) return null;
+    if (digits.startsWith("+")) return digits;
+    const where = ycCountryFor(currency, typeof country === "string" ? country : null);
+    const dial = COUNTRY_DIAL_CODE[where];
+    if (!dial) return null;
+    const code = dial.slice(1);
+    if (digits.startsWith(code) && digits.length > code.length + 6) return `+${digits}`;
+    // Côte d'Ivoire and Benin numbers keep their leading 0 after the country code (+225 07…, +229 01…)
+    return `${dial}${KEEPS_LEADING_ZERO.has(where) ? digits : digits.replace(/^0/, "")}`;
+};
+
+/** Countries whose 10-digit numbers start with a 0 that stays in international form */
+export const KEEPS_LEADING_ZERO = new Set(["CI", "BJ"]);

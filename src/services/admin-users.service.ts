@@ -5,6 +5,7 @@ import { ROLE_MAP } from "../common/constant";
 import { IN_PROGRESS_STATUSES } from "./dashboard.service";
 import { exec } from "../repositories/utils";
 import userRepository from "../repositories/user.repository";
+import walletRepository from "../repositories/wallet.repository";
 import UserService from "./user.service";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
 import { USER_FREEZE_STATES, type UserFreeze } from "../db/schema/users";
@@ -101,6 +102,44 @@ class AdminUsersService {
     }
 
     /** The latest KYC/KYB application status per user (drafts left out) */
+    /** Users who have had money come in (a deposit or a credited receive): the dashboard's "Transacted" */
+    async transactedIds(): Promise<Set<string>> {
+        const rows = await exec().selectDistinct({ id: walletTransactions.user }).from(walletTransactions)
+            .where(and(eq(walletTransactions.type, "funding" as any), eq(walletTransactions.status, "successful" as any)));
+        return new Set(rows.map((r) => String(r.id)));
+    }
+
+    /** Naira account numbers from Fincra: who has one, its details, and when it was issued */
+    async accountNumbers() {
+        const rows = await walletRepository.listAccountNumbers();
+        return rows.map((r) => ({
+            userId: r.userId,
+            name: [r.firstName, r.lastName].filter(Boolean).join(" "),
+            email: r.email,
+            phoneNumber: r.phoneNumber,
+            status: r.provisioned && r.accountNumber ? "active" : (r.status || "pending"),
+            bankName: r.bankName,
+            accountNumber: r.accountNumber,
+            accountName: r.accountName,
+            nameSource: r.nameSource,
+            issuedAt: r.issuedAt,
+            /** When the request was last changed (the issue time for accounts from before it was kept) */
+            updatedAt: r.updatedAt,
+        }));
+    }
+
+    /** Individuals whose identity (BVN or NIN) is verified, newest first */
+    async personalVerified() {
+        const rows = await exec().select({
+            id: users.id, firstName: users.firstName, lastName: users.lastName, email: users.email, phoneNumber: users.phoneNumber,
+            tier: users.tier, method: users.identityMethod, verifiedName: users.identityVerifiedName, verifiedAt: users.identityVerifiedAt, createdAt: users.createdAt,
+        }).from(users)
+            .where(and(sql`${users.role} <> ${ROLE_MAP.ADMIN}`, sql`(${users.tier} >= 1 or ${users.identityStatus} = 'verified')`))
+            .orderBy(sql`${users.identityVerifiedAt} desc nulls last`, desc(users.createdAt))
+            .limit(5000);
+        return rows.map((r) => ({ ...r, name: [r.firstName, r.lastName].filter(Boolean).join(" "), method: r.method ? String(r.method).toUpperCase() : null }));
+    }
+
     async kycStatuses(): Promise<Map<string, { status: string; type: string; tier: number }>> {
         const rows = await exec()
             .select({ user: kycApplications.user, status: kycApplications.status, type: kycApplications.type, tier: kycApplications.tier, updatedAt: kycApplications.updatedAt })

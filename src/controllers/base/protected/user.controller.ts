@@ -61,6 +61,14 @@ class UserController extends BaseController {
         this.router.post("/change-password", changeLimiter, this.changePassword.bind(this));
         // Get All Users route
         this.router.get("/", RoleMiddleware.can("users.directory", "users.stats"), this.getAllUsers.bind(this));
+        // Naira account numbers given out (Fincra), with when each was issued
+        this.router.get("/account-numbers", RoleMiddleware.can("users.directory"), async (_req: Request, res: Response, next: NextFunction) => {
+            try { this.sendSuccess(res, { accounts: await adminUsersService.accountNumbers() }); } catch (error) { next(error); }
+        });
+        // Manage KYC/KYB → Personal: every individual with a verified identity
+        this.router.get("/personal-kyc", RoleMiddleware.can("kyc", "users.identity"), async (_req: Request, res: Response, next: NextFunction) => {
+            try { this.sendSuccess(res, { users: await adminUsersService.personalVerified() }); } catch (error) { next(error); }
+        });
         // Update user route
         this.router.patch("/:id", RoleMiddleware.can("users.account_controls"), userUpdateValidate,  this.updateUser.bind(this));
         // One user's money, wallets, activity and possible repeat sign-ups
@@ -180,7 +188,7 @@ class UserController extends BaseController {
             const can = (p: Permission) => hasPermission(access, p);
             const users = await this.userService.listAll();
             // Money totals, latest KYC and possible repeat sign-ups, for the admin's columns
-            const [stats, kyc] = await Promise.all([adminUsersService.moneyStats(), adminUsersService.kycStatuses()]);
+            const [stats, kyc, transacted] = await Promise.all([adminUsersService.moneyStats(), adminUsersService.kycStatuses(), adminUsersService.transactedIds()]);
             const seesIdentity = can("users.identity") || can("kyc");
             const heldNgn = Math.round([...stats.values()].reduce((sum, s) => sum + (s.balanceNgn || 0), 0) * 100) / 100;
             const duplicates = adminUsersService.duplicateIndex(users);
@@ -211,6 +219,8 @@ class UserController extends BaseController {
                     hearAboutUs: user.hearAboutUs,
                     hearAboutUsOther: user.hearAboutUsOther,
                     createdAt: user.createdAt,
+                    /** Has had money come in (the dashboard's "Transacted") */
+                    transacted: transacted.has(user.id),
                     role: this.getRoleString(user.role),
                     freeze: user.freeze ?? "none",
                     identityStatus: user.identity?.status ?? "unverified",

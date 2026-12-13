@@ -193,18 +193,7 @@ class AdminProviderAccountsController extends BaseController {
 
     /** Each customer Ghana account's own balance at Spotflow, and the total */
     private async subAccounts() {
-        const accounts = await ghanaAccountService.allForSync(500);
-        const rows: Array<{ accountNumber: string; accountName: string; status: string; balance: number | null; available: number | null }> = [];
-        for (let i = 0; i < accounts.length; i += 8) {
-            rows.push(...await Promise.all(accounts.slice(i, i + 8).map(async (a) => {
-                try {
-                    const b: any = await spotflowService.accountBalance(a.providerAccountId);
-                    return { accountNumber: a.accountNumber, accountName: a.accountName, status: a.status, balance: Number(b?.balance ?? 0), available: Number(b?.availableBalance ?? b?.balance ?? 0) };
-                } catch {
-                    return { accountNumber: a.accountNumber, accountName: a.accountName, status: a.status, balance: null, available: null };
-                }
-            })));
-        }
+        const rows = (await ghanaAccountService.balances(500)).map(({ id: _id, ...r }) => r);
         const sum = (k: "balance" | "available") => Math.round(rows.reduce((t, r) => t + (r[k] ?? 0), 0) * 100) / 100;
         return { currency: "GHS", total: sum("balance"), available: sum("available"), unreadable: rows.filter((r) => r.balance === null).length, accounts: rows.sort((x, y) => (y.balance ?? 0) - (x.balance ?? 0)) };
     }

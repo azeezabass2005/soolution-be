@@ -336,7 +336,13 @@ class WalletService {
         const info = account?.accountInformation || {};
         const accountNumber = info.accountNumber || account?.accountNumber;
         if (accountNumber && status !== "declined" && status !== "closed") {
+            // When it was issued: Fincra's own time, else now (kept unless the number changes)
+            const issued = new Date(account?.createdAt || account?.accountInformation?.createdAt || Date.now());
+            const issuedAt = wallet.dvaIssuedAt && wallet.dvaAccountNumber === String(accountNumber)
+                ? undefined
+                : Number.isNaN(issued.getTime()) ? new Date() : issued;
             const updated = await walletRepository.update(wallet.id, {
+                ...(issuedAt ? { dvaIssuedAt: issuedAt } : {}),
                 dvaStatus: status,
                 dvaBankName: info.bankName || account?.bankName,
                 dvaAccountNumber: String(accountNumber),
@@ -348,6 +354,36 @@ class WalletService {
         }
         if (status !== wallet.dvaStatus) return walletRepository.update(wallet.id, { dvaStatus: status, ...(status === "closed" ? { isDVAProvisioned: false } : {}) });
         return wallet;
+    }
+
+    private dvaIssuedBackfilled = false;
+
+    /**
+     * Account numbers from before their issue time was kept get Fincra's
+     * createdAt (one read of Fincra's list per process; any left unmatched
+     * stay blank rather than guessed).
+     */
+    async backfillDvaIssuedAt(limit = 500): Promise<{ scanned: number; filled: number }> {
+        if (this.dvaIssuedBackfilled) return { scanned: 0, filled: 0 };
+        const missing = await walletRepository.listWithoutDvaIssuedAt(limit);
+        if (!missing.length) { this.dvaIssuedBackfilled = true; return { scanned: 0, filled: 0 }; }
+        const { accounts } = await fincraService.listVirtualAccounts();
+        const createdAt = new Map<string, Date>();
+        for (const a of accounts) {
+            const id = String(a?._id || a?.id || "");
+            const at = new Date(a?.createdAt || "");
+            if (id && !Number.isNaN(at.getTime())) createdAt.set(id, at);
+        }
+        let filled = 0;
+        for (const w of missing) {
+            const at = w.dvaExternalId ? createdAt.get(String(w.dvaExternalId)) : undefined;
+            if (!at) continue;
+            await walletRepository.update(w.id, { dvaIssuedAt: at });
+            filled++;
+        }
+        this.dvaIssuedBackfilled = missing.length < limit;
+        if (filled) logger.info("Filled in when account numbers were issued", { scanned: missing.length, filled });
+        return { scanned: missing.length, filled };
     }
 
     /** Fincra's virtualaccount.* webhook: approved, issued, declined, closed */

@@ -1,5 +1,5 @@
-import { and, asc, eq, sql } from "drizzle-orm";
-import { wallets } from "../db/schema";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { users, wallets } from "../db/schema";
 import type { Executor } from "../db/client";
 import type { Wallet } from "../types/entities";
 import type { WalletCurrency } from "../common/wallet.constants";
@@ -77,6 +77,30 @@ class WalletRepository {
     }
 
     /** Fincra declined the account number and it hasn't been asked for with the BVN's name yet */
+    /** Fincra account numbers from before their issue time was kept */
+    async listWithoutDvaIssuedAt(limit: number): Promise<Wallet[]> {
+        const rows = await exec().select().from(wallets)
+            .where(and(eq(wallets.dvaProvider, "fincra"), eq(wallets.isDVAProvisioned, true), isNull(wallets.dvaIssuedAt)))
+            .limit(limit);
+        return rows.map((row) => stripNulls(row));
+    }
+
+    /** Every wallet with a naira account number from a provider, newest first, with its owner */
+    async listAccountNumbers(limit = 2000) {
+        return exec()
+            .select({
+                walletId: wallets.id, userId: users.id, firstName: users.firstName, lastName: users.lastName, email: users.email, phoneNumber: users.phoneNumber,
+                provider: wallets.dvaProvider, status: wallets.dvaStatus, provisioned: wallets.isDVAProvisioned,
+                bankName: wallets.dvaBankName, accountNumber: wallets.dvaAccountNumber, accountName: wallets.dvaAccountName,
+                nameSource: wallets.dvaNameSource, issuedAt: wallets.dvaIssuedAt, walletCreatedAt: wallets.createdAt, updatedAt: wallets.updatedAt,
+            })
+            .from(wallets)
+            .innerJoin(users, eq(users.id, wallets.user))
+            .where(and(eq(wallets.currency, "NGN" as any), sql`${wallets.dvaProvider} is not null`))
+            .orderBy(sql`coalesce(${wallets.dvaIssuedAt}, ${wallets.updatedAt}) desc`)
+            .limit(limit);
+    }
+
     async listDeclinedForNameRetry(limit: number): Promise<Wallet[]> {
         const rows = await exec().select().from(wallets)
             .where(and(

@@ -830,13 +830,14 @@ describe("GHS through Fincra", () => {
             expect(pair("NGN", "RMB")).toMatchObject({ rate: 0.005, source: "admin" });
         });
 
-        it("shows live GHS rates with no admin row, and hides a currency the admin turned off", async () => {
+        it("shows live GHS rates with no admin row, and still shows a currency the admin turned off", async () => {
             let rates = await listForUsers();
             expect(rates.find((r) => r.from === "NGN" && r.to === "GHS")?.source).toBe("live");
             const { default: platformSettingsService } = await import("../src/services/platform-settings.service");
             await platformSettingsService.updateSettings({ operations: { currencies: { off: ["GHS"] } } }, "00000000-0000-4000-8000-000000000001");
             rates = await listForUsers();
-            expect(rates.some((r) => r.from === "GHS" || r.to === "GHS")).toBe(false);
+            // Turned off for sending and receiving, but its rate still shows in the calculator
+            expect(rates.find((r) => r.from === "NGN" && r.to === "GHS")?.source).toBe("live");
             await platformSettingsService.updateSettings({ operations: { currencies: { off: [] } } }, "00000000-0000-4000-8000-000000000001");
         });
 

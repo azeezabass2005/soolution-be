@@ -27,6 +27,7 @@ class GhanaAccountController extends BaseController {
         this.router.post("/name-requests", this.handle((req, res) => ghanaAccountService.requestNameChange(res.locals.user, req.body?.name, req.body?.reason), 201));
 
         this.router.get("/admin", admin, this.handle(() => ghanaAccountService.overview()));
+        this.router.get("/admin/balances", admin, this.handle(async () => ({ currency: "GHS", balances: await ghanaAccountService.balances() })));
         this.router.post("/admin/users", admin, this.handle((req, res) => ghanaAccountService.grant(req.body?.email, req.body?.on !== false, res.locals.user.id)));
         this.router.post("/admin/name-requests/:id/:decision(approve|reject)", admin, this.handle((req, res) =>
             ghanaAccountService.decide(req.params.id, req.params.decision === "approve", res.locals.user.id, req.body?.note)));
