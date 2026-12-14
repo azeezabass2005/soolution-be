@@ -12,7 +12,7 @@ import { isLowBalanceError } from "../utils/provider-errors";
 import fincraService, { FincraError } from "./fincra.service";
 import userRepository from "../repositories/user.repository";
 import identityService from "./identity.service";
-import { accountNameFor } from "../utils/bvn-name.utils";
+import { accountNameCandidates, type AccountNameCandidate } from "../utils/bvn-name.utils";
 import { decryptIdentity } from "../utils/identity-crypto.utils";
 import { IDENTITY_STATUS, IDENTITY_REQUIRED_CODE } from "../common/identity.constants";
 import journalRepository from "../repositories/journal.repository";
@@ -119,6 +119,23 @@ export interface WithdrawalPayoutContext {
     userAccountCode: string;
     initTxGroupId: string;
 }
+
+/** Fincra's answer when the name given isn't the one on the BVN */
+const isNameMismatch = (error: unknown) =>
+    error instanceof FincraError && error.status === 422 && /(doesn'?t|does not|didn'?t) match|name mismatch/i.test(error.message);
+
+/** After every name was refused, wait this long before asking Fincra again (unless the names change) */
+const NAME_RETRY_MS = 15 * 60_000;
+
+const nameMismatchError = () => errorResponseMessage.createError(
+    422,
+    "We couldn't open your account number because the name on your BVN didn't match. Please contact support and we'll sort it out.",
+    ErrorSeverity.MEDIUM,
+    { code: "DVA_NAME_MISMATCH" }
+);
+
+/** Wallets whose every name was just refused by Fincra, and which names were tried (shared by every WalletService) */
+const nameRefusals = new Map<string, { key: string; at: number }>();
 
 class WalletService {
     private walletTransactionService: WalletTransactionService;
@@ -279,32 +296,69 @@ class WalletService {
             throw errorResponseMessage.createError(403, "Verify your identity to get your account number.", ErrorSeverity.LOW, { code: IDENTITY_REQUIRED_CODE });
         }
 
-        // The BVN's own first and last name: Fincra checks the account name against it
+        // Fincra checks the name against the BVN and refuses a mismatch at once. Try the
+        // BVN's own first and last name, then its full name in the usual orders, then the
+        // name typed at sign-up. Not again for a while after every one was refused.
         const parts = await bvnName(user);
-        const name = parts ? { firstName: parts.firstName, lastName: parts.lastName, source: "bvn" as const } : accountNameFor(user);
-        const request = {
-            firstName: name.firstName,
-            lastName: name.lastName,
-            email: user.email,
-            bvn: decryptIdentity(bvnEnc),
-            // A new reference for the second request: Fincra refuses a reused one
-            merchantReference: retry ? `sp-va-${wallet.id}-bvn` : `sp-va-${wallet.id}`,
-        };
-        // Moniepoint (FINCRA_VA_CHANNEL) by default. If Fincra refuses that bank,
-        // the user still gets an account number, at Fincra's default bank.
+        const fresh = (await userRepository.findById(user.id)) ?? user;
+        const candidates = accountNameCandidates({
+            bvn: parts,
+            fullNames: [fresh.identity?.verifiedName],
+            profile: { firstName: fresh.firstName, lastName: fresh.lastName },
+        });
+        const triedKey = candidates.map((c) => `${c.firstName}|${c.lastName}`).join(";");
+        const refused = nameRefusals.get(wallet.id);
+        if (refused && refused.key === triedKey && Date.now() - refused.at < NAME_RETRY_MS) {
+            throw nameMismatchError();
+        }
+        const bvn = decryptIdentity(bvnEnc);
+        // Moniepoint (FINCRA_VA_CHANNEL) by default. If Fincra refuses that bank (for a reason
+        // other than the name), the user still gets an account number at Fincra's default bank.
         const channel = config.FINCRA_VA_CHANNEL || undefined;
+        const open = async (request: { firstName: string; lastName: string; email: string; bvn: string; merchantReference: string }) => {
+            try {
+                return await fincraService.createVirtualAccount({ ...request, channel });
+            } catch (error) {
+                const bankRefused = error instanceof FincraError && error.status >= 400 && error.status < 500 && error.status !== 409 && error.status !== 429 && !isNameMismatch(error);
+                if (!channel || !bankRefused) throw error;
+                logger.warn("Fincra refused the preferred bank for a virtual account; using Fincra's default bank", { walletId, channel, error: (error as Error).message });
+                return fincraService.createVirtualAccount(request);
+            }
+        };
         let account: any;
-        try {
-            account = await fincraService.createVirtualAccount({ ...request, channel });
-        } catch (error) {
-            const refused = error instanceof FincraError && error.status >= 400 && error.status < 500 && error.status !== 409 && error.status !== 429;
-            if (!channel || !refused) throw error;
-            logger.warn("Fincra refused the preferred bank for a virtual account; using Fincra's default bank", { walletId, channel, error: (error as Error).message });
-            account = await fincraService.createVirtualAccount(request);
+        let name: AccountNameCandidate | undefined;
+        for (const [i, candidate] of candidates.entries()) {
+            try {
+                account = await open({
+                    firstName: candidate.firstName,
+                    lastName: candidate.lastName,
+                    email: user.email,
+                    bvn,
+                    // A new reference for each request: Fincra refuses a reused one
+                    merchantReference: `sp-va-${wallet.id}${retry ? "-bvn" : ""}${i ? `-n${i}` : ""}`,
+                });
+                name = candidate;
+                break;
+            } catch (error) {
+                if (!isNameMismatch(error)) throw error;
+                logger.info("Fincra said the name doesn't match the BVN; trying the next way of writing it", { walletId, attempt: i + 1, of: candidates.length, source: candidate.source });
+            }
+        }
+        if (!name) {
+            nameRefusals.set(wallet.id, { key: triedKey, at: Date.now() });
+            logger.warn("No name we have matched the BVN at Fincra", { walletId, userId: user.id, tried: candidates.length, sources: candidates.map((c) => c.source) });
+            throw nameMismatchError();
+        }
+        nameRefusals.delete(wallet.id);
+        // A name from the BVN that Fincra accepted is the BVN's first and last name: keep it,
+        // and set the profile to it, so everything else uses the name the banks check
+        if (name.source !== "profile" && !(fresh.identity?.firstName && fresh.identity?.lastName)) {
+            await userRepository.updateIdentity(user.id, { firstName: name.firstName, lastName: name.lastName }).catch(() => undefined);
+            await identityService.matchProfileNameToBvn(fresh, name).catch((error: any) => logger.warn("Setting the profile name to the BVN's failed", { userId: user.id, error: error?.message }));
         }
         const externalId = String(account?._id || account?.id || "");
         if (!externalId) throw errorResponseMessage.createError(500, "Our payment provider didn't return an account. Please try again.", ErrorSeverity.HIGH);
-        const pending = await walletRepository.update(wallet.id, { dvaProvider: FINCRA, dvaExternalId: externalId, dvaStatus: String(account?.status || "pending"), dvaNameSource: name.source });
+        const pending = await walletRepository.update(wallet.id, { dvaProvider: FINCRA, dvaExternalId: externalId, dvaStatus: String(account?.status || "pending"), dvaNameSource: name.source === "profile" ? "profile" : "bvn" });
         logger.info("Fincra virtual account requested", { walletId, externalId, status: account?.status, nameSource: name.source, retry });
         return (await this.applyVirtualAccount(pending ?? wallet, account)) ?? pending ?? wallet;
     }

@@ -190,6 +190,43 @@ describe("WalletService", () => {
             status.mockRestore();
         });
 
+        it("when Smile ID gave only the full name, tries its usual orders until Fincra accepts one, then keeps it", async () => {
+            // Typed "Daniel Leon " at sign-up; the BVN is LEON DANIEL OLUWASEUN (surname first)
+            const user = await createUser({ firstName: "Daniel ", lastName: "Leon " } as any);
+            await userRepository.updateIdentity(user.id, { bvnEnc: encryptIdentity("22212345678"), status: "verified" } as any);
+            await verificationRepository.create({ user: user.id, kind: "bvn", status: "passed" } as any);
+            const status = vi.spyOn((identityService as any).smileId, "getJobStatus").mockResolvedValue({ job_complete: true, result: { FullName: "LEON DANIEL OLUWASEUN" } });
+            const mismatch = () => new FincraError("BVN doesn't match the provided name (reference x, bank moniepoint)", 422);
+            fincra.createVirtualAccount.mockImplementation(async (input: any) => {
+                if (input.firstName === "DANIEL" && input.lastName === "LEON") return { _id: "65f0a1b2c3d4e5f6a7b8c9f0", status: "approved", accountInformation: { accountNumber: "9012345622", bankName: "Moniepoint", accountName: "DANIEL LEON" } };
+                throw mismatch();
+            });
+            const wallet = await walletRepository.findByUserAndCurrency(user.id, "NGN");
+
+            const opened = await walletService.provisionDVA(wallet!.id, { id: user.id });
+            expect(opened).toMatchObject({ isDVAProvisioned: true, dvaAccountNumber: "9012345622", dvaNameSource: "bvn" });
+            // A name mismatch isn't the bank's fault: never retried at the default bank
+            expect(fincra.createVirtualAccount.mock.calls.every(([input]: any[]) => input.channel === "moniepoint")).toBe(true);
+            // Each request has its own reference
+            const refs = fincra.createVirtualAccount.mock.calls.map(([input]: any[]) => input.merchantReference);
+            expect(new Set(refs).size).toBe(refs.length);
+            expect((await userRepository.findById(user.id))?.identity).toMatchObject({ firstName: "DANIEL", lastName: "LEON", verifiedName: "LEON DANIEL OLUWASEUN" });
+            status.mockRestore();
+        });
+
+        it("tells the user to contact support when no name matches, and doesn't ask Fincra again straight away", async () => {
+            const user = await createUser({ firstName: "Daniel", lastName: "Leon" } as any);
+            await userRepository.updateIdentity(user.id, { bvnEnc: encryptIdentity("22212345678"), status: "verified", verifiedName: "LEON DANIEL" } as any);
+            fincra.createVirtualAccount.mockRejectedValue(new FincraError("BVN doesn't match the provided name", 422));
+            const wallet = await walletRepository.findByUserAndCurrency(user.id, "NGN");
+
+            await expect(walletService.provisionDVA(wallet!.id, { id: user.id })).rejects.toMatchObject({ response_code: 422 });
+            const calls = fincra.createVirtualAccount.mock.calls.length;
+            expect(calls).toBe(2); // "Daniel Leon" and "Leon Daniel": the same pair whichever way it came
+            await expect(walletService.provisionDVA(wallet!.id, { id: user.id })).rejects.toMatchObject({ response_code: 422 });
+            expect(fincra.createVirtualAccount.mock.calls.length).toBe(calls);
+        });
+
         it("asks unverified users to verify first", async () => {
             const user = await createUser({ identityStatus: "unverified" } as any);
             const wallet = await walletRepository.findByUserAndCurrency(user.id, "NGN");

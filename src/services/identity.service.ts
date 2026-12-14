@@ -184,10 +184,21 @@ class IdentityService {
         const status = passed ? await this.smileId.getJobStatus(this.smileRef(passed)) : null;
         // A lookup that didn't answer is tried again later; one that answered without names isn't
         if (passed && !status) return null;
-        const parts = bvnNameParts(status?.result ? personalInfoFrom(status.result) : undefined);
+        const record = status?.result ? personalInfoFrom(status.result) : undefined;
+        const parts = bvnNameParts(record);
         if (!parts.firstName || !parts.lastName) {
-            await userRepository.updateIdentity(user.id, { namesCheckedAt: new Date() });
-            logger.warn("BVN name parts not found", { userId: user.id, verificationId: passed?.id, complete: status?.job_complete });
+            // Often only the full name comes back: keep it, so the account number can be tried with it
+            const fullName = record?.fullName?.trim();
+            await userRepository.updateIdentity(user.id, { namesCheckedAt: new Date(), ...(fullName && !have?.verifiedName ? { verifiedName: fullName } : {}) });
+            logger.warn("BVN name parts not found", {
+                userId: user.id,
+                verificationId: passed?.id,
+                complete: status?.job_complete,
+                // Which fields Smile ID sent (names only, never values), to see where the name is
+                resultFields: status?.result && typeof status.result === "object" ? Object.keys(status.result).slice(0, 40) : [],
+                personalInfoFields: status?.result?.PersonalInfo && typeof status.result.PersonalInfo === "object" ? Object.keys(status.result.PersonalInfo).slice(0, 40) : [],
+                hasFullName: !!fullName || !!have?.verifiedName,
+            });
             return null;
         }
         await userRepository.updateIdentity(user.id, { ...parts, namesCheckedAt: new Date() });
