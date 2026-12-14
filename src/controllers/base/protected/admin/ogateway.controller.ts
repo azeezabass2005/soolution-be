@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import crypto from "crypto";
 import BaseController from "../../base-controller";
 import RoleMiddleware from "../../../../middlewares/role.middleware";
+import treasuryMovesService from "../../../../services/treasury-moves.service";
 import ogatewayService, { OGatewayError } from "../../../../services/ogateway.service";
 import errorResponseMessage, { ErrorSeverity } from "../../../../common/messages/error-response-message";
 import config from "../../../../config/env.config";
@@ -33,7 +34,9 @@ class AdminOGatewayController extends BaseController {
     }
 
     protected setupRoutes(): void {
-        this.router.use(RoleMiddleware.can("profit_balances"));
+        // Reading: Liquidity Flow (and Positions & Revenue). Moving money: "Move money" only.
+        this.router.use(RoleMiddleware.can("treasury.moves", "profit_balances"));
+        this.router.post(/.*/, RoleMiddleware.can("treasury.move_money"));
         this.router.use((_req: Request, _res: Response, next: NextFunction) =>
             config.OGATEWAY_API_KEY ? next() : next(errorResponseMessage.createError(503, "OGateway's API key isn't set on the server", ErrorSeverity.LOW)));
         this.router.get("/balances", this.handle(async () => ({ balances: await ogatewayService.getBalances() })));
@@ -52,7 +55,7 @@ class AdminOGatewayController extends BaseController {
             return { account, amount, note: "Transfer exactly this amount within 25 minutes; the account closes after one transfer." };
         }));
         this.router.get("/banks", this.handle(async () => ({ banks: await ogatewayService.payoutBanks("NGN") })));
-        this.router.post("/withdraw", this.handle(async (req) => {
+        this.router.post("/withdraw", this.handle(async (req, res) => {
             const amount = Number(req.body?.amount);
             const bank = String(req.body?.bank ?? "").trim();
             const accountNumber = String(req.body?.accountNumber ?? "").replace(/\D/g, "");
@@ -69,6 +72,10 @@ class AdminOGatewayController extends BaseController {
                 bank,
                 accountName,
                 accountNumber,
+            });
+            await treasuryMovesService.recordTransfer({
+                provider: "ogateway", kind: "withdraw", amount, currency: "NGN", destination: `${accountName} ••••${accountNumber.slice(-4)}`,
+                providerReference: (payment as any).reference_business ?? String(payment.id ?? ""), status: payment.status, by: res.locals.user?.id,
             });
             return { payment: { id: payment.id, status: payment.status, amount: payment.amount, fee: payment.fee, reference: (payment as any).reference_business } };
         }));
@@ -92,7 +99,7 @@ class AdminOGatewayController extends BaseController {
             if (source === destination) throw bad("Pick two different currencies");
             return ogatewayService.previewConversion(source, destination, amountOf(req.query.amount));
         }));
-        this.router.post("/convert", this.handle(async (req) => {
+        this.router.post("/convert", this.handle(async (req, res) => {
             const source = currencyOf(req.body?.source, WALLETS);
             const destination = currencyOf(req.body?.destination, WALLETS);
             if (source === destination) throw bad("Pick two different currencies");
@@ -100,9 +107,10 @@ class AdminOGatewayController extends BaseController {
             const amount = amountOf(req.body?.amount);
             const result = await ogatewayService.convert({ source, destination, amount });
             this.logger.warn("OGateway: wallets converted by an admin", { source, destination, amount, rate: result?.rate, convertedAmount: result?.convertedAmount });
+            await treasuryMovesService.recordTransfer({ provider: "ogateway", kind: "convert", amount, currency: source, toCurrency: destination, toAmount: Number(result?.convertedAmount) || undefined, status: "completed", by: res.locals.user?.id });
             return { conversion: result };
         }));
-        this.router.post("/momo/payout", this.handle(async (req) => {
+        this.router.post("/momo/payout", this.handle(async (req, res) => {
             const currency = currencyOf(req.body?.currency, ["GHS", "KES"]);
             const accountName = String(req.body?.accountName ?? "").trim();
             if (accountName.length < 3) throw bad("Enter the name on the wallet");
@@ -115,6 +123,11 @@ class AdminOGatewayController extends BaseController {
                 accountName,
                 accountNumber: this.intl(currency, req.body?.accountNumber),
                 reason: "Solution Pay transfer",
+            });
+            const number = String(req.body?.accountNumber ?? "").replace(/\D/g, "");
+            await treasuryMovesService.recordTransfer({
+                provider: "ogateway", kind: "momo", amount: amountOf(req.body?.amount), currency, destination: `${accountName} ••••${number.slice(-4)}`,
+                providerReference: (payment as any)?.reference_business ?? String((payment as any)?.id ?? ""), status: (payment as any)?.status, by: res.locals.user?.id,
             });
             return { payment };
         }));
@@ -203,10 +216,10 @@ class AdminOGatewayController extends BaseController {
         return number;
     }
 
-    private handle(fn: (req: Request) => Promise<unknown>) {
+    private handle(fn: (req: Request, res: Response) => Promise<unknown>) {
         return async (req: Request, res: Response, next: NextFunction) => {
             try {
-                this.sendSuccess(res, await fn(req));
+                this.sendSuccess(res, await fn(req, res));
             } catch (error: any) {
                 if (error instanceof OGatewayError) {
                     return next(errorResponseMessage.createError(error.status && error.status >= 400 && error.status < 500 ? 400 : 503, error.message, ErrorSeverity.LOW));

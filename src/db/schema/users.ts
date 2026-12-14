@@ -176,6 +176,35 @@ export const userTierHistory = pgTable(
     (t) => [index("user_tier_history_user_idx").on(t.user, t.at)]
 );
 
+/**
+ * An individual asking for the next tier (Tier 1 → 2 → 3). Everything needed
+ * was collected at Tier 1, so the request only carries optional context; an
+ * admin approves (sets the tier) or declines it.
+ */
+export const tierUpgradeRequests = pgTable(
+    "tier_upgrade_requests",
+    {
+        id: id(),
+        user: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+        fromTier: smallint("from_tier").$type<UserTier>().notNull(),
+        toTier: smallint("to_tier").$type<UserTier>().notNull(),
+        reason: text("reason"),
+        socialHandle: text("social_handle"),
+        website: text("website"),
+        status: text("status").$type<"pending" | "approved" | "rejected" | "withdrawn">().notNull().default("pending"),
+        decidedBy: uuid("decided_by"),
+        decidedAt: timestamptz("decided_at"),
+        decisionNote: text("decision_note"),
+        ...timestamps(),
+    },
+    (t) => [
+        index("tier_upgrade_requests_status_idx").on(t.status, t.createdAt),
+        index("tier_upgrade_requests_user_idx").on(t.user, t.createdAt),
+        // One open request per user
+        uniqueIndex("tier_upgrade_requests_one_pending").on(t.user).where(sql`${t.status} = 'pending'`),
+    ]
+);
+
 export const refreshTokens = pgTable(
     "refresh_tokens",
     {
@@ -207,7 +236,7 @@ export const adminActionCodes = pgTable(
     {
         id: id(),
         adminId: uuid("admin_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-        action: text("action").$type<"delete_user" | "reset_verification" | "debit_balance">().notNull(),
+        action: text("action").$type<"delete_user" | "reset_verification" | "debit_balance" | "credit_balance">().notNull(),
         /** The user acted on (no foreign key: a deleted user's codes stay as a record) */
         targetUserId: uuid("target_user_id").notNull(),
         codeHash: text("code_hash").notNull(),

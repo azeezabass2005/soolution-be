@@ -61,7 +61,7 @@ class TransactionController extends BaseController {
         this.router.get("/history", this.getHistory.bind(this));
 
         // Admin: every transaction and wallet deposit, newest first, in one paged list
-        this.router.get("/history-admin", RoleMiddleware.can("transactions", "users.transactions"), this.getAdminHistory.bind(this));
+        this.router.get("/history-admin", RoleMiddleware.can("transactions", "users.transactions", "treasury.transactions"), this.getAdminHistory.bind(this));
 
         // Route for user to get alipay transactions
         this.router.get("/alipay", (req: Request, res: Response, next: NextFunction) => this.getAlipayTransactions(req, res, next, false));

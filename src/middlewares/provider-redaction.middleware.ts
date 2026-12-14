@@ -2,6 +2,7 @@ import { NextFunction, Request, Response } from "express";
 import { ROLE_MAP } from "../common/constant";
 import { PROVIDER_NAME_PATTERN, mentionsProvider } from "../utils/provider-names.utils";
 import logger from "../utils/logger.utils";
+import { customerReason } from "../utils/customer-reason.utils";
 
 /**
  * Last line of defence: customers and payers never see which partners move
@@ -63,6 +64,11 @@ const scrub = (value: any, key: string, path: string, hits: string[]): any => {
     if (Array.isArray(value)) return value.map((v, i) => scrub(v, key, `${path}[${i}]`, hits));
     if (!value || typeof value !== "object") return value;
     const out: Record<string, any> = {};
+    // A failed transaction: the provider's reason, in words a customer can read and without its name
+    if (typeof value.providerMessage === "string" && value.status === "failed" && !value.failureReason) {
+        const reason = customerReason(value.providerMessage);
+        if (reason) out.failureReason = reason;
+    }
     for (const [k, v] of Object.entries(value)) {
         // Raw provider records, and fields named after a provider (paystackReference, ...)
         if (DROP_KEYS.has(k) || PROVIDER_NAME_PATTERN.test(k)) continue;

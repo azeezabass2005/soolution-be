@@ -46,6 +46,21 @@ const ACTIONS: Array<[string, RegExp, string]> = [
     ["PUT", /^\/features\/admin\/users\/[^/]+$/, "Changed a beta user"],
     ["PUT", /^\/users\/[^/]+\/approval$/, "Changed a user's approval limit"],
     ["POST", /^\/users\/[^/]+\/debit$/, "Debited a user's wallet"],
+    ["POST", /^\/users\/[^/]+\/credit$/, "Credited a user's wallet"],
+    // Treasury Ops: reads are logged there too
+    ["GET", /^\/admin\/money-moves\/candidates/, "Treasury · looked at transactions for a move"],
+    ["GET", /^\/admin\/money-moves/, "Treasury · viewed Liquidity Flow"],
+    ["GET", /^\/admin\/insights\/balances/, "Treasury · viewed balances"],
+    ["GET", /^\/admin\/insights\/profit/, "Treasury · viewed profit"],
+    ["GET", /^\/admin\/insights/, "Treasury · viewed Positions & Revenue"],
+    ["GET", /^\/admin\/(providers|ogateway)/, "Treasury · viewed provider accounts"],
+    ["GET", /^\/admin\/(platform-settings|provider-routes)/, "Treasury · viewed Pricing & Commercials"],
+    ["GET", /^\/transactions\/history-admin/, "Treasury · viewed user transactions"],
+    ["POST", /^\/admin\/(providers|ogateway)\/.*(withdraw|fund|convert|send|momo)/, "Treasury · moved money from a provider account"],
+    ["PUT", /^\/admin\/(providers|ogateway)\//, "Treasury · changed a provider account setting"],
+    ["PUT", /^\/admin\/platform-settings/, "Treasury · changed pricing"],
+    ["PATCH", /^\/admin\/platform-settings/, "Treasury · changed pricing"],
+    ["PUT", /^\/admin\/provider-routes/, "Treasury · changed a currency's provider"],
     ["PATCH", /^\/users\/[^/]+/, "Changed a user's account"],
     ["PUT", /^\/users\/[^/]+/, "Changed a user's account"],
     ["POST", /^\/users\/[^/]+/, "Acted on a user's account"],
@@ -113,7 +128,10 @@ class AdminActivityService {
     }
 
     /** Newest first; filter by admin and days (YYYY-MM-DD, Lagos); `before` pages back */
-    async list(filter: { adminId?: string; from?: string; to?: string; before?: string; limit?: number }) {
+    async list(filter: { adminId?: string; from?: string; to?: string; before?: string; limit?: number; q?: string }) {
+        // Search: the action, the page or API path, the admin, and what was sent
+        const term = typeof filter.q === "string" ? filter.q.trim().slice(0, 100) : "";
+        const like = term ? `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
         const limit = Math.min(Math.max(Number(filter.limit) || 50, 1), 200);
         const day = (v?: string, end?: boolean) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(`${v}T${end ? "23:59:59.999" : "00:00:00.000"}+01:00`) : undefined);
         const from = day(filter.from);
@@ -128,6 +146,8 @@ class AdminActivityService {
                 from ? gte(adminActivity.createdAt, from) : undefined,
                 to ? lte(adminActivity.createdAt, to) : undefined,
                 before ? lt(adminActivity.createdAt, before) : undefined,
+                like ? sql`(${adminActivity.action} ilike ${like} or ${adminActivity.path} ilike ${like} or ${users.firstName} ilike ${like}
+                    or ${users.lastName} ilike ${like} or ${users.email} ilike ${like} or ${adminActivity.body}::text ilike ${like})` : undefined,
             ))
             .orderBy(desc(adminActivity.createdAt))
             .limit(limit + 1);

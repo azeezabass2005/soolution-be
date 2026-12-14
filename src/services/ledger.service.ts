@@ -1,6 +1,9 @@
 import crypto from 'crypto';
 import type { Executor } from '../db/client';
 import { withTransaction } from '../db/transaction';
+import { exec } from '../repositories/utils';
+import { journalEntries } from '../db/schema';
+import { sql } from 'drizzle-orm';
 import accountRepository from '../repositories/account.repository';
 import journalRepository, { type JournalFilter } from '../repositories/journal.repository';
 import type { Account, JournalEntry } from '../types/entities';
@@ -18,6 +21,7 @@ import {
     WALLET_TRANSACTION_STATUS,
     WALLET_TRANSACTION_TYPE,
     userWalletAccountCode,
+    fincraCashCode,
 } from '../common/constant';
 import errorResponseMessage, { ErrorSeverity } from '../common/messages/error-response-message';
 import logger from '../utils/logger.utils';
@@ -376,6 +380,66 @@ class LedgerService {
             }, tx);
             logger.warn('Admin debited a user wallet', { userId: opts.userId, amount, adminId: opts.adminId, reference, txGroupId: post.txGroupId });
             return { reference, amount, balance: debited.balance };
+        });
+    }
+
+    /**
+     * An admin puts money into a user's naira wallet: a payment the user made
+     * straight into our Fincra bank account (outside their own account number),
+     * so it never arrived as a deposit. Posts debit FINCRA_CASH_NGN, credit
+     * USER_WALLET_NGN, and shows in the user's history as money in.
+     */
+    async adminCredit(opts: { userId: string; amount: number; reason: string; adminId: string; payerReference?: string }) {
+        const amount = Math.round(Number(opts.amount) * 100) / 100;
+        const reason = String(opts.reason || '').trim();
+        const payerReference = String(opts.payerReference || '').trim().slice(0, 120);
+        if (!(amount > 0)) throw errorResponseMessage.payloadIncorrect('Enter the amount to credit');
+        if (amount > 50_000_000) throw errorResponseMessage.payloadIncorrect('That amount is too large to credit by hand');
+        if (reason.length < 5) throw errorResponseMessage.payloadIncorrect('Say why (at least a few words); the user sees it in their history');
+        return withTransaction(async (tx) => {
+            // One bank payment, one credit: the same reference can't be credited twice
+            if (payerReference) {
+                await exec(tx).execute(sql`select pg_advisory_xact_lock(hashtext(${`admin-credit:${payerReference.toLowerCase()}`}))`);
+                const [seen] = await exec(tx).select({ id: journalEntries.id }).from(journalEntries)
+                    .where(sql`lower(${journalEntries.metadata}->>'payerReference') = ${payerReference.toLowerCase()}`).limit(1);
+                if (seen) throw errorResponseMessage.createError(409, 'A payment with this bank reference has already been credited', ErrorSeverity.MEDIUM, { code: 'ALREADY_CREDITED' });
+            }
+            const wallet = await walletRepository.findByUserAndCurrency(opts.userId, 'NGN', tx);
+            if (!wallet) throw errorResponseMessage.resourceNotFound('Wallet for user');
+            const credited = await walletRepository.credit(wallet.id, amount, tx, { alsoLedger: true });
+            if (!credited) throw errorResponseMessage.resourceNotFound('Wallet for user');
+            const userAccountCode = userWalletAccountCode(opts.userId, wallet.currency);
+            await accountRepository.createIfMissing({
+                code: userAccountCode, type: ACCOUNT_TYPE.LIABILITY, currency: wallet.currency,
+                name: `User wallet ${wallet.currency} — ${opts.userId}`, ownerUser: opts.userId, ownerWallet: wallet.id, balance: 0, isSystem: false,
+            }, tx);
+            const reference = `CRD-${Date.now().toString(36).toUpperCase()}`;
+            const post = await this.post({
+                legs: [
+                    { accountCode: fincraCashCode('NGN'), direction: JOURNAL_DIRECTION.DEBIT, amount },
+                    { accountCode: userAccountCode, direction: JOURNAL_DIRECTION.CREDIT, amount },
+                ],
+                source: JOURNAL_SOURCE.MANUAL_ATTRIBUTION,
+                reference,
+                description: `Admin credit to user ${opts.userId} — ${reason}`,
+                metadata: { adminCredit: true, reason, creditedBy: opts.adminId, ...(payerReference ? { payerReference } : {}) },
+                postedBy: opts.adminId,
+                tx,
+            });
+            await walletTransactionRepository.create({
+                wallet: wallet.id,
+                user: opts.userId,
+                type: WALLET_TRANSACTION_TYPE.FUNDING,
+                status: WALLET_TRANSACTION_STATUS.SUCCESSFUL,
+                amount,
+                reference,
+                balanceBefore: Math.round((credited.balance - amount) * 100) / 100,
+                balanceAfter: credited.balance,
+                description: `Payment received: ${reason}${payerReference ? ` (ref ${payerReference})` : ''}`,
+                currency: wallet.currency,
+            }, tx);
+            logger.warn('Admin credited a user wallet', { userId: opts.userId, amount, adminId: opts.adminId, reference, txGroupId: post.txGroupId });
+            return { reference, amount, balance: credited.balance };
         });
     }
 

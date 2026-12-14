@@ -69,6 +69,7 @@ import { resetTestDatabase, startTestDatabase, stopTestDatabase } from "./helper
 import { createUser } from "./helpers/fixtures";
 import { ROLE_MAP } from "../src/common/constant";
 import { intlPhone } from "../src/common/payment-link.constants";
+import { customerReason } from "../src/utils/customer-reason.utils";
 import ExchangeRateService from "../src/services/exchange-rate.service";
 
 const fincra = fincraService as any;
@@ -87,11 +88,11 @@ describe("payment links paid on Fincra's page (XOF, KES, XAF…)", () => {
     };
 
     for (const [currency, country, typed, expected] of [["XOF", "CI", "07 12 34 56 78", "+2250712345678"], ["KES", null, "0712345678", "+254712345678"], ["XAF", "CM", "+237 6 71 23 45 67", "+237671234567"]] as const) {
-        it(`${currency}: takes the payer's details here and hands them to Fincra, phone in international form`, async () => {
+        it(`${currency}: takes the payer's mobile money details here, like the Ghana link, and hands them to Fincra`, async () => {
             const link = await linkFor(currency, country);
             expect((await paymentLinkService.getPublic(link.slug) as any).checkout).toBe(true);
             fincra.createCheckout.mockResolvedValue({ link: "https://checkout.fincra.com/pay/x", reference: "fcr-1" });
-            const payment: any = await paymentLinkService.pay(link.slug, { method: "checkout", payerName: "Ama Payer", email: "ama@example.test", payerPhone: typed } as any);
+            const payment: any = await paymentLinkService.pay(link.slug, { method: "checkout", momoNetwork: "mtn", momoName: "Ama Payer", momoNumber: typed, email: "ama@example.test" } as any);
             expect(payment.checkoutUrl).toBe("https://checkout.fincra.com/pay/x");
             expect(fincra.createCheckout).toHaveBeenLastCalledWith(expect.objectContaining({
                 currency, amount: 5000,
@@ -100,15 +101,28 @@ describe("payment links paid on Fincra's page (XOF, KES, XAF…)", () => {
         });
     }
 
-    it("asks for the name, email and phone before going to Fincra's page", async () => {
+    it("email is optional (the link owner's is used), like the Ghana link", async () => {
         const link = await linkFor("KES", null);
-        await expect(paymentLinkService.pay(link.slug, { method: "checkout", email: "ama@example.test", payerPhone: "0712345678" } as any))
-            .rejects.toMatchObject({ response_code: 400, message: "Enter your full name" });
-        await expect(paymentLinkService.pay(link.slug, { method: "checkout", payerName: "Ama Payer", payerPhone: "0712345678" } as any))
-            .rejects.toMatchObject({ response_code: 400, message: "Enter your email address" });
-        await expect(paymentLinkService.pay(link.slug, { method: "checkout", payerName: "Ama Payer", email: "ama@example.test" } as any))
-            .rejects.toMatchObject({ response_code: 400, message: "Enter your phone number" });
+        fincra.createCheckout.mockResolvedValue({ link: "https://checkout.fincra.com/pay/y", reference: "fcr-2" });
+        await paymentLinkService.pay(link.slug, { method: "checkout", momoNetwork: "mpesa", momoName: "Ama Payer", momoNumber: "0712345678" } as any);
+        expect(fincra.createCheckout).toHaveBeenLastCalledWith(expect.objectContaining({ customer: expect.objectContaining({ name: "Ama Payer", phoneNumber: "+254712345678", email: expect.stringContaining("@") }) }));
+    });
+
+    it("asks for the wallet name and number before going to Fincra's page, in words the payer sees", async () => {
+        const link = await linkFor("KES", null);
+        await expect(paymentLinkService.pay(link.slug, { method: "checkout", momoNumber: "0712345678" } as any))
+            .rejects.toMatchObject({ response_code: 400, message: "Enter the name on your wallet" });
+        await expect(paymentLinkService.pay(link.slug, { method: "checkout", momoName: "Ama Payer" } as any))
+            .rejects.toMatchObject({ response_code: 400, message: "Enter your mobile money number" });
         expect(fincra.createCheckout).not.toHaveBeenCalled();
+    });
+
+    it("turns a provider's reason into words a customer can read, without the provider's name", () => {
+        expect(customerReason("status 400 — Customer's full name is required")).toBe("Customer's full name is required.");
+        expect(customerReason("Fincra: Insufficient funds in the payer's wallet (reference sp-1, bank moniepoint)")).toBe("Insufficient funds in the payer's wallet.");
+        expect(customerReason("YellowCard rejected: INVALID_ACCOUNT")).toBeNull();
+        expect(customerReason('{"error":"x"}')).toBeNull();
+        expect(customerReason("ECONNRESET socket hang up")).toBeNull();
     });
 
     it("formats phone numbers for each currency's country", () => {

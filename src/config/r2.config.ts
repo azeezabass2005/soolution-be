@@ -14,8 +14,9 @@ export class R2Config {
                     secretAccessKey: config.R2_SECRET_ACCESS_KEY || '',
                 },
                 forcePathStyle: true,
-                // Increase timeout for large file uploads
                 maxAttempts: 3,
+                // A stalled connection fails fast and is retried, instead of hanging an upload for minutes
+                requestHandler: { connectionTimeout: 5_000, requestTimeout: 60_000 },
             });
         }
         return R2Config.instance;

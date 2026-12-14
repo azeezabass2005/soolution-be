@@ -126,6 +126,21 @@ class UserRepository {
         return row ? toUser(row, options) : undefined;
     }
 
+    /**
+     * An account already using this phone number (as its phone or WhatsApp), by
+     * the last ten digits, so "+234 803…" and "0803…" match.
+     */
+    async findByPhone(phone: string | null | undefined, tx?: Executor): Promise<User | undefined> {
+        const digits = String(phone || "").replace(/\D/g, "");
+        if (digits.length < 9) return undefined;
+        const key = digits.slice(-10);
+        const [row] = await exec(tx).select().from(users).where(sql`(
+            right(regexp_replace(coalesce(${users.phoneNumber}, ''), '\D', '', 'g'), 10) = ${key}
+            or right(regexp_replace(coalesce(${users.whatsappNumber}, ''), '\D', '', 'g'), 10) = ${key}
+        )`).limit(1);
+        return row ? toUser(row) : undefined;
+    }
+
     /** The authenticated user: the token's id and email must still match */
     async findByIdAndEmail(id: string, email: string): Promise<User | undefined> {
         if (!isUuid(id) || typeof email !== "string") return undefined;

@@ -45,8 +45,9 @@ export type KycStep = (typeof KYC_STEP)[keyof typeof KYC_STEP];
 
 /**
  * Ordered data steps per application type and tier (the final review step is not stored).
- *   Tier 2 (HNIs, SMEs): identity, owners and documents only; no compliance Q&A or directors.
- *   Tier 3 (institutions, business only): the full KYB.
+ *   Business (SMEs): company, UBOs & Directors, documents; no compliance Q&A.
+ *   Institution: the full KYB.
+ *   Individual applications are from before upgrade requests; kept so open ones can finish.
  */
 export const getKycSteps = (type: KycType, tier: UserTier): KycStep[] => {
     if (type === KYC_TYPE.INDIVIDUAL) return [KYC_STEP.PERSONAL, KYC_STEP.DOCUMENTS];
@@ -55,9 +56,9 @@ export const getKycSteps = (type: KycType, tier: UserTier): KycStep[] => {
         : [KYC_STEP.GENERAL, KYC_STEP.UBOS, KYC_STEP.DOCUMENTS];
 };
 
-/** Tiers each application type can apply for: individuals up to Tier 2, businesses up to Tier 3 */
+/** Tiers each application type can apply for: individual applications were Tier 2; businesses up to Institution */
 export const KYC_MAX_TIER: Record<KycType, UserTier> = {
-    individual: USER_TIER.BUSINESS,
+    individual: USER_TIER.TIER_2,
     business: USER_TIER.INSTITUTION,
 };
 
@@ -70,6 +71,35 @@ export const BUSINESS_TYPES = [
     "money_services_business",
     "others",
 ] as const;
+
+/** Businesses: what they do (choose up to 3). Institutions pick an institution type (BUSINESS_TYPES) instead. */
+export const INDUSTRIES = [
+    "Accounting & Audit", "Advertising & Marketing", "Agriculture & Agro-processing", "Air Transport & Aviation", "Architecture & Design",
+    "Arts, Crafts & Culture", "Automotive Sales & Repair", "Banking (Licensed)", "Beauty, Cosmetics & Personal Care", "Biotechnology",
+    "Building Materials", "Business Consulting", "Chemicals", "Childcare & Early Education", "Cleaning & Facility Management",
+    "Clothing, Fashion & Textiles", "Construction & Civil Engineering", "Courier, Delivery & Logistics", "Cybersecurity", "Dairy & Livestock",
+    "E-commerce & Online Retail", "Education & Training", "Electrical & Electronics", "Electricity & Power", "Engineering Services",
+    "Entertainment, Film & Music", "Events & Weddings", "Export & Import Trading", "Fintech & Payments", "Fisheries & Aquaculture",
+    "Food & Beverage Manufacturing", "Forestry & Timber", "Freight Forwarding & Clearing", "Furniture & Interior Design", "Gaming & Esports",
+    "General Merchandise & Trading", "Health & Fitness", "Healthcare & Hospitals", "Hotels & Hospitality", "Human Resources & Recruitment",
+    "Insurance", "Investment Management", "IT Services & Software", "Jewellery & Precious Metals", "Laboratories & Diagnostics",
+    "Legal Services", "Manufacturing (General)", "Maritime & Shipping", "Media, Publishing & Broadcasting", "Medical Equipment & Supplies",
+    "Mining & Quarrying", "Mobile Phones & Accessories", "NGO & Non-profit", "Oil & Gas", "Packaging & Printing",
+    "Pharmaceuticals", "Photography & Creative Studios", "Plastics & Rubber", "Real Estate & Property", "Religious Organisation",
+    "Renewable Energy & Solar", "Restaurants & Catering", "Retail (Physical Stores)", "Security Services", "Sports & Recreation",
+    "Supermarkets & Groceries", "Telecommunications", "Tourism & Travel Agencies", "Transport & Haulage", "Vehicle Hire & Ride-hailing",
+    "Waste Management & Recycling", "Water Supply & Treatment", "Wholesale & Distribution", "Others",
+] as const;
+export const MAX_INDUSTRIES = 3;
+
+/** Businesses: what they'll use Solution Pay for (choose up to 5) */
+export const BUSINESS_PURPOSES = [
+    "Paying overseas suppliers", "Receiving payments from customers abroad", "Importing goods", "Exporting goods",
+    "Paying staff or contractors abroad", "School fees and education payments", "Travel and tourism payments", "Paying for software and online services",
+    "Investment and treasury", "Settling with business partners", "Remittances for customers", "Marketplace or platform payouts",
+    "Medical payments", "Others",
+] as const;
+export const MAX_BUSINESS_PURPOSES = 5;
 
 export const TRANSACTION_PURPOSES = [
     "business_operations",
@@ -174,7 +204,16 @@ export interface KycDocumentDefinition {
     description?: string;
     required: boolean;
     requiresIssueDate: boolean;
+    /** Optional documents offered with a tick ("I have this") */
+    optionalTick?: boolean;
 }
+
+/** After the incorporation certificate: ticked if the business has them */
+const OPTIONAL_COMPANY_DOCUMENTS: KycDocumentDefinition[] = [
+    { slot: "status_report", label: "Status report (CAC)", description: "The company's current status report", required: false, requiresIssueDate: false, optionalTick: true },
+    { slot: "memorandum_articles", label: "Memorandum & Articles of Association", required: false, requiresIssueDate: false, optionalTick: true },
+    { slot: "board_resolution", label: "Board resolution", description: "Authorising the account and who can act on it", required: false, requiresIssueDate: false, optionalTick: true },
+];
 
 const CERTIFICATE_OF_INCORPORATION: KycDocumentDefinition = {
     slot: "certificate_of_incorporation",
@@ -191,14 +230,6 @@ const BUSINESS_PROOF_OF_ADDRESS: KycDocumentDefinition = {
     requiresIssueDate: true,
 };
 
-const DIRECTOR_ID: KycDocumentDefinition = {
-    slot: "director_id",
-    label: "Government-issued ID of a director or owner",
-    description: "Passport, national ID or driver's license of the person who runs the business",
-    required: true,
-    requiresIssueDate: false,
-};
-
 /** Documents for the full KYB (Tier 3) and individual KYC */
 const KYC_DOCUMENTS: Record<KycType, KycDocumentDefinition[]> = {
     business: [
@@ -209,6 +240,8 @@ const KYC_DOCUMENTS: Record<KycType, KycDocumentDefinition[]> = {
             required: true,
             requiresIssueDate: true,
         },
+        OPTIONAL_COMPANY_DOCUMENTS[0],
+        OPTIONAL_COMPANY_DOCUMENTS[2],
         {
             slot: "directors_list",
             label: "Self certified director's list",
@@ -224,7 +257,6 @@ const KYC_DOCUMENTS: Record<KycType, KycDocumentDefinition[]> = {
             requiresIssueDate: true,
         },
         BUSINESS_PROOF_OF_ADDRESS,
-        { ...DIRECTOR_ID, required: false },
     ],
     individual: [
         {
@@ -258,11 +290,11 @@ const KYC_DOCUMENTS: Record<KycType, KycDocumentDefinition[]> = {
     ],
 };
 
-/** Tier 2 businesses (SMEs) only need their registration, address and an owner's ID */
+/** Businesses (SMEs): their registration, the optional company documents, and the office address (owners' IDs come per owner) */
 const BUSINESS_LITE_DOCUMENTS: KycDocumentDefinition[] = [
     { ...CERTIFICATE_OF_INCORPORATION, label: "Certificate of incorporation / business registration" },
+    ...OPTIONAL_COMPANY_DOCUMENTS,
     BUSINESS_PROOF_OF_ADDRESS,
-    DIRECTOR_ID,
 ];
 
 export const getKycDocuments = (type: KycType, tier: UserTier): KycDocumentDefinition[] => {
@@ -272,10 +304,18 @@ export const getKycDocuments = (type: KycType, tier: UserTier): KycDocumentDefin
 
 /** Document slot for a PEP UBO's source-of-funds evidence */
 export const UBO_SOURCE_OF_FUNDS_PREFIX = "ubo_source_of_funds_";
+/** Per owner or director: government ID, proof of address; per company owner: its incorporation documents */
+export const UBO_ID_PREFIX = "ubo_id_";
+export const UBO_ADDRESS_PREFIX = "ubo_address_";
+export const UBO_INCORPORATION_PREFIX = "ubo_incorporation_";
+export const UBO_SLOT_PREFIXES = [UBO_SOURCE_OF_FUNDS_PREFIX, UBO_ID_PREFIX, UBO_ADDRESS_PREFIX, UBO_INCORPORATION_PREFIX];
+/** Any other document the business wants to add ("+"): additional_1 … additional_10 */
+export const ADDITIONAL_DOCUMENT_SLOT = /^additional_([1-9]|10)$/;
+export const MAX_ADDITIONAL_DOCUMENTS = 10;
 
 
 export const KYC_DOCUMENT_UPLOAD = {
-    maxFileSize: 10 * 1024 * 1024, // 10MB
+    maxFileSize: 20 * 1024 * 1024, // 20MB
     allowedMimeTypes: ["image/jpeg", "image/png", "image/webp", "application/pdf"],
     allowedExtensions: [".jpg", ".jpeg", ".png", ".webp", ".pdf"],
     uploadPath: "kyc/",

@@ -109,17 +109,21 @@ class AdminPlatformSettingsController extends BaseController {
                 if (typeof tierDailyLimitNgn !== 'object' || tierDailyLimitNgn === null) {
                     return next(invalid('tierDailyLimitNgn must be an object'));
                 }
-                const { tier1, tier2 } = tierDailyLimitNgn;
                 const MAX_LIMIT = 100_000_000_000; // ₦100bn
-                if (tier1 !== undefined && !inRange(tier1, 0, MAX_LIMIT)) {
-                    return next(invalid('Tier 1 daily limit must be a positive amount'));
+                const LABEL = { tier1: 'Tier 1', tier2: 'Tier 2', tier3: 'Tier 3', business: 'Business' } as const;
+                for (const key of Object.keys(LABEL) as (keyof typeof LABEL)[]) {
+                    const value = tierDailyLimitNgn[key];
+                    if (value !== undefined && !inRange(value, 0, MAX_LIMIT)) {
+                        return next(invalid(`${LABEL[key]} daily limit must be a positive amount`));
+                    }
                 }
-                if (tier2 !== undefined && !inRange(tier2, 0, MAX_LIMIT)) {
-                    return next(invalid('Tier 2 daily limit must be a positive amount'));
-                }
+                // Each individual tier must be at least the one before it
                 const current = (await platformSettingsService.getSettings()).tierDailyLimitNgn;
-                if ((tier1 ?? current?.tier1) > (tier2 ?? current?.tier2)) {
-                    return next(invalid('The Tier 1 limit cannot be higher than the Tier 2 limit'));
+                const next1 = tierDailyLimitNgn.tier1 ?? current?.tier1;
+                const next2 = tierDailyLimitNgn.tier2 ?? current?.tier2;
+                const next3 = tierDailyLimitNgn.tier3 ?? current?.tier3;
+                if (next1 > next2 || next2 > next3) {
+                    return next(invalid('Each tier limit must be at least the one before it (Tier 1 ≤ Tier 2 ≤ Tier 3)'));
                 }
             }
 

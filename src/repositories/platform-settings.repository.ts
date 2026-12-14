@@ -12,7 +12,7 @@ export interface PlatformSettingsUpdate {
     rateMarkupPercent?: number;
     additionalFeePercent?: number;
     providerBaseFeePercent?: { ogateway: number; yellowcard: number; fincra: number };
-    tierDailyLimitNgn?: { tier1: number; tier2: number };
+    tierDailyLimitNgn?: { tier1: number; tier2: number; tier3: number; business: number };
     pricing?: PricingConfig;
     operations?: OperationsConfig;
     updatedBy?: string;
@@ -25,7 +25,7 @@ function toSettings(row: SettingsRow): PlatformSettings {
         rateMarkupPercent: row.rateMarkupPercent,
         additionalFeePercent: row.additionalFeePercent,
         providerBaseFeePercent: { ogateway: row.providerFeeOgatewayPercent, yellowcard: row.providerFeeYellowcardPercent, fincra: row.providerFeeFincraPercent },
-        tierDailyLimitNgn: { tier1: row.tier1DailyLimitNgn, tier2: row.tier2DailyLimitNgn },
+        tierDailyLimitNgn: { tier1: row.tier1DailyLimitNgn, tier2: row.tier2DailyLimitNgn, tier3: row.tier3DailyLimitNgn, business: row.businessDailyLimitNgn },
         ...(row.pricing ? { pricing: row.pricing } : {}),
         ...(row.operations ? { operations: row.operations } : {}),
         ...(row.updatedBy ? { updatedBy: row.updatedBy } : {}),
@@ -43,6 +43,8 @@ class PlatformSettingsRepository {
                 kind: "singleton",
                 tier1DailyLimitNgn: DEFAULT_TIER_DAILY_LIMIT_NGN.tier1,
                 tier2DailyLimitNgn: DEFAULT_TIER_DAILY_LIMIT_NGN.tier2,
+                tier3DailyLimitNgn: DEFAULT_TIER_DAILY_LIMIT_NGN.tier3,
+                businessDailyLimitNgn: DEFAULT_TIER_DAILY_LIMIT_NGN.business,
             })
             .onConflictDoNothing({ target: platformSettings.kind });
         const [row] = await exec().select().from(platformSettings).where(eq(platformSettings.kind, "singleton")).limit(1);
@@ -61,6 +63,8 @@ class PlatformSettingsRepository {
         if (patch.tierDailyLimitNgn) {
             values.tier1DailyLimitNgn = patch.tierDailyLimitNgn.tier1;
             values.tier2DailyLimitNgn = patch.tierDailyLimitNgn.tier2;
+            values.tier3DailyLimitNgn = patch.tierDailyLimitNgn.tier3;
+            values.businessDailyLimitNgn = patch.tierDailyLimitNgn.business;
         }
         if (patch.pricing) values.pricing = patch.pricing;
         if (patch.operations) values.operations = patch.operations;

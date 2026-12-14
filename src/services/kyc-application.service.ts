@@ -21,6 +21,15 @@ import {
     KycStep,
     KycType,
     UBO_SOURCE_OF_FUNDS_PREFIX,
+    UBO_ID_PREFIX,
+    UBO_ADDRESS_PREFIX,
+    UBO_INCORPORATION_PREFIX,
+    UBO_SLOT_PREFIXES,
+    ADDITIONAL_DOCUMENT_SLOT,
+    INDUSTRIES,
+    MAX_INDUSTRIES,
+    BUSINESS_PURPOSES,
+    MAX_BUSINESS_PURPOSES,
 } from "../common/kyc.constants";
 import { getStepSchema } from "../validators/z-kyc";
 import { FileUploadFactory } from "./file-upload.factory";
@@ -29,7 +38,7 @@ import NotificationService from "../utils/notification.utils";
 import config from "../config/env.config";
 import logger from "../utils/logger.utils";
 import { TRANSACTION_STATUS } from "../common/constant";
-import { TIER_NAME, USER_TIER, UserTier, isUserTier } from "../common/tier.constants";
+import { TIER_NAME, USER_TIER, UserTier, isUserTier, tierLabel } from "../common/tier.constants";
 import { IDENTITY_REQUIRED_CODE } from "../common/identity.constants";
 import platformSettingsService from "./platform-settings.service";
 
@@ -61,11 +70,11 @@ const validationError = (error: z.ZodError) => {
 const badRequest = (message: string) =>
     errorResponseMessage.createError(ErrorResponseCode.BAD_REQUEST, message, ErrorSeverity.LOW);
 
-/** Tier an application is for (applications from before tiers: full KYB = 3, KYC = 2) */
+/** Tier an application is for: Business / Institution for KYB; individual applications were for Tier 2 */
 export const applicationTier = (application: Pick<IKycApplication, "type" | "tier">): UserTier =>
-    isUserTier(application.tier) && application.tier > USER_TIER.INDIVIDUAL
-        ? application.tier
-        : application.type === "business" ? USER_TIER.INSTITUTION : USER_TIER.BUSINESS;
+    application.type === "business"
+        ? application.tier === USER_TIER.BUSINESS ? USER_TIER.BUSINESS : USER_TIER.INSTITUTION
+        : USER_TIER.TIER_2;
 
 const stepsOf = (application: Pick<IKycApplication, "type" | "tier">) => getKycSteps(application.type, applicationTier(application));
 
@@ -100,26 +109,38 @@ class KycApplicationService {
             return definition;
         });
 
-        if (application.type !== "business") return definitions;
+        // Anything extra the applicant added ("+")
+        const additional = (application.documents || [])
+            .filter((document) => ADDITIONAL_DOCUMENT_SLOT.test(document.slot))
+            .map((document) => ({ slot: document.slot, label: `Additional document: ${document.originalName}`, required: false, requiresIssueDate: false }));
 
-        const uboDefinitions = (application.ubos || [])
-            .filter((ubo) => ubo.kind === "individual" && ubo.isPep)
-            .map((ubo) => ({
-                slot: `${UBO_SOURCE_OF_FUNDS_PREFIX}${ubo.id}`,
-                label: `Source of funds: ${ubo.fullName}`,
-                description: "This beneficial owner is a PEP. Provide evidence such as bank statements and proof of address.",
-                required: true,
-                requiresIssueDate: false,
-            }));
-
-        return [...definitions, ...uboDefinitions];
+        if (application.type !== "business") return [...definitions, ...additional];
+        return [...definitions, ...this.uboDocuments(application.ubos || []), ...additional];
     }
 
-    /** Source-of-funds slots still needed for these owners */
-    private sourceOfFundsSlots(ubos: Record<string, any>[]): Set<string> {
-        return new Set(
-            ubos.filter((ubo) => ubo.kind === "individual" && ubo.isPep).map((ubo) => `${UBO_SOURCE_OF_FUNDS_PREFIX}${ubo.id}`)
-        );
+    /**
+     * Per person on the UBOs & Directors list: a government ID (owners and
+     * directors), proof of address (owners), and source of funds (PEPs); per
+     * company owner, its incorporation documents.
+     */
+    private uboDocuments(ubos: Record<string, any>[]): KycDocumentDefinition[] {
+        const ID_LABEL: Record<string, string> = { passport: "passport", national_id: "NIN slip / national ID", drivers_license: "driver's licence", voters_card: "voter's card" };
+        return ubos.flatMap((ubo): KycDocumentDefinition[] => {
+            if (ubo.kind === "company") {
+                return [{ slot: `${UBO_INCORPORATION_PREFIX}${ubo.id}`, label: `Incorporation documents: ${ubo.companyName}`, description: "Its certificate of incorporation (and status report, if any).", required: true, requiresIssueDate: false }];
+            }
+            const owner = Number(ubo.ownershipPercentage) > 0;
+            return [
+                { slot: `${UBO_ID_PREFIX}${ubo.id}`, label: `Government ID: ${ubo.fullName}`, description: `Their ${ID_LABEL[ubo.idType] ?? "passport, NIN, driver's licence or voter's card"}.`, required: true, requiresIssueDate: false },
+                ...(owner ? [{ slot: `${UBO_ADDRESS_PREFIX}${ubo.id}`, label: `Proof of address: ${ubo.fullName}`, description: "Utility bill, bank statement or tenancy agreement from the last 3 months.", required: true, requiresIssueDate: false }] : []),
+                ...(ubo.isPep ? [{ slot: `${UBO_SOURCE_OF_FUNDS_PREFIX}${ubo.id}`, label: `Source of funds: ${ubo.fullName}`, description: "This beneficial owner is a PEP. Provide evidence such as bank statements and proof of address.", required: true, requiresIssueDate: false }] : []),
+            ];
+        });
+    }
+
+    /** Per-person document slots still needed for these owners and directors */
+    private uboSlots(ubos: Record<string, any>[]): Set<string> {
+        return new Set(this.uboDocuments(ubos).map((definition) => definition.slot));
     }
 
     private getMissingDocuments(application: IKycApplication): KycDocumentDefinition[] {
@@ -200,6 +221,7 @@ class KycApplicationService {
                 steps,
                 questions: KYC_QUESTIONS[application.type],
                 documents: this.getRequiredDocuments(application),
+                ...(application.type === "business" ? { industries: INDUSTRIES, maxIndustries: MAX_INDUSTRIES, purposes: BUSINESS_PURPOSES, maxPurposes: MAX_BUSINESS_PURPOSES } : {}),
             },
         };
     }
@@ -213,7 +235,7 @@ class KycApplicationService {
      */
     public async start(user: IUser, type: KycType, tier: UserTier) {
         if (tier > KYC_MAX_TIER[type]) {
-            throw badRequest(`Tier ${tier} (${TIER_NAME[tier]}) is for registered businesses. Please apply as a business.`);
+            throw badRequest(`${tierLabel(tier)} is for registered businesses. Please apply as a business.`);
         }
 
         const currentTier = userTier(user);
@@ -223,11 +245,15 @@ class KycApplicationService {
         if (existing && existing.status !== KYC_STATUS.APPROVED && existing.type === type && applicationTier(existing) === tier) {
             return existing;
         }
+        // Individuals now ask for Tier 2 / 3 with an upgrade request (open individual applications can still finish)
+        if (type === "individual") {
+            throw badRequest("Individuals don't need a new application. Request your next tier from the tiers page.");
+        }
         if (existing && [KYC_STATUS.SUBMITTED, KYC_STATUS.UNDER_REVIEW].includes(existing.status as any)) {
             throw badRequest("Your application is being reviewed. You can change it once we've responded.");
         }
         if (tier <= currentTier) {
-            throw badRequest(`You're already on Tier ${currentTier} (${TIER_NAME[currentTier]}). Choose a higher tier to upgrade.`);
+            throw badRequest(`You're already on ${tierLabel(currentTier)}. Choose a higher level to upgrade.`);
         }
 
         if (!existing) {
@@ -235,7 +261,7 @@ class KycApplicationService {
         }
 
         if (existing.status === KYC_STATUS.APPROVED) {
-            const history = { status: KYC_STATUS.DRAFT, note: `Upgrade to Tier ${tier} (${TIER_NAME[tier]}) started`, by: user.id, at: new Date() };
+            const history = { status: KYC_STATUS.DRAFT, note: `Upgrade to ${tierLabel(tier)} started`, by: user.id, at: new Date() };
 
             if (existing.type === type) {
                 // Keep the approved details; new steps and documents still need completing
@@ -366,7 +392,7 @@ class KycApplicationService {
             throw badRequest(`"${step}" is not a step of this application`);
         }
 
-        const schema = getStepSchema(application.type, step, complete)!;
+        const schema = getStepSchema(application.type, step, complete, applicationTier(application))!;
         const parsed = schema.safeParse(data);
         if (!parsed.success) throw validationError(parsed.error);
 
@@ -395,11 +421,11 @@ class KycApplicationService {
         if (complete) completedSteps.add(step); else completedSteps.delete(step);
         update.completedSteps = stepsOf(application).filter((s) => completedSteps.has(s));
 
-        // Remove source-of-funds files for owners that were deleted or are no longer PEPs
+        // Remove per-person files for people taken off the list (or no longer needing them)
         if (step === KYC_STEP.UBOS) {
-            const stillRequired = this.sourceOfFundsSlots(update.ubos);
+            const stillRequired = this.uboSlots(update.ubos);
             const [keep, drop] = this.partitionDocuments(application.documents, (document) =>
-                !document.slot.startsWith(UBO_SOURCE_OF_FUNDS_PREFIX) || stillRequired.has(document.slot));
+                !UBO_SLOT_PREFIXES.some((prefix) => document.slot.startsWith(prefix)) || stillRequired.has(document.slot));
             if (drop.length) {
                 update.documents = keep;
                 await Promise.all(drop.map((document) => this.uploadService.deleteFile(document.key)));
@@ -425,7 +451,9 @@ class KycApplicationService {
 
         if (!file) throw badRequest("Please choose a file to upload");
 
-        const definition = this.getRequiredDocuments(application).find((d) => d.slot === slot);
+        const definition = this.getRequiredDocuments(application).find((d) => d.slot === slot)
+            // A new extra document ("+")
+            ?? (ADDITIONAL_DOCUMENT_SLOT.test(slot) ? { slot, label: "Additional document", required: false, requiresIssueDate: false } : undefined);
         if (!definition) throw badRequest("Unknown document type");
 
         let parsedIssueDate: Date | undefined;
@@ -493,12 +521,12 @@ class KycApplicationService {
         const currentTier = userTier(user);
         assertBvnVerified(currentTier);
         if (applicationTier(application) <= currentTier) {
-            throw badRequest(`You're already on Tier ${currentTier}. Choose a higher tier to upgrade.`);
+            throw badRequest(`You're already on ${tierLabel(currentTier)}. Choose a higher level to upgrade.`);
         }
 
         for (const step of stepsOf(application)) {
             if (step === KYC_STEP.DOCUMENTS) continue;
-            const parsed = getStepSchema(application.type, step, true)!.safeParse(this.getStepData(application, step));
+            const parsed = getStepSchema(application.type, step, true, applicationTier(application))!.safeParse(this.getStepData(application, step));
             if (!parsed.success) {
                 throw errorResponseMessage.createError(
                     ErrorResponseCode.BAD_REQUEST,
@@ -541,11 +569,11 @@ class KycApplicationService {
         const name = application.displayName || `${user.firstName} ${user.lastName}`;
 
         // In the app for everyone who reviews KYC/KYB, with business and institution submissions called out
-        const kind = application.type === "business" ? (applicationTier(application) >= 3 ? "Institution (KYB)" : "Business (KYB)") : "KYC";
+        const kind = application.type === "business" ? (applicationTier(application) === USER_TIER.INSTITUTION ? "Institution (KYB)" : "Business (KYB)") : "KYC";
         await inboxService.toTeam("kyc", {
             type: application.type === "business" ? "kyb.submitted" : "kyc.submitted",
             title: `New ${kind} ${wasResubmission ? "resubmission" : "submission"}`,
-            body: `${name} (${user.email}) ${wasResubmission ? "resubmitted" : "submitted"} for Tier ${applicationTier(application)} (${TIER_NAME[applicationTier(application)]}) with ${application.documents.length} document(s).`,
+            body: `${name} (${user.email}) ${wasResubmission ? "resubmitted" : "submitted"} for ${tierLabel(applicationTier(application))} with ${application.documents.length} document(s).`,
             link: `/dashboard/admin/kyc/${application.id}`,
         });
 
@@ -556,7 +584,7 @@ class KycApplicationService {
                     title: `📋 New ${label} documents ${wasResubmission ? "resubmitted" : "submitted"}`,
                     eyebrow: "Admin · Verification",
                     name: "Admin",
-                    message: `<strong>${escapeHtml(name)}</strong> (${escapeHtml(user.email)}) has ${wasResubmission ? "resubmitted" : "submitted"} their ${label} application for <strong>Tier ${applicationTier(application)} (${TIER_NAME[applicationTier(application)]})</strong> and uploaded ${application.documents.length} document(s). Please review it.`,
+                    message: `<strong>${escapeHtml(name)}</strong> (${escapeHtml(user.email)}) has ${wasResubmission ? "resubmitted" : "submitted"} their ${label} application for <strong>${tierLabel(applicationTier(application))}</strong> and uploaded ${application.documents.length} document(s). Please review it.`,
                     actionUrl: `${config.FRONTEND_URL}/dashboard/admin/kyc/${application.id}`,
                     buttonText: "Review Application",
                 });
@@ -709,7 +737,7 @@ class KycApplicationService {
         await inboxService.toUser(user.id, {
             type: approved ? "kyc.approved" : "kyc.rejected",
             title: approved ? `Your ${label} has been approved` : `Your ${label} needs changes`,
-            body: approved ? `Your account is now on Tier ${tier} (${TIER_NAME[tier]}), ${limitText}.` : note ? `Reason: ${note}` : "Update your details and resubmit.",
+            body: approved ? `Your account is now on ${tierLabel(tier)}, ${limitText}.` : note ? `Reason: ${note}` : "Update your details and resubmit.",
             link: approved ? "/dashboard/user" : "/kyc",
         });
         try {
@@ -718,7 +746,7 @@ class KycApplicationService {
                 eyebrow: "Verification",
                 name: user.firstName,
                 message: approved
-                    ? `Good news! Your ${label} application has been approved and your account is now on <strong>Tier ${tier} (${TIER_NAME[tier]})</strong>, ${limitText}.`
+                    ? `Good news! Your ${label} application has been approved and your account is now on <strong>${tierLabel(tier)}</strong>, ${limitText}.`
                     : `We reviewed your ${label} application and need a few changes before we can approve it. You can update your details and resubmit.`,
                 additionalInfo: !approved && note ? `<strong>Reason:</strong> ${escapeHtml(note)}` : undefined,
                 actionUrl: approved ? `${config.FRONTEND_URL}/dashboard/user` : `${config.FRONTEND_URL}/kyc`,

@@ -73,12 +73,24 @@ describe("admin roles and permissions", () => {
         expect(boss.superAdmin).toBe(true);
         expect(boss.permissions).toContain("profit_balances");
 
-        // A role can't hold super-admin-only permissions, or made-up ones
+        // A super admin can give any permission (made-up ones are dropped)
         const { user: staff, role } = await staffWith("Support desk", ["support", "users.directory", "profit_balances", "roles", "nonsense"]);
-        expect(role.permissions).toEqual(["users.directory", "support"]);
+        expect(role.permissions).toEqual(["profit_balances", "users.directory", "support", "roles"]);
         const access = await adminAccessService.accessFor(staff);
         expect(access).toMatchObject({ superAdmin: false, role: { id: role.id, name: "Support desk" } });
-        expect(access.permissions).toEqual(["users.directory", "support"]);
+        expect(access.permissions).toEqual(["profit_balances", "users.directory", "support", "roles"]);
+    });
+
+    it("staff with Team & Roles can't give more than they have, or touch a super admin", async () => {
+        const { user: manager } = await staffWith("Team lead", ["roles", "support"]);
+        // Only what they hold themselves
+        await expect(adminAccessService.createRole({ name: "Too much", permissions: ["support", "technical"] }, manager.id)).rejects.toMatchObject({ response_code: 403 });
+        const ok = await adminAccessService.createRole({ name: "Support only", permissions: ["support"] }, manager.id);
+        expect(ok.permissions).toEqual(["support"]);
+        // No super admins, and super admins are out of reach
+        await expect(adminAccessService.invite({ email: "x@example.test", role: "super_admin" }, manager.id)).rejects.toMatchObject({ response_code: 403 });
+        await expect(adminAccessService.changeRole(superAdmin.id, { role: ok.id }, manager.id)).rejects.toMatchObject({ response_code: 403 });
+        await expect(adminAccessService.removeFromTeam(superAdmin.id, manager.id)).rejects.toMatchObject({ response_code: 403 });
     });
 
     it("lets staff reach only what their role covers, and keeps everything else super admin only", async () => {
@@ -160,6 +172,26 @@ describe("admin roles and permissions", () => {
         expect(await adminAccessService.deleteRole(role.id, superAdmin.id)).toEqual({ id: role.id });
     });
 
+    it("logs Treasury Ops reads, searches the log, and gives every admin their own (Monitoring)", async () => {
+        const { user: staff } = await staffWith("Treasury desk", ["treasury.moves"]);
+        expect((await call("GET", "/protected/admin/money-moves", staff)).status).toBe(200);
+        // Liquidity Flow without "Move money": can look at the accounts, can't move money
+        expect((await call("POST", "/protected/admin/providers/fincra/convert", staff, { source: "NGN", destination: "USD", amount: 10, confirm: true })).status).toBe(403);
+        // Not Team & Roles: only their own activity and sign-ins
+        expect((await call("GET", "/protected/admin/team/activity", staff)).status).toBe(403);
+        expect((await call("GET", "/protected/admin/team/me/sessions", staff)).status).toBe(200);
+        await new Promise((r) => setTimeout(r, 150));
+        const mine = await call("GET", "/protected/admin/team/me/activity?q=liquidity", staff);
+        expect(mine.status).toBe(200);
+        expect(mine.body.data.items.map((i: any) => i.action)).toContain("Treasury · viewed Liquidity Flow");
+        expect(mine.body.data.items.every((i: any) => i.admin.id === staff.id)).toBe(true);
+        const none = await call("GET", "/protected/admin/team/me/activity?q=nothing-like-this", staff);
+        expect(none.body.data.items).toEqual([]);
+        // The super admin searches everyone's
+        const all = await call("GET", "/protected/admin/team/activity?q=Treasury", superAdmin);
+        expect(all.body.data.items.some((i: any) => i.admin.id === staff.id)).toBe(true);
+    });
+
     it("never leaves the team without a super admin, and nobody changes their own access", async () => {
         await expect(adminAccessService.removeFromTeam(superAdmin.id, superAdmin.id)).rejects.toMatchObject({ response_code: 400 });
         const { role } = await staffWith("Treasury", ["dashboard"]);
@@ -167,8 +199,9 @@ describe("admin roles and permissions", () => {
         // Two super admins: one can move the other to a role
         await adminAccessService.changeRole(second.id, { role: role.id }, superAdmin.id);
         expect((await adminAccessService.accessFor(await userRepository.findById(second.id))).superAdmin).toBe(false);
-        // Back to one: the last super admin can't be demoted (by anyone)
-        await expect(adminAccessService.changeRole(superAdmin.id, { role: role.id }, second.id)).rejects.toMatchObject({ response_code: 409 });
+        // Back to one: staff can't demote the super admin, and the super admin can't demote themselves
+        await expect(adminAccessService.changeRole(superAdmin.id, { role: role.id }, second.id)).rejects.toMatchObject({ response_code: 403 });
+        await expect(adminAccessService.changeRole(superAdmin.id, { role: role.id }, superAdmin.id)).rejects.toMatchObject({ response_code: 400 });
     });
 
     it("invites by email: the invited account joins with the role, nobody else can use the link", async () => {

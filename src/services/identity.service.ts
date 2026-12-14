@@ -804,7 +804,7 @@ class IdentityService {
                     title: "Your identity is verified",
                     eyebrow: "Verification",
                     name: user.firstName,
-                    message: `Your identity is verified and your account is now on <strong>Tier 1 (${TIER_NAME[USER_TIER.INDIVIDUAL]})</strong>. You can start sending, receiving and exchanging money.`,
+                    message: `Your identity is verified and your account is now on <strong>Tier 1</strong>. You can start sending, receiving and exchanging money.`,
                     actionUrl: `${config.FRONTEND_URL}/dashboard/user`,
                     buttonText: "Go to Dashboard",
                 }
@@ -820,7 +820,7 @@ class IdentityService {
             logger.error("Failed to send BVN verification email", { userId: user.id, error: error?.message });
         }
         await inboxService.toUser(user.id, outcome.passed
-            ? { type: "identity.verified", title: "Your identity is verified", body: `Your account is now on Tier 1 (${TIER_NAME[USER_TIER.INDIVIDUAL]}). You can start sending and receiving money.`, link: "/dashboard/user" }
+            ? { type: "identity.verified", title: "Your identity is verified", body: `Your account is now on Tier 1. You can start sending and receiving money.`, link: "/dashboard/user" }
             : { type: "identity.failed", title: "We couldn't verify your identity", body: outcome.reason, link: "/dashboard/user?verify=bvn" }).catch(() => undefined);
     }
 

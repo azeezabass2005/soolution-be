@@ -4,7 +4,8 @@ import BaseController from "../base-controller";
 import KycApplicationService from "../../../services/kyc-application.service";
 import transactionLimitService from "../../../services/transaction-limit.service";
 import platformSettingsService from "../../../services/platform-settings.service";
-import { TIER_NAME, USER_TIERS } from "../../../common/tier.constants";
+import { TIER_NAME, USER_TIERS, tierLabel } from "../../../common/tier.constants";
+import tierUpgradeService, { ZTierRevoke, ZUpgradeDecision, ZUpgradeRequest } from "../../../services/tier-upgrade.service";
 import { MulterMiddleware } from "../../../middlewares/multer.middleware";
 import errorResponseMessage, { ErrorSeverity } from "../../../common/messages/error-response-message";
 import { ROLE_MAP } from "../../../common/constant";
@@ -40,11 +41,18 @@ class KycController extends BaseController {
         this.router.get("/tier", this.getMyTier.bind(this));
         // Whether an amount fits today's remaining limit (send/receive forms pre-check)
         this.router.get("/limit", this.checkLimit.bind(this));
+        // Individuals: ask for the next tier (Tier 1 → 2 → 3)
+        this.router.get("/upgrade-request", this.myUpgradeRequest.bind(this));
+        this.router.post("/upgrade-request", this.requestUpgrade.bind(this));
+        this.router.post("/upgrade-request/withdraw", this.withdrawUpgrade.bind(this));
 
         // Admin routes
         this.router.get("/", this.requireAdmin, this.listApplications.bind(this));
         this.router.get("/users/:userId/tier", this.requireAdmin, this.getUserTier.bind(this));
         this.router.patch("/users/:userId/tier", this.requireAdmin, this.overrideUserTier.bind(this));
+        this.router.post("/users/:userId/tier/revoke", this.requireAdmin, this.revokeUpgrade.bind(this));
+        this.router.get("/upgrade-requests", this.requireAdmin, this.listUpgradeRequests.bind(this));
+        this.router.post("/upgrade-requests/:id/:decision(approve|reject)", this.requireAdmin, this.decideUpgrade.bind(this));
         this.router.get("/:id", this.requireAdmin, this.getApplication.bind(this));
         this.router.patch("/:id/status", this.requireAdmin, this.reviewApplication.bind(this));
     }
@@ -155,6 +163,62 @@ class KycController extends BaseController {
         };
     }
 
+    private async myUpgradeRequest(_req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            this.sendSuccess(res, { request: await tierUpgradeService.mine(res.locals.userId) });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    private async requestUpgrade(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const request = await tierUpgradeService.request(res.locals.userId, ZUpgradeRequest.parse(req.body ?? {}));
+            this.sendSuccess(res, { message: "Request sent. We'll let you know once it's reviewed.", request });
+        } catch (error) {
+            zodErrorHandlerOr(error, next);
+        }
+    }
+
+    private async withdrawUpgrade(_req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            this.sendSuccess(res, { message: "Request withdrawn", request: await tierUpgradeService.withdraw(res.locals.userId) });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    private async listUpgradeRequests(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const status = typeof req.query.status === "string" ? req.query.status : "pending";
+            this.sendSuccess(res, { requests: await tierUpgradeService.list(status), pending: await tierUpgradeService.pendingCount() });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    private async decideUpgrade(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const { note } = ZUpgradeDecision.parse(req.body ?? {});
+            const decision = req.params.decision as "approve" | "reject";
+            const request = await tierUpgradeService.decide(req.params.id, decision, note, res.locals.user.id);
+            this.sendSuccess(res, { message: decision === "approve" ? `Moved to ${tierLabel(request.toTier)}` : "Request declined", request });
+        } catch (error) {
+            zodErrorHandlerOr(error, next);
+        }
+    }
+
+    /** Back to the tier before the latest upgrade */
+    private async revokeUpgrade(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const { reason } = ZTierRevoke.parse(req.body ?? {});
+            const tier = await tierUpgradeService.revoke(req.params.userId, reason, res.locals.user.id);
+            this.sendSuccess(res, { message: `Moved back to ${tierLabel(tier)}`, ...(await this.tierOverview(req.params.userId)) });
+        } catch (error) {
+            zodErrorHandlerOr(error, next);
+        }
+    }
+
     private async getMyTier(_req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
             this.sendSuccess(res, await this.tierOverview(res.locals.userId));
@@ -183,7 +247,7 @@ class KycController extends BaseController {
             const user = await this.userService.findById(req.params.userId);
             if (!user) return next(errorResponseMessage.resourceNotFound("User"));
             await this.userService.setTier(user.id, tier, `Set by admin: ${reason}`, res.locals.user.id);
-            this.sendSuccess(res, { message: `Moved to Tier ${tier} (${TIER_NAME[tier]})`, ...(await this.tierOverview(user.id)) });
+            this.sendSuccess(res, { message: `Moved to ${tierLabel(tier)}`, ...(await this.tierOverview(user.id)) });
         } catch (error) {
             zodErrorHandlerOr(error, next);
         }

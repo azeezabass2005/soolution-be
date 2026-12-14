@@ -386,13 +386,15 @@ class PaymentLinkService {
         if ((input.method === "checkout") !== hosted) {
             throw badRequest(hosted ? "Continue to the payment page to pay" : "Choose how you'll pay", { issues: [{ path: "method", message: "Choose how you'll pay" }] });
         }
-        // Fincra's page only asks for the operator and number: the payer's details come from here
+        // The form is the Ghana link's: the payer's name and mobile money number come from here
+        // (as the name and phone Fincra's page is filled in with). Older clients sent payerName/payerPhone.
         if (hosted) {
             const problems: Array<{ path: string; message: string }> = [];
-            if (!input.payerName || input.payerName.trim().length < 2) problems.push({ path: "payerName", message: "Enter your full name" });
-            if (!input.email) problems.push({ path: "email", message: "Enter your email address" });
-            if (!input.payerPhone) problems.push({ path: "payerPhone", message: "Enter your phone number" });
-            else if (!intlPhone(input.payerPhone, link.currency, link.country)) problems.push({ path: "payerPhone", message: "Enter your phone number with its country code, e.g. +225…" });
+            const name = (input.momoName || input.payerName || "").trim();
+            const phone = input.momoNumber || input.payerPhone;
+            if (name.length < 2) problems.push({ path: input.payerName !== undefined && !input.momoName ? "payerName" : "momoName", message: "Enter the name on your wallet" });
+            if (!phone) problems.push({ path: "momoNumber", message: "Enter your mobile money number" });
+            else if (!intlPhone(phone, link.currency, link.country)) problems.push({ path: "momoNumber", message: "Enter a valid mobile money number" });
             if (problems.length) throw badRequest(problems[0].message, { issues: problems });
         }
         if (input.method === "bank" && PAYMENT_LINK_MOMO_ONLY.includes(link.currency)) {
@@ -453,9 +455,9 @@ class PaymentLinkService {
         const country = ycCountryFor(link.currency, link.country);
         const paymentLinkId = link.id;
         const payer = {
-            name: input.payerName || (input.method === "momo" ? input.momoName : input.accountName),
+            name: input.payerName || (input.method === "bank" ? input.accountName : input.momoName),
             email: input.email,
-            phone: input.payerPhone,
+            phone: input.payerPhone || (input.method === "bank" ? undefined : input.momoNumber),
         };
 
         if (provider === "fincra") {

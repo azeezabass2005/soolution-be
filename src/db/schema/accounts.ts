@@ -35,7 +35,10 @@ export const platformSettings = pgTable(
         providerFeeFincraPercent: decimal("provider_fee_fincra_percent").notNull().default(1.5),
         // Daily limits in NGN. The *_usd columns are the old USD limits, no longer used.
         tier1DailyLimitNgn: decimal("tier1_daily_limit_ngn").notNull().default(5_000_000),
-        tier2DailyLimitNgn: decimal("tier2_daily_limit_ngn").notNull().default(150_000_000),
+        tier2DailyLimitNgn: decimal("tier2_daily_limit_ngn").notNull().default(10_000_000),
+        tier3DailyLimitNgn: decimal("tier3_daily_limit_ngn").notNull().default(15_000_000),
+        /** Businesses & SMEs; Institutions are unlimited */
+        businessDailyLimitNgn: decimal("business_daily_limit_ngn").notNull().default(150_000_000),
         tier1DailyLimitUsd: decimal("tier1_daily_limit_usd"),
         tier2DailyLimitUsd: decimal("tier2_daily_limit_usd"),
         /** Fees and rate buffers per operation (see common/pricing.ts); null = defaults */
@@ -53,7 +56,7 @@ export const platformSettings = pgTable(
             "platform_settings_provider_fee_check",
             sql`${t.providerFeeOgatewayPercent} between 0 and 10 and ${t.providerFeeYellowcardPercent} between 0 and 10 and ${t.providerFeeFincraPercent} between 0 and 10`
         ),
-        check("platform_settings_limits_check", sql`${t.tier1DailyLimitNgn} >= 0 and ${t.tier2DailyLimitNgn} >= 0`),
+        check("platform_settings_limits_check", sql`${t.tier1DailyLimitNgn} >= 0 and ${t.tier2DailyLimitNgn} >= 0 and ${t.tier3DailyLimitNgn} >= 0 and ${t.businessDailyLimitNgn} >= 0`),
     ]
 );
 

@@ -147,6 +147,8 @@ const assertYellowCardRoute = (config: YellowCardCountryConfig, flow: "send" | "
  * message stays in the logs; never send it to the client (it can name the provider).
  */
 /** "Ama Mensah Owusu" → { firstName: "Ama", lastName: "Mensah Owusu" } */
+import { customerReason } from "../utils/customer-reason.utils";
+
 const splitFullName = (full: string) => {
     const parts = (full || "").trim().split(/\s+/).filter(Boolean);
     if (parts.length === 0) return { firstName: "Account", lastName: "Holder" };
@@ -167,6 +169,14 @@ const ycFailureText = (record: any, status: string): string =>
         .filter((v) => typeof v === "string" && v.trim()).join(" — ").slice(0, 1000);
 
 const providerFailureMessage = (providerMessage: string, flow: "send" | "receive"): string => {
+    const reason = customerReason(providerMessage);
+    const general = providerFailureCategory(providerMessage, flow);
+    if (!reason) return general;
+    // The general advice, then the provider's own reason
+    return `${flow === "send" ? "We couldn't send this payment" : "We couldn't start this payment"}: ${reason.replace(/\.$/, "")}. ${general.startsWith("We couldn't") ? "" : general}`.trim();
+};
+
+const providerFailureCategory = (providerMessage: string, flow: "send" | "receive"): string => {
     const m = (providerMessage || "").toLowerCase();
     if (/channel|not supported|unsupported/.test(m)) {
         return "This payment method isn't available for that country right now. Please try a different one.";

@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import z from "zod";
-import { transactionDetails, transactions, treasuryDays, treasuryExpenses, treasuryMoveItems, treasuryMoves, users } from "../db/schema";
+import { transactionDetails, transactions, treasuryChangeRequests, treasuryDays, treasuryExpenses, treasuryMoveItems, treasuryMoves, treasuryTransfers, users } from "../db/schema";
 import { exec, isUuid } from "../repositories/utils";
 import { lockKey, withTransaction } from "../db/transaction";
 import { isUniqueViolation } from "../db/errors";
@@ -19,7 +19,7 @@ import logger from "../utils/logger.utils";
  */
 
 export type MoveFlow = "ghs_ngn" | "usd_ngn" | "ngn_usd" | "ngn_bank";
-export type MovePurpose = "float" | "user_funds" | "own_money";
+export type MovePurpose = "float" | "user_funds" | "mixed" | "own_money";
 export type MoveStatus = "recorded" | "awaiting_approval" | "processing" | "failed" | "rejected" | "voided";
 type Covers = "ghana_account_receives" | "yellowcard_receives" | "yellowcard_sends";
 
@@ -34,11 +34,14 @@ export interface FlowSpec {
 }
 
 export const FLOWS: Record<MoveFlow, FlowSpec> = {
-    ghs_ngn: { source: "GHS", destination: "NGN", rates: ["usdtLocal", "usdtNgn"], covers: "ghana_account_receives", purposes: ["user_funds", "float"] },
-    usd_ngn: { source: "USD", destination: "NGN", rates: ["usdtNgn"], covers: "yellowcard_receives", purposes: ["user_funds", "float"] },
-    ngn_usd: { source: "NGN", destination: "USD", rates: ["usdtNgn"], covers: "yellowcard_sends", purposes: ["user_funds", "float"] },
+    ghs_ngn: { source: "GHS", destination: "NGN", rates: ["usdtLocal", "usdtNgn"], covers: "ghana_account_receives", purposes: ["user_funds", "float", "mixed"] },
+    usd_ngn: { source: "USD", destination: "NGN", rates: ["usdtNgn"], covers: "yellowcard_receives", purposes: ["user_funds", "float", "mixed"] },
+    ngn_usd: { source: "NGN", destination: "USD", rates: ["usdtNgn"], covers: "yellowcard_sends", purposes: ["user_funds", "float", "mixed"] },
     ngn_bank: { source: "NGN", destination: "NGN", rates: [], covers: null, purposes: ["own_money"] },
 };
+
+/** Fincra ↔ YellowCard transactions a move can cover: done, or paid and still going (waiting for liquidity included) */
+const YC_COVERABLE_STATUSES = ["completed", "processing", "awaiting_approval", "waiting_for_funds"];
 
 /** Statuses whose transactions stay covered (the others free them) */
 const HOLDS_ITEMS: MoveStatus[] = ["recorded", "awaiting_approval", "processing"];
@@ -74,6 +77,9 @@ const splitName = (full: string) => {
     return { firstName: parts[0], lastName: parts.slice(1).join(" ") };
 };
 
+/** Saved destinations that change only with a super admin's approval */
+export type SavedTarget = "payout_bank" | "yc_withdraw_addresses" | "yc_topup_addresses";
+
 export interface Actor {
     id: string;
     superAdmin: boolean;
@@ -90,6 +96,8 @@ export interface MoveInput {
     usdtNgn: number;
     chargesNgn: number;
     transactionIds: string[];
+    /** mixed: the float part, in the source currency */
+    floatAmount: number;
     note: string;
 }
 
@@ -100,6 +108,13 @@ export interface Coverable {
     at: Date;
     userId: string;
     kind: "send" | "receive";
+    status: string;
+    /** What the user paid in and got (NGN → XAF) and the country, for the picker */
+    fromCurrency: string;
+    toCurrency: string;
+    country: string | null;
+    /** What the user paid, in their own (source) currency */
+    paidAmount: number;
     /** In the transaction's own currency */
     amount: number;
     currency: string;
@@ -148,13 +163,20 @@ export function computeMove(input: MoveInput, items: Coverable[]): MoveFigures {
     for (const rate of spec.rates) {
         const v = input[rate];
         const [min, max] = RATE_BOUNDS[rate];
-        const label = rate === "usdtNgn" ? "naira per USDT" : "cedis per USDT";
+        const label = rate === "usdtNgn" ? "USDT ➔ Naira Rate (naira per USDT)" : "GHS ➔ USDT Rate (cedis per USDT)";
         if (!Number.isFinite(v) || v <= 0) errors.push({ field: rate, message: `Enter the rate: ${label}` });
         else if (v < min || v > max) errors.push({ field: rate, message: `That rate doesn't look right: ${label} is usually between ${min.toLocaleString()} and ${max.toLocaleString()}` });
     }
     if (!spec.purposes.includes(input.purpose)) errors.push({ field: "purpose", message: "Pick what the money is for" });
-    if (input.purpose === "user_funds" && !input.transactionIds.length) errors.push({ field: "transactionIds", message: "Pick the transactions this money is for" });
-    if (input.purpose !== "user_funds" && input.transactionIds.length) errors.push({ field: "transactionIds", message: "Float and our own money aren't tied to transactions" });
+    const tied = input.purpose === "user_funds" || input.purpose === "mixed";
+    if (tied && !input.transactionIds.length) errors.push({ field: "transactionIds", message: "Pick the transactions this money is for" });
+    if (!tied && input.transactionIds.length) errors.push({ field: "transactionIds", message: "Float and our own money aren't tied to transactions" });
+    if (input.purpose === "mixed") {
+        if (!Number.isFinite(input.floatAmount) || input.floatAmount <= 0) errors.push({ field: "floatAmount", message: "Enter the float part of the amount" });
+        else if (Number.isFinite(input.amountSent) && input.floatAmount >= (input.flow === "ngn_usd" ? input.amountLanded : input.amountSent)) {
+            errors.push({ field: "floatAmount", message: "The float part must be less than the whole amount" });
+        }
+    }
     if (input.transactionIds.length > MAX_TRANSACTIONS) errors.push({ field: "transactionIds", message: `Up to ${MAX_TRANSACTIONS} transactions in one move` });
     if (input.flow === "ngn_bank" && Number.isFinite(input.amountLanded) && Number.isFinite(input.amountSent) && input.amountLanded > input.amountSent) {
         errors.push({ field: "amountLanded", message: "More can't land in our bank than left Fincra" });
@@ -193,8 +215,10 @@ export function computeMove(input: MoveInput, items: Coverable[]): MoveFigures {
     // The transactions' total is in cedis or USD: compared with what was sent (cedis, USD), or for
     // naira → USD with the USD that landed
     const selectedTotal = r2(items.reduce((s, i) => s + i.sourceAmount, 0));
-    const against = input.flow === "ngn_usd" ? landed : sent;
-    const selectedDifference = input.purpose === "user_funds" && items.length && Number.isFinite(against) && against > 0 ? r2(against - selectedTotal) : null;
+    // Mixed: the float part isn't for the transactions
+    const floatPart = input.purpose === "mixed" && Number.isFinite(input.floatAmount) ? input.floatAmount : 0;
+    const against = (input.flow === "ngn_usd" ? landed : sent) - floatPart;
+    const selectedDifference = tied && items.length && Number.isFinite(against) && against > 0 ? r2(against - selectedTotal) : null;
     if (selectedDifference !== null && selectedTotal > 0 && Math.abs(selectedDifference / selectedTotal) * 100 > SELECTED_WARN_PERCENT) {
         const what = input.flow === "ngn_usd" ? "The USD that landed" : "The amount sent";
         warnings.push(`${what} is ${Math.abs(r2((selectedDifference / selectedTotal) * 100))}% ${selectedDifference < 0 ? "below" : "above"} the transactions' total.`);
@@ -209,7 +233,8 @@ const numberField = z.preprocess((v) => (v === "" || v === null || v === undefin
 
 const ZMove = z.object({
     flow: z.enum(["ghs_ngn", "usd_ngn", "ngn_usd", "ngn_bank"], { errorMap: () => ({ message: "Pick the flow" }) }),
-    purpose: z.enum(["float", "user_funds", "own_money"], { errorMap: () => ({ message: "Pick what the money is for" }) }),
+    purpose: z.enum(["float", "user_funds", "mixed", "own_money"], { errorMap: () => ({ message: "Pick whose money it is" }) }),
+    floatAmount: numberField,
     occurredOn: z.string({ required_error: "Pick the day the money moved" }).trim(),
     amountSent: numberField,
     amountLanded: numberField,
@@ -235,6 +260,7 @@ const toInput = (body: unknown): MoveInput => {
         usdtNgn: num(d.usdtNgn),
         chargesNgn: d.chargesNgn === undefined ? 0 : num(d.chargesNgn),
         transactionIds: ids,
+        floatAmount: d.purpose === "mixed" ? num(d.floatAmount) : NaN,
         note: d.note ?? "",
     };
 };
@@ -245,13 +271,16 @@ class TreasuryMovesService {
     // ─────────────── Transactions a move can cover ───────────────
 
     /** The transactions a flow covers, still uncovered (oldest first) */
-    async coverable(flow: MoveFlow, filter: { from?: string; to?: string; search?: string; ids?: string[]; includeCovered?: boolean } = {}): Promise<Coverable[]> {
+    async coverable(flow: MoveFlow, filter: { from?: string; to?: string; search?: string; ids?: string[]; includeCovered?: boolean; currency?: string; country?: string; newestFirst?: boolean; exceptMoveId?: string } = {}): Promise<Coverable[]> {
         const spec = FLOWS[flow];
         if (!spec?.covers) return [];
         const t = transactions, d = transactionDetails;
         const kind = spec.covers;
         const where = and(
-            eq(t.status, "completed" as any),
+            // Fincra ↔ YellowCard: successful or still going (paid, including those waiting for liquidity); Ghana accounts: credited
+            kind === "ghana_account_receives" ? eq(t.status, "completed" as any) : inArray(t.status, YC_COVERABLE_STATUSES as any),
+            filter.currency && /^[A-Z]{3}$/.test(filter.currency) ? or(eq(t.currency, filter.currency), eq(t.fromCurrency, filter.currency)) : undefined,
+            filter.country && /^[A-Z]{2}$/.test(filter.country) ? eq(d.country, filter.country) : undefined,
             kind === "ghana_account_receives"
                 ? and(eq(t.detailType, "spotflow" as any), eq(t.fromCurrency, "GHS"), eq(t.currency, "NGN"))
                 : kind === "yellowcard_receives"
@@ -263,24 +292,32 @@ class TreasuryMovesService {
             filter.from && DAY.test(filter.from) ? gte(t.createdAt, new Date(`${filter.from}T00:00:00+01:00`)) : undefined,
             filter.to && DAY.test(filter.to) ? lte(t.createdAt, new Date(`${filter.to}T23:59:59.999+01:00`)) : undefined,
             filter.search ? or(ilike(t.reference, `%${filter.search.replace(/[%_]/g, "")}%`), ilike(sql`concat(${users.firstName}, ' ', ${users.lastName})`, `%${filter.search.replace(/[%_]/g, "")}%`)) : undefined,
-            filter.includeCovered ? undefined : sql`not exists (select 1 from ${treasuryMoveItems} i where i.transaction_id = ${t.id})`,
+            filter.includeCovered ? undefined
+                : filter.exceptMoveId ? sql`not exists (select 1 from ${treasuryMoveItems} i where i.transaction_id = ${t.id} and i.move_id <> ${filter.exceptMoveId})`
+                : sql`not exists (select 1 from ${treasuryMoveItems} i where i.transaction_id = ${t.id})`,
         );
         const rows = await exec()
-            .select({ t: { id: t.id, reference: t.reference, createdAt: t.createdAt, user: t.user, amount: t.amount, currency: t.currency, fromCurrency: t.fromCurrency }, providerRate: d.providerRate, providerUsdRate: d.providerUsdRate })
+            .select({
+                t: { id: t.id, reference: t.reference, createdAt: t.createdAt, user: t.user, amount: t.amount, currency: t.currency, fromCurrency: t.fromCurrency, status: t.status, ngnValue: t.ngnValue },
+                providerRate: d.providerRate, providerUsdRate: d.providerUsdRate, country: d.country, fromAmount: d.fromAmount,
+            })
             .from(t)
             .leftJoin(d, eq(d.transactionId, t.id))
             .leftJoin(users, eq(users.id, t.user))
             .where(where)
-            .orderBy(asc(t.createdAt))
+            .orderBy(filter.newestFirst ? desc(t.createdAt) : asc(t.createdAt))
             .limit(filter.ids ? MAX_TRANSACTIONS * 2 : 1000);
         const rateOf = kind === "ghana_account_receives" ? null : await usdRatesService.rateOf();
         const out: Coverable[] = [];
-        for (const { t: row, providerRate, providerUsdRate } of rows) {
+        for (const { t: row, providerRate, providerUsdRate, country, fromAmount } of rows) {
             const amount = Number(row.amount) || 0;
             const isSend = kind === "yellowcard_sends";
             const currency = isSend ? row.currency : row.fromCurrency;
+            // A send's user paid naira; a receive's payer paid the foreign amount
+            const paidAmount = isSend ? r2(Number(fromAmount) || Number(row.ngnValue) || 0) : r2(amount);
+            const shown = { status: String(row.status), fromCurrency: row.fromCurrency, toCurrency: row.currency, country: country ?? null, paidAmount };
             if (kind === "ghana_account_receives") {
-                out.push({ transactionId: row.id, reference: row.reference, at: row.createdAt, userId: String(row.user), kind: "receive", amount, currency, providerRate: null, usdRate: null, usdRateEstimated: false, sourceAmount: r2(amount) });
+                out.push({ transactionId: row.id, reference: row.reference, at: row.createdAt, userId: String(row.user), kind: "receive", ...shown, amount, currency, providerRate: null, usdRate: null, usdRateEstimated: false, sourceAmount: r2(amount) });
                 continue;
             }
             const unit = Number(providerRate) || 0;
@@ -289,7 +326,7 @@ class TreasuryMovesService {
             // Without the rate it was priced at, its USD can't be known: left out
             if (!(unit > 0) || !(usdRate > 0)) continue;
             out.push({
-                transactionId: row.id, reference: row.reference, at: row.createdAt, userId: String(row.user), kind: isSend ? "send" : "receive",
+                transactionId: row.id, reference: row.reference, at: row.createdAt, userId: String(row.user), kind: isSend ? "send" : "receive", ...shown,
                 amount, currency, providerRate: unit, usdRate, usdRateEstimated: !(stored > 0),
                 sourceAmount: r6((amount * unit) / usdRate),
             });
@@ -298,23 +335,26 @@ class TreasuryMovesService {
     }
 
     /** The picker's list: uncovered transactions with names */
-    async candidates(flow: MoveFlow, filter: { from?: string; to?: string; search?: string }) {
+    async candidates(flow: MoveFlow, filter: { from?: string; to?: string; search?: string; currency?: string; country?: string; editing?: string }) {
         if (!FLOWS[flow]) throw badRequest("Pick the flow");
-        const list = await this.coverable(flow, filter);
+        // Editing a move: its own transactions are still pickable
+        const list = await this.coverable(flow, { ...filter, newestFirst: true, exceptMoveId: filter.editing && isUuid(filter.editing) ? filter.editing : undefined });
         const names = await this.names(list.map((c) => c.userId));
         return { transactions: list.map((c) => ({ ...c, sourceAmount: r2(c.sourceAmount), userName: names.get(c.userId) ?? "" })), limited: list.length >= 1000 };
     }
 
     /** The picked transactions, checked: each must be one this flow covers and not covered already */
-    private async picked(input: MoveInput): Promise<{ items: Coverable[]; problems: string[] }> {
+    private async picked(input: MoveInput, ignoreMoveId?: string): Promise<{ items: Coverable[]; problems: string[] }> {
         if (!input.transactionIds.length || !FLOWS[input.flow].covers) return { items: [], problems: [] };
         const found = await this.coverable(input.flow, { ids: input.transactionIds, includeCovered: true });
         const byId = new Map(found.map((c) => [c.transactionId, c]));
-        const covered = await exec().select({ transactionId: treasuryMoveItems.transactionId }).from(treasuryMoveItems).where(inArray(treasuryMoveItems.transactionId, input.transactionIds));
+        // An edit: the move being replaced still holds its transactions until it's saved
+        const covered = await exec().select({ transactionId: treasuryMoveItems.transactionId }).from(treasuryMoveItems)
+            .where(and(inArray(treasuryMoveItems.transactionId, input.transactionIds), ignoreMoveId ? ne(treasuryMoveItems.moveId, ignoreMoveId) : undefined));
         const coveredIds = new Set(covered.map((c) => c.transactionId));
         const problems: string[] = [];
         const unknown = input.transactionIds.filter((id) => !byId.has(id));
-        if (unknown.length) problems.push(`${unknown.length} of the picked transactions can't be covered by this flow (not completed, or no rate recorded).`);
+        if (unknown.length) problems.push(`${unknown.length} of the picked transactions can't be covered by this flow (failed or not paid, or no rate recorded).`);
         const already = found.filter((c) => coveredIds.has(c.transactionId));
         if (already.length) problems.push(`Already covered by another move: ${already.slice(0, 5).map((c) => c.reference).join(", ")}${already.length > 5 ? ` and ${already.length - 5} more` : ""}.`);
         return { items: found.filter((c) => !coveredIds.has(c.transactionId)), problems };
@@ -330,9 +370,9 @@ class TreasuryMovesService {
     }
 
     /** The figures for what's been typed so far (never saves; problems come back as errors) */
-    async preview(body: unknown) {
+    async preview(body: unknown, editingMoveId?: string) {
         const input = toInput(body);
-        const { items, problems } = await this.picked(input);
+        const { items, problems } = await this.picked(input, editingMoveId && isUuid(editingMoveId) ? editingMoveId : undefined);
         const figures = computeMove(input, items);
         const dayProblem = this.dayProblem(input.occurredOn);
         if (dayProblem) figures.errors.push({ field: "occurredOn", message: dayProblem });
@@ -428,17 +468,17 @@ class TreasuryMovesService {
      * written. Two moves picking the same transaction at once can both pass
      * here: the unique index on the items lets only the first be saved.
      */
-    private async prepare(input: MoveInput): Promise<MoveFigures> {
+    private async prepare(input: MoveInput, ignoreMoveId?: string): Promise<MoveFigures> {
         const dayProblem = this.dayProblem(input.occurredOn);
         if (dayProblem) throw badRequest(dayProblem, { field: "occurredOn" });
-        const { items, problems } = await this.picked(input);
+        const { items, problems } = await this.picked(input, ignoreMoveId);
         if (problems.length) throw conflict(problems[0], { field: "transactionIds" });
         const figures = computeMove(input, items);
         if (figures.errors.length) throw badRequest(figures.errors[0].message, { field: figures.errors[0].field });
         return figures;
     }
 
-    private async insert(input: MoveInput, figures: MoveFigures, actor: Actor, mode: "record" | "move_now", tx: Executor, availableNgn?: number) {
+    private async insert(input: MoveInput, figures: MoveFigures, actor: Actor, mode: "record" | "move_now", tx: Executor, availableNgn?: number, replacesMoveId?: string) {
         if (input.flow === "ngn_bank") {
             const available = availableNgn ?? 0;
             if (!(input.amountSent <= available + 0.001)) {
@@ -467,6 +507,8 @@ class TreasuryMovesService {
                 chargesNgn: r2(input.chargesNgn),
                 selectedTotal: figures.selectedTotal,
                 transactionCount: figures.items.length,
+                floatAmount: input.purpose === "mixed" ? r2(input.floatAmount) : null,
+                replacesMoveId: replacesMoveId ?? null,
                 note: input.note || null,
                 createdBy: actor.id,
                 ...(status === "recorded" && closed ? { decidedBy: actor.id, decidedAt: new Date(), decisionNote: "Recorded on a closed day by a super admin" } : {}),
@@ -518,9 +560,27 @@ class TreasuryMovesService {
         return withTransaction(run);
     }
 
-    /** A recorded move that was wrong: it stops counting and its transactions are free again */
+    /**
+     * A recorded move that was wrong: it stops counting and its transactions
+     * are free again. Super admins delete straight away; anyone else's
+     * deletion waits for a super admin (returns the request).
+     */
     async void(id: string, reason: string, actor: Actor) {
-        if (reason.trim().length < 5) throw badRequest("Say why it's being voided (at least 5 characters)");
+        if (reason.trim().length < 5) throw badRequest("Say why it's being deleted (at least 5 characters)");
+        if (!actor.superAdmin) {
+            const move = await this.load(id);
+            this.assertChangeable(move);
+            return { request: await this.request({ kind: "move_void", moveId: move.id, payload: {}, reason }, actor) };
+        }
+        return this.voidNow(id, reason, actor);
+    }
+
+    private assertChangeable(move: typeof treasuryMoves.$inferSelect) {
+        if (!["recorded", "awaiting_approval", "failed"].includes(move.status)) throw conflict("Only recorded, waiting or failed moves can be changed");
+        if (move.mode === "move_now" && move.status === "recorded") throw conflict("This money was sent from here and has left Fincra; it can't be changed");
+    }
+
+    private async voidNow(id: string, reason: string, actor: Actor) {
         return withTransaction(async (tx) => {
             const move = await this.load(id, tx);
             if (!["recorded", "awaiting_approval", "failed"].includes(move.status)) throw conflict("Only recorded, waiting or failed moves can be voided");
@@ -534,6 +594,159 @@ class TreasuryMovesService {
             this.availableCache = null;
             return updated;
         });
+    }
+
+    // ─────────────── Edits ───────────────
+
+    /**
+     * Changes a recorded move: the old one is voided and the new one recorded
+     * in its place (linked), in one go. Super admins only; anyone else's edit
+     * is checked now and waits for a super admin (returns the request).
+     */
+    async edit(id: string, body: unknown, reason: string, actor: Actor) {
+        const move = await this.load(id);
+        this.assertChangeable(move);
+        if (move.flow === "ngn_bank") throw conflict("Withdrawals to our bank can't be edited. Delete it and record it again.");
+        const input = toInput({ ...(body as object), flow: move.flow });
+        await this.prepare(input, move.id);
+        if (!actor.superAdmin) {
+            if (reason.trim().length < 5) throw badRequest("Say what's being changed and why (at least 5 characters)");
+            return { request: await this.request({ kind: "move_edit", moveId: move.id, payload: body as Record<string, unknown>, reason }, actor) };
+        }
+        return this.editNow(move.id, body, reason, actor);
+    }
+
+    private async editNow(id: string, body: unknown, reason: string, actor: Actor) {
+        const move = await this.load(id);
+        this.assertChangeable(move);
+        const input = toInput({ ...(body as object), flow: move.flow });
+        const figures = await this.prepare(input, move.id);
+        return withTransaction(async (tx) => {
+            await lockKey(tx, `treasury-moves:edit:${move.id}`);
+            const [current] = await tx.select({ status: treasuryMoves.status }).from(treasuryMoves).where(eq(treasuryMoves.id, move.id)).limit(1);
+            if (!current || !["recorded", "awaiting_approval", "failed"].includes(current.status)) throw conflict("This move was just changed. Refresh and try again.");
+            await tx.delete(treasuryMoveItems).where(eq(treasuryMoveItems.moveId, move.id));
+            await tx.update(treasuryMoves).set({
+                status: "voided", decidedBy: actor.id, decidedAt: new Date(), decisionNote: `Edited: ${reason.trim().slice(0, 280) || "replaced"}`, updatedAt: new Date(),
+            }).where(eq(treasuryMoves.id, move.id));
+            const replacement = await this.insert(input, figures, actor, "record", tx, undefined, move.id);
+            // A pairing follows the move
+            await tx.update(treasuryTransfers).set({ moveId: replacement.id, updatedAt: new Date() }).where(eq(treasuryTransfers.moveId, move.id));
+            logger.info("Treasury: move edited", { from: move.reference, to: replacement.reference, by: actor.id });
+            return replacement;
+        });
+    }
+
+    // ─────────────── Waiting for a super admin ───────────────
+
+    private async request(input: { kind: "move_edit" | "move_void" | "saved_destination"; moveId?: string; payload: Record<string, unknown>; reason: string }, actor: Actor) {
+        if (input.moveId) {
+            const [open] = await exec().select({ id: treasuryChangeRequests.id }).from(treasuryChangeRequests)
+                .where(and(eq(treasuryChangeRequests.moveId, input.moveId), eq(treasuryChangeRequests.status, "pending"))).limit(1);
+            if (open) throw conflict("A change to this move is already waiting for a super admin");
+        }
+        const [row] = await exec().insert(treasuryChangeRequests).values({
+            kind: input.kind, moveId: input.moveId ?? null, payload: input.payload ?? {}, reason: input.reason.trim().slice(0, 500) || null, requestedBy: actor.id,
+        }).returning();
+        logger.info("Treasury: change waiting for a super admin", { kind: input.kind, moveId: input.moveId, by: actor.id });
+        return row;
+    }
+
+    /** A saved destination (our bank, whitelisted wallets, top-up addresses) someone other than a super admin wants changed */
+    async requestSavedDestination(target: SavedTarget, value: unknown, reason: string, actor: Actor) {
+        return this.request({ kind: "saved_destination", payload: { target, value: value as any }, reason }, actor);
+    }
+
+    async requests(status = "pending") {
+        const r = treasuryChangeRequests;
+        const rows = await exec().select({ r, reference: treasuryMoves.reference, flow: treasuryMoves.flow }).from(r)
+            .leftJoin(treasuryMoves, eq(treasuryMoves.id, r.moveId))
+            .where(status === "all" ? undefined : eq(r.status, status as any))
+            .orderBy(desc(r.createdAt)).limit(200);
+        const names = await this.names(rows.flatMap(({ r: x }) => [x.requestedBy, x.decidedBy].filter(Boolean) as string[]));
+        return rows.map(({ r: x, reference, flow }) => ({
+            ...x, moveReference: reference ?? null, flow: flow ?? null,
+            requestedByName: x.requestedBy ? names.get(x.requestedBy) ?? "" : "", decidedByName: x.decidedBy ? names.get(x.decidedBy) ?? "" : "",
+        }));
+    }
+
+    /** A super admin approves (it's applied now, as theirs) or rejects a waiting change */
+    async decideRequest(id: string, decision: "approve" | "reject", note: string, actor: Actor, applySaved: (target: SavedTarget, value: unknown, by: string) => Promise<unknown>) {
+        if (!actor.superAdmin) throw superAdminOnly("approve changes");
+        if (!isUuid(id)) throw errorResponseMessage.resourceNotFound("Request");
+        const [req] = await exec().select().from(treasuryChangeRequests).where(eq(treasuryChangeRequests.id, id)).limit(1);
+        if (!req) throw errorResponseMessage.resourceNotFound("Request");
+        if (req.status !== "pending") throw conflict("This request was already decided");
+        // Claimed first, so it's applied once
+        const [claimed] = await exec().update(treasuryChangeRequests).set({ status: decision === "approve" ? "approved" : "rejected", decidedBy: actor.id, decidedAt: new Date(), decisionNote: note.trim().slice(0, 300) || null, updatedAt: new Date() })
+            .where(and(eq(treasuryChangeRequests.id, id), eq(treasuryChangeRequests.status, "pending"))).returning();
+        if (!claimed) throw conflict("This request was just decided");
+        if (decision === "reject") return { request: claimed };
+        try {
+            const reason = `${req.reason ?? ""} (approved by a super admin)`.trim();
+            const result = req.kind === "move_edit" ? await this.editNow(req.moveId!, req.payload, reason, actor)
+                : req.kind === "move_void" ? await this.voidNow(req.moveId!, req.reason || "Deleted", actor)
+                : await applySaved((req.payload as any).target, (req.payload as any).value, actor.id);
+            return { request: claimed, result };
+        } catch (error) {
+            // Couldn't be applied (the move changed since): back to waiting, with the reason
+            await exec().update(treasuryChangeRequests).set({ status: "pending", decidedBy: null, decidedAt: null, decisionNote: null, updatedAt: new Date() }).where(eq(treasuryChangeRequests.id, id));
+            throw error;
+        }
+    }
+
+    /** The person who asked can take it back while it waits */
+    async withdrawRequest(id: string, actor: Actor) {
+        if (!isUuid(id)) throw errorResponseMessage.resourceNotFound("Request");
+        const [row] = await exec().update(treasuryChangeRequests).set({ status: "withdrawn", updatedAt: new Date() })
+            .where(and(eq(treasuryChangeRequests.id, id), eq(treasuryChangeRequests.status, "pending"), eq(treasuryChangeRequests.requestedBy, actor.id))).returning();
+        if (!row) throw conflict("Only your own waiting requests can be withdrawn");
+        return row;
+    }
+
+    // ─────────────── Move money (sent from admin) ───────────────
+
+    /** Writes down money sent from admin through a provider; never throws (the money has already moved) */
+    async recordTransfer(input: { provider: string; kind: "withdraw" | "convert" | "crypto_send" | "fund" | "momo"; amount: number; currency: string; toCurrency?: string; toAmount?: number; destination?: string; providerReference?: string; status?: string; note?: string; by?: string }) {
+        try {
+            const [row] = await exec().insert(treasuryTransfers).values({
+                provider: input.provider, kind: input.kind, amount: r2(Number(input.amount) || 0), currency: input.currency.toUpperCase(),
+                toCurrency: input.toCurrency?.toUpperCase() ?? null, toAmount: input.toAmount !== undefined && Number.isFinite(Number(input.toAmount)) ? r2(Number(input.toAmount)) : null,
+                destination: input.destination?.slice(0, 200) ?? null, providerReference: input.providerReference?.slice(0, 120) ?? null,
+                status: (input.status || "submitted").toLowerCase().slice(0, 40), note: input.note?.slice(0, 300) ?? null, createdBy: input.by ?? null,
+            }).returning();
+            return row;
+        } catch (error: any) {
+            logger.error("Treasury: couldn't write down a transfer sent from admin", { error: error?.message, provider: input.provider, kind: input.kind });
+            return null;
+        }
+    }
+
+    /** Money sent from admin, newest first, with the move each is paired with */
+    async transfers(filter: { from?: string; to?: string } = {}) {
+        const x = treasuryTransfers;
+        const rows = await exec().select({ x, moveReference: treasuryMoves.reference }).from(x)
+            .leftJoin(treasuryMoves, eq(treasuryMoves.id, x.moveId))
+            .where(and(
+                filter.from && DAY.test(filter.from) ? gte(x.createdAt, new Date(`${filter.from}T00:00:00+01:00`)) : undefined,
+                filter.to && DAY.test(filter.to) ? lte(x.createdAt, new Date(`${filter.to}T23:59:59.999+01:00`)) : undefined,
+            ))
+            .orderBy(desc(x.createdAt)).limit(300);
+        const names = await this.names(rows.map(({ x: t }) => t.createdBy).filter(Boolean) as string[]);
+        return rows.map(({ x: t, moveReference }) => ({ ...t, moveReference: moveReference ?? null, createdByName: t.createdBy ? names.get(t.createdBy) ?? "" : "" }));
+    }
+
+    /** Pairs money sent from admin with its recorded move (or unpairs it: moveId null) */
+    async pair(transferId: string, moveId: string | null, actor: Actor) {
+        if (!isUuid(transferId)) throw errorResponseMessage.resourceNotFound("Transfer");
+        if (moveId !== null) {
+            const move = await this.load(moveId);
+            if (move.status === "voided" || move.status === "rejected") throw conflict("Pick a move that counts (not deleted or rejected)");
+        }
+        const [row] = await exec().update(treasuryTransfers).set({ moveId, pairedBy: actor.id, updatedAt: new Date() }).where(eq(treasuryTransfers.id, transferId)).returning();
+        if (!row) throw errorResponseMessage.resourceNotFound("Transfer");
+        logger.info("Treasury: transfer paired", { transferId, moveId, by: actor.id });
+        return row;
     }
 
     /** Asks Fincra how a payout to our bank went */
@@ -625,9 +838,18 @@ class TreasuryMovesService {
             .leftJoin(transactions, eq(transactions.id, treasuryMoveItems.transactionId))
             .where(eq(treasuryMoveItems.moveId, move.id))
             .orderBy(asc(transactions.createdAt));
-        const names = await this.names([...items.map((r) => String(r.user)), move.createdBy, move.decidedBy].filter(Boolean) as string[]);
+        const [pending] = await exec().select().from(treasuryChangeRequests)
+            .where(and(eq(treasuryChangeRequests.moveId, move.id), eq(treasuryChangeRequests.status, "pending"))).limit(1);
+        const paired = await exec().select().from(treasuryTransfers).where(eq(treasuryTransfers.moveId, move.id)).orderBy(desc(treasuryTransfers.createdAt));
+        const [replacedBy] = await exec().select({ id: treasuryMoves.id, reference: treasuryMoves.reference }).from(treasuryMoves).where(eq(treasuryMoves.replacesMoveId, move.id)).limit(1);
+        const names = await this.names([...items.map((r) => String(r.user)), move.createdBy, move.decidedBy, pending?.requestedBy].filter(Boolean) as string[]);
         return {
-            move: { ...move, createdByName: move.createdBy ? names.get(move.createdBy) ?? "" : "", decidedByName: move.decidedBy ? names.get(move.decidedBy) ?? "" : "", dayClosed: await this.isClosed(move.occurredOn) },
+            move: {
+                ...move, createdByName: move.createdBy ? names.get(move.createdBy) ?? "" : "", decidedByName: move.decidedBy ? names.get(move.decidedBy) ?? "" : "", dayClosed: await this.isClosed(move.occurredOn),
+                replacedBy: replacedBy ?? null,
+            },
+            pendingRequest: pending ? { ...pending, requestedByName: pending.requestedBy ? names.get(pending.requestedBy) ?? "" : "" } : null,
+            transfers: paired,
             items: items.map((r) => ({ ...r.i, reference: r.reference ?? "", userName: r.user ? names.get(String(r.user)) ?? "" : "", at: r.at })),
         };
     }

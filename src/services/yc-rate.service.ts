@@ -124,8 +124,8 @@ class YcRateService {
     }
 
     /** The user's rate, with the provider's: NGN per 1 unit */
-    async userRate(direction: RateDirection, currency: string): Promise<{ providerRate: number; userRate: number }> {
-        const [{ rate }, rules] = await Promise.all([this.providerRate(direction, currency), this.rules(direction, currency)]);
+    async userRate(direction: RateDirection, currency: string, country?: string | null): Promise<{ providerRate: number; userRate: number }> {
+        const [{ rate }, rules] = await Promise.all([this.providerRate(direction, currency), this.rules(direction, currency, country)]);
         return { providerRate: rate, userRate: applyRateRule(rules?.rate, rate, direction) };
     }
 

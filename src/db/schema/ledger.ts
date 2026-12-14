@@ -272,8 +272,15 @@ export const treasuryMoves = pgTable(
         flow: text("flow").$type<"ghs_ngn" | "usd_ngn" | "ngn_usd" | "ngn_bank">().notNull(),
         /** record: done outside and written down here; move_now: sent from here through the provider */
         mode: text("mode").$type<"record" | "move_now">().notNull().default("record"),
-        /** float: our own money for pre-funding; user_funds: covers the transactions listed; own_money: profit to our bank */
-        purpose: text("purpose").$type<"float" | "user_funds" | "own_money">().notNull(),
+        /**
+         * float: our own money for pre-funding; user_funds: covers the transactions listed;
+         * mixed: both (the transactions, plus `floatAmount` of float); own_money: profit to our bank
+         */
+        purpose: text("purpose").$type<"float" | "user_funds" | "mixed" | "own_money">().notNull(),
+        /** mixed: the float part, in the source currency */
+        floatAmount: decimal("float_amount"),
+        /** An edit: the move this one replaced (that one is voided) */
+        replacesMoveId: uuid("replaces_move_id"),
         /**
          * recorded: counts. awaiting_approval: dated to a closed day, waiting for a super admin.
          * processing / failed: a move-now payout. rejected / voided: doesn't count, its transactions are free again.
@@ -343,3 +350,56 @@ export const treasuryDays = pgTable("treasury_days", {
     closedBy: uuid("closed_by").references(() => users.id, { onDelete: "set null" }),
     ...timestamps(),
 });
+
+/**
+ * Money moved from admin through a provider ("Move money"): a withdrawal,
+ * conversion or crypto send. Its record ("Record a move") can be paired with it.
+ */
+export const treasuryTransfers = pgTable(
+    "treasury_transfers",
+    {
+        id: id(),
+        /** Neutral codes in staff responses (provider names are replaced) */
+        provider: text("provider").notNull(),
+        kind: text("kind").$type<"withdraw" | "convert" | "crypto_send" | "fund" | "momo">().notNull(),
+        amount: decimal("amount").notNull(),
+        currency: text("currency").notNull(),
+        /** Conversions: what it became */
+        toCurrency: text("to_currency"),
+        toAmount: decimal("to_amount"),
+        /** Bank, wallet or account it went to, masked */
+        destination: text("destination"),
+        providerReference: text("provider_reference"),
+        status: text("status").notNull().default("submitted"),
+        note: text("note"),
+        /** The recorded move it's paired with */
+        moveId: uuid("move_id").references(() => treasuryMoves.id, { onDelete: "set null" }),
+        pairedBy: uuid("paired_by").references(() => users.id, { onDelete: "set null" }),
+        createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+        ...timestamps(),
+    },
+    (t) => [index("treasury_transfers_created_idx").on(t.createdAt), index("treasury_transfers_move_idx").on(t.moveId)]
+);
+
+/**
+ * Changes that wait for a super admin: another admin's edit or deletion of a
+ * recorded move, or a change to a saved destination (our bank, whitelisted wallets, top-up addresses).
+ */
+export const treasuryChangeRequests = pgTable(
+    "treasury_change_requests",
+    {
+        id: id(),
+        kind: text("kind").$type<"move_edit" | "move_void" | "saved_destination">().notNull(),
+        moveId: uuid("move_id").references(() => treasuryMoves.id, { onDelete: "cascade" }),
+        /** move_edit: the new move; saved_destination: { target, value } */
+        payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+        reason: text("reason"),
+        status: text("status").$type<"pending" | "approved" | "rejected" | "withdrawn">().notNull().default("pending"),
+        requestedBy: uuid("requested_by").references(() => users.id, { onDelete: "set null" }),
+        decidedBy: uuid("decided_by").references(() => users.id, { onDelete: "set null" }),
+        decidedAt: timestamptz("decided_at"),
+        decisionNote: text("decision_note"),
+        ...timestamps(),
+    },
+    (t) => [index("treasury_change_requests_status_idx").on(t.status, t.createdAt)]
+);

@@ -27,11 +27,11 @@ import { eq } from "drizzle-orm";
 
 const input = (over: Partial<MoveInput>): MoveInput => ({
     flow: "ghs_ngn", purpose: "float", occurredOn: "2026-12-10",
-    amountSent: NaN, amountLanded: NaN, usdtLocal: NaN, usdtNgn: NaN, chargesNgn: 0, transactionIds: [], note: "",
+    amountSent: NaN, amountLanded: NaN, usdtLocal: NaN, usdtNgn: NaN, chargesNgn: 0, transactionIds: [], floatAmount: NaN, note: "",
     ...over,
 });
 const item = (over: Partial<Coverable>): Coverable => ({
-    transactionId: "t1", reference: "R1", at: new Date(), userId: "u", kind: "receive", amount: 1000, currency: "GHS",
+    transactionId: "t1", reference: "R1", at: new Date(), userId: "u", kind: "receive", status: "completed", fromCurrency: "GHS", toCurrency: "NGN", country: null, paidAmount: 1000, amount: 1000, currency: "GHS",
     providerRate: null, usdRate: null, usdRateEstimated: false, sourceAmount: 1000, ...over,
 });
 
@@ -87,6 +87,20 @@ describe("money moves: the figures", () => {
         // More can't land in our bank than left Fincra; our bank is only for our own money
         expect(msgs(input({ flow: "ngn_bank", purpose: "own_money", amountSent: 100, amountLanded: 101 }))).toContain("amountLanded");
         expect(msgs(input({ flow: "ngn_bank", purpose: "float", amountSent: 100, amountLanded: 100 }))).toContain("purpose");
+    });
+
+    it("Both: transactions plus a float part, compared without the float", () => {
+        const base = { flow: "ghs_ngn" as const, purpose: "mixed" as const, transactionIds: ["t1"], usdtLocal: 12.5, usdtNgn: 1600, amountLanded: 192_000 };
+        // 1,000 cedis for the transaction + 500 float = 1,500 sent: no "above the total" warning
+        const f = computeMove(input({ ...base, amountSent: 1500, floatAmount: 500 }), [item({})]);
+        expect(f.errors).toEqual([]);
+        expect(f.selectedDifference).toBe(0);
+        expect(f.warnings).toEqual([]);
+        // The float part is needed, and must be less than the whole
+        expect(computeMove(input({ ...base, amountSent: 1500 }), [item({})]).errors.map((e) => e.field)).toContain("floatAmount");
+        expect(computeMove(input({ ...base, amountSent: 1500, floatAmount: 1500 }), [item({})]).errors.map((e) => e.field)).toContain("floatAmount");
+        // And transactions
+        expect(computeMove(input({ ...base, transactionIds: [], amountSent: 1500, floatAmount: 500 }), []).errors.map((e) => e.field)).toContain("transactionIds");
     });
 });
 
@@ -176,11 +190,13 @@ describe("money moves: recording", () => {
         const direct = await treasuryMovesService.record(ghsMove([t.id]), SUPER);
         expect(direct.status).toBe("recorded");
         expect((await profitOf(t.id)).profitNgn).toBe(10_000);
-        // Staff can't void it while the day is closed; once reopened they can
-        await expect(treasuryMovesService.void(direct.id, "Typed wrong", STAFF)).rejects.toMatchObject({ response_code: 403 });
+        // Staff deleting it: a request, until a super admin approves
+        const asked: any = await treasuryMovesService.void(direct.id, "Typed wrong", STAFF);
+        expect(asked.request).toMatchObject({ kind: "move_void", status: "pending" });
+        expect((await profitOf(t.id)).profitNgn).toBe(10_000);
         await expect(treasuryMovesService.reopenDay("2026-12-10", STAFF)).rejects.toMatchObject({ response_code: 403 });
         await treasuryMovesService.reopenDay("2026-12-10", SUPER);
-        await treasuryMovesService.void(direct.id, "Typed wrong", STAFF);
+        await treasuryMovesService.decideRequest(asked.request.id, "approve", "", SUPER, async () => null);
         expect((await profitOf(t.id)).profitNgn).toBeNull();
         expect((await treasuryMovesService.candidates("ghs_ngn", {})).transactions).toHaveLength(1);
     });
@@ -237,5 +253,57 @@ describe("money moves: recording", () => {
         expect(p.dayClosed).toBe(true);
         expect(p.errors.map((e) => e.field)).toContain("transactionIds");
         expect((await exec().select().from(treasuryMoves)).length).toBe(1);
+    });
+
+    it("edits: a super admin's replaces the move at once (pairing follows); staff's wait for approval", async () => {
+        const user = await createUser();
+        const t = await ghanaReceive(user.id);
+        const move = await treasuryMovesService.record(ghsMove([t.id]), STAFF);
+        const transfer = await treasuryMovesService.recordTransfer({ provider: "spotflow", kind: "withdraw", amount: 1000, currency: "GHS", by: STAFF.id });
+        await treasuryMovesService.pair(transfer!.id, move.id, STAFF);
+
+        // Staff: checked now, applied only when approved
+        const asked: any = await treasuryMovesService.edit(move.id, ghsMove([t.id], { usdtNgn: 1650, amountLanded: 130_000 }), "Rate was 1,650", STAFF);
+        expect(asked.request).toMatchObject({ kind: "move_edit", status: "pending" });
+        expect((await profitOf(t.id)).providerRate).toBe(128);
+        await expect(treasuryMovesService.edit(move.id, ghsMove([t.id]), "Again", STAFF)).rejects.toMatchObject({ response_code: 409 });
+        await expect(treasuryMovesService.decideRequest(asked.request.id, "approve", "", STAFF, async () => null)).rejects.toMatchObject({ response_code: 403 });
+        const { result }: any = await treasuryMovesService.decideRequest(asked.request.id, "approve", "", SUPER, async () => null);
+        expect(result).toMatchObject({ status: "recorded", replacesMoveId: move.id, ngnPerUnit: 132 });
+        expect((await profitOf(t.id)).providerRate).toBe(132);
+        const [old] = await exec().select().from(treasuryMoves).where(eq(treasuryMoves.id, move.id));
+        expect(old.status).toBe("voided");
+        expect((await treasuryMovesService.transfers())[0].moveId).toBe(result.id);
+
+        // Super admin: straight away; its own transactions can be kept
+        const again: any = await treasuryMovesService.edit(result.id, ghsMove([t.id], { chargesNgn: 0 }), "", SUPER);
+        expect(again).toMatchObject({ status: "recorded", replacesMoveId: result.id });
+        expect((await treasuryMovesService.detail(result.id)).move.replacedBy?.id).toBe(again.id);
+    });
+
+    it("Fincra ↔ YellowCard: in-progress and waiting-for-liquidity transactions can be covered, failed ones can't", async () => {
+        const user = await createUser();
+        const done = await ycSend(user.id);
+        const waiting = await ycSend(user.id);
+        const failed = await ycSend(user.id);
+        await exec().update(transactions).set({ status: "waiting_for_funds" } as any).where(eq(transactions.id, waiting.id));
+        await exec().update(transactions).set({ status: "failed" } as any).where(eq(transactions.id, failed.id));
+        const list = (await treasuryMovesService.candidates("ngn_usd", {})).transactions;
+        // Newest first, with what the user paid
+        expect(list.map((c) => c.transactionId)).toEqual([waiting.id, done.id]);
+        expect(list[0]).toMatchObject({ fromCurrency: "NGN", toCurrency: "KES", paidAmount: 12_000, status: "waiting_for_funds" });
+        expect((await treasuryMovesService.candidates("ngn_usd", { currency: "UGX" })).transactions).toEqual([]);
+    });
+
+    it("saved destinations from staff wait for a super admin, then apply", async () => {
+        const request = await treasuryMovesService.requestSavedDestination("yc_withdraw_addresses", { addresses: [{ coin: "USDT", network: "TRC20", address: "TXYZ" }] }, "New wallet", STAFF);
+        const applied: any[] = [];
+        await treasuryMovesService.decideRequest(request.id, "approve", "", SUPER, async (target, value) => { applied.push([target, value]); return null; });
+        expect(applied).toEqual([["yc_withdraw_addresses", { addresses: [{ coin: "USDT", network: "TRC20", address: "TXYZ" }] }]]);
+        await expect(treasuryMovesService.decideRequest(request.id, "approve", "", SUPER, async () => null)).rejects.toMatchObject({ response_code: 409 });
+        // Withdrawn by who asked only
+        const other = await treasuryMovesService.requestSavedDestination("yc_topup_addresses", { addresses: [] }, "Clear", STAFF);
+        await expect(treasuryMovesService.withdrawRequest(other.id, SUPER)).rejects.toMatchObject({ response_code: 409 });
+        expect(await treasuryMovesService.withdrawRequest(other.id, STAFF)).toMatchObject({ status: "withdrawn" });
     });
 });

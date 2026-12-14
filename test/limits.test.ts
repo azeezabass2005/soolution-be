@@ -41,7 +41,7 @@ describe("daily tier limits (NGN)", () => {
         const user = await createUser();
         const status = await transactionLimitService.getStatus(user.id);
         expect(status).toMatchObject({ tier: 1, limitNgn: 5_000_000, usedNgn: 0, remainingNgn: 5_000_000 });
-        expect(status.nextTier).toMatchObject({ tier: 2, limitNgn: 150_000_000 });
+        expect(status.nextTier).toMatchObject({ tier: 2, name: "Tier 2", limitNgn: 10_000_000 });
     });
 
     it("allows up to the limit and refuses past it, with the amounts in naira", async () => {

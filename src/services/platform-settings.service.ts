@@ -1,7 +1,7 @@
 import platformSettingsRepository from "../repositories/platform-settings.repository";
 import type { PlatformSettings as IPlatformSettings } from "../types/entities";
 import logger from "../utils/logger.utils";
-import { DEFAULT_TIER_DAILY_LIMIT_NGN, USER_TIER, UserTier } from "../common/tier.constants";
+import { DEFAULT_TIER_DAILY_LIMIT_NGN, UserTier } from "../common/tier.constants";
 import {
     FeeBreakdown, FeePricing, FundingFeeBreakdown, FundingPricing, FxPricing, NO_LIMITS, PricingConfig, ZERO_FEE, ZERO_RATE,
     applyRateRule, parsePricing, priceFees, priceFunding, withDefaults, providerPair } from "../common/pricing";
@@ -60,7 +60,7 @@ class PlatformSettingsService {
             rateMarkupPercent: number;
             additionalFeePercent: number;
             providerBaseFeePercent: Partial<{ ogateway: number; yellowcard: number; fincra: number }>;
-            tierDailyLimitNgn: Partial<{ tier1: number; tier2: number }>;
+            tierDailyLimitNgn: Partial<{ tier1: number; tier2: number; tier3: number; business: number }>;
             /** Partial pricing: what's given replaces, the rest is kept (throws PricingError) */
             pricing: unknown;
             /** Manual hours/rates and pause switches: what's given replaces (throws OperationsError) */
@@ -90,6 +90,8 @@ class PlatformSettingsService {
             update.tierDailyLimitNgn = {
                 tier1: patch.tierDailyLimitNgn.tier1 ?? limits.tier1,
                 tier2: patch.tierDailyLimitNgn.tier2 ?? limits.tier2,
+                tier3: patch.tierDailyLimitNgn.tier3 ?? limits.tier3,
+                business: patch.tierDailyLimitNgn.business ?? limits.business,
             };
         }
         if (patch.pricing !== undefined) update.pricing = parsePricing(patch.pricing, this.pricingOf(current));
@@ -229,21 +231,20 @@ class PlatformSettingsService {
         return {
             tier1: settings.tierDailyLimitNgn?.tier1 ?? DEFAULT_TIER_DAILY_LIMIT_NGN.tier1,
             tier2: settings.tierDailyLimitNgn?.tier2 ?? DEFAULT_TIER_DAILY_LIMIT_NGN.tier2,
+            tier3: settings.tierDailyLimitNgn?.tier3 ?? DEFAULT_TIER_DAILY_LIMIT_NGN.tier3,
+            business: settings.tierDailyLimitNgn?.business ?? DEFAULT_TIER_DAILY_LIMIT_NGN.business,
         };
     }
 
-    /** Daily limit in NGN for a tier; null means unlimited (Tier 3), 0 for unverified accounts */
+    /** Daily limit in NGN for a tier; null means unlimited (Institution), 0 for unverified accounts */
     public async getTierDailyLimitNgn(tier: UserTier): Promise<number | null> {
-        if (tier >= USER_TIER.INSTITUTION) return null;
-        if (tier < USER_TIER.INDIVIDUAL) return 0;
-        const limits = this.tierLimits(await this.getSettings());
-        return tier === USER_TIER.BUSINESS ? limits.tier2 : limits.tier1;
+        return (await this.getTierDailyLimits())[tier] ?? 0;
     }
 
     /** All tiers' daily limits (null = unlimited), for display */
     public async getTierDailyLimits(): Promise<Record<UserTier, number | null>> {
         const limits = this.tierLimits(await this.getSettings());
-        return { 0: 0, 1: limits.tier1, 2: limits.tier2, 3: null };
+        return { 0: 0, 1: limits.tier1, 2: limits.tier2, 3: limits.tier3, 4: limits.business, 5: null };
     }
 
     /**

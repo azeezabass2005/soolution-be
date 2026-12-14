@@ -30,6 +30,7 @@ type RoleRow = typeof adminRoles.$inferSelect;
 const badRequest = (message: string, path?: string) =>
     errorResponseMessage.createError(400, message, ErrorSeverity.LOW, path ? { issues: [{ path, message }] } : undefined);
 const conflict = (message: string) => errorResponseMessage.createError(409, message, ErrorSeverity.LOW);
+const forbidden = (message: string) => errorResponseMessage.createError(403, message, ErrorSeverity.MEDIUM);
 const notFound = (what: string) => errorResponseMessage.resourceNotFound(what);
 
 const hashToken = (token: string) => crypto.createHash("sha256").update(token).digest("hex");
@@ -121,8 +122,21 @@ class AdminAccessService {
         return PERMISSIONS.map((p) => ({ ...p, superAdminOnly: "superAdminOnly" in p ? !!p.superAdminOnly : false }));
     }
 
+    /**
+     * Staff who manage the team (Team & Roles) can't give more than they have:
+     * no super admins, and only permissions they hold themselves. Super admins can give anything.
+     */
+    private async assertCanGrant(by: string, grant: { superAdmin?: boolean; permissions?: readonly string[] }) {
+        const actor = await this.accessFor(await userRepository.findById(by));
+        if (actor.superAdmin) return;
+        if (grant.superAdmin) throw forbidden("Only a super admin can make someone a super admin.");
+        const missing = (grant.permissions ?? []).filter((p) => !actor.permissions.includes(p as Permission));
+        if (missing.length) throw forbidden("You can only give permissions you have yourself. Ask a super admin.");
+    }
+
     async createRole(body: unknown, by: string) {
         const data = parse(ZRole, body);
+        await this.assertCanGrant(by, { permissions: cleanPermissions(data.permissions) });
         await this.assertNameFree(data.name);
         const [role] = await exec().insert(adminRoles).values({ name: data.name, description: data.description, permissions: cleanPermissions(data.permissions), createdBy: by }).returning();
         await record({ action: "admin_role.created", userId: by, afterValue: { id: role.id, name: role.name, permissions: role.permissions } });
@@ -132,6 +146,8 @@ class AdminAccessService {
     async updateRole(id: string, body: unknown, by: string) {
         const existing = await this.findRole(id);
         const data = parse(ZRole, body);
+        // Both what the role had and what it will have
+        await this.assertCanGrant(by, { permissions: [...cleanPermissions(existing.permissions), ...cleanPermissions(data.permissions)] });
         if (data.name.toLowerCase() !== existing.name.toLowerCase()) await this.assertNameFree(data.name);
         const [role] = await exec().update(adminRoles)
             .set({ name: data.name, description: data.description ?? null, permissions: cleanPermissions(data.permissions) })
@@ -144,6 +160,7 @@ class AdminAccessService {
     /** Refused while anyone has the role: they'd otherwise lose (or worse, gain) access silently */
     async deleteRole(id: string, by: string) {
         const role = await this.findRole(id);
+        await this.assertCanGrant(by, { permissions: cleanPermissions(role.permissions) });
         const [{ n }] = await exec().select({ n: count() }).from(users).where(eq(users.adminRoleId, id));
         if (Number(n) > 0) throw conflict(`${Number(n)} ${Number(n) === 1 ? "person has" : "people have"} this role. Move them to another role first.`);
         await exec().delete(adminRoles).where(eq(adminRoles.id, id));
@@ -205,8 +222,16 @@ class AdminAccessService {
         const user = await userRepository.findById(userId);
         if (!user) throw notFound("Account");
         if (userId === by) throw badRequest("You can't change your own access. Ask another super admin.");
-        const roleId = choice === "super_admin" ? null : (await this.findRole(choice)).id;
+        const newRole = choice === "super_admin" ? null : await this.findRole(choice);
+        const roleId = newRole?.id ?? null;
         const wasSuper = user.role === ROLE_MAP.ADMIN && !user.adminRoleId;
+        // Staff can't touch a super admin, nor give a role beyond their own access
+        if (wasSuper) await this.assertCanGrant(by, { superAdmin: true });
+        await this.assertCanGrant(by, newRole ? { permissions: cleanPermissions(newRole.permissions) } : { superAdmin: true });
+        if (user.adminRoleId) {
+            const current = await this.loadRole(user.adminRoleId);
+            if (current) await this.assertCanGrant(by, { permissions: cleanPermissions(current.permissions) });
+        }
         if (wasSuper && roleId && (await this.superAdminCount()) <= 1) throw conflict("They're the only super admin. Make someone else a super admin first.");
         await userRepository.update(userId, { role: ROLE_MAP.ADMIN, adminRoleId: roleId });
         await userRepository.endAllSessions(userId);
@@ -223,6 +248,11 @@ class AdminAccessService {
         const user = await userRepository.findById(userId);
         if (!user || user.role !== ROLE_MAP.ADMIN) throw notFound("Team member");
         if (userId === by) throw badRequest("You can't remove yourself from the team.");
+        if (!user.adminRoleId) await this.assertCanGrant(by, { superAdmin: true });
+        else {
+            const current = await this.loadRole(user.adminRoleId);
+            if (current) await this.assertCanGrant(by, { permissions: cleanPermissions(current.permissions) });
+        }
         if (!user.adminRoleId && (await this.superAdminCount()) <= 1) throw conflict("They're the only super admin. Make someone else a super admin first.");
         await userRepository.update(userId, { role: ROLE_MAP.USER, adminRoleId: null });
         await userRepository.endAllSessions(userId);
@@ -249,6 +279,7 @@ class AdminAccessService {
     async invite(body: unknown, by: string) {
         const data = parse(z.object({ email: ZEmail, role: ZRoleChoice }), body);
         const role = data.role === "super_admin" ? null : await this.findRole(data.role);
+        await this.assertCanGrant(by, role ? { permissions: cleanPermissions(role.permissions) } : { superAdmin: true });
         const existing = await userRepository.findByEmail(data.email);
         if (existing?.role === ROLE_MAP.ADMIN) throw conflict("They're already on the team. Change their role instead.");
         const inviter = await userRepository.findById(by);

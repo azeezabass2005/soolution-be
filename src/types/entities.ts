@@ -152,7 +152,7 @@ export interface PlatformSettings {
     id: string;
     kind: "singleton";
     /** Daily transaction limits in NGN per tier (Tier 3 is unlimited) */
-    tierDailyLimitNgn: { tier1: number; tier2: number };
+    tierDailyLimitNgn: { tier1: number; tier2: number; tier3: number; business: number };
     /** % the platform adds on top of the provider's FX rate */
     rateMarkupPercent: number;
     /** % the platform charges on top of the provider's base fee */

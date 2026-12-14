@@ -1,3 +1,4 @@
+import userRepository from "../../../repositories/user.repository";
 import inboxService from "../../../services/inbox.service";
 import {NextFunction, Request, Response} from "express";
 import BaseController from "../base-controller";
@@ -156,15 +157,26 @@ class AuthController extends BaseController {
             // An older client's single number is the WhatsApp number (and the phone, as before)
             const whatsapp = typeof whatsappNumber === "string" && whatsappNumber.trim() ? whatsappNumber.trim() : phone;
 
-            // Check if user already exists
-            const existingUser = await this.userService.findByEmail(email);
+            // One account per email and per phone number
+            const existingUser = await this.userService.findByEmail(String(email ?? "").trim());
 
             if (existingUser) {
                 return next(errorResponseMessage.createError(
                     ErrorResponseCode.RESOURCE_ALREADY_EXISTS,
-                    "Email already exists",
-                    ErrorSeverity.MEDIUM
+                    "An account with this email already exists. Sign in instead, or reset your password.",
+                    ErrorSeverity.MEDIUM,
+                    { issues: [{ path: "email", message: "This email already has an account" }] }
                 ));
+            }
+            for (const [path, number] of [["phoneNumber", phone], ["whatsappNumber", whatsapp]] as const) {
+                if (number && await userRepository.findByPhone(number)) {
+                    return next(errorResponseMessage.createError(
+                        ErrorResponseCode.RESOURCE_ALREADY_EXISTS,
+                        "An account with this phone number already exists. Sign in instead, or contact support if it isn't yours.",
+                        ErrorSeverity.MEDIUM,
+                        { issues: [{ path, message: "This number already has an account" }] }
+                    ));
+                }
             }
 
             // Hash password

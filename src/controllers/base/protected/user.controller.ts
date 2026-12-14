@@ -24,6 +24,7 @@ import logger from "../../../utils/logger.utils";
 import adminUsersService from "../../../services/admin-users.service";
 import userRepository from "../../../repositories/user.repository";
 import { cleanCurrencyList } from "../../../common/operations";
+import tierUpgradeService from "../../../services/tier-upgrade.service";
 
 /**
  * Controller handling authentication-related operations
@@ -90,6 +91,7 @@ class UserController extends BaseController {
         this.router.post("/:id/action-code", RoleMiddleware.isStaff, this.requestActionCode.bind(this));
         // Take money out of a user's naira wallet (with a reason and the emailed code)
         this.router.post("/:id/debit", RoleMiddleware.can("users.debit"), this.debitUser.bind(this));
+        this.router.post("/:id/credit", RoleMiddleware.can("users.credit"), this.creditUser.bind(this));
         // Delete a customer for good (super admins only, with the emailed code)
         this.router.delete("/:id", RoleMiddleware.isAdmin, this.deleteUser.bind(this));
         // Large-payout approvals for one user: exempt, or their own limit (super admins: platform controls)
@@ -253,8 +255,21 @@ class UserController extends BaseController {
                 users: can("users.directory") ? visible : [],
                 summary: {
                     signedUp: cleanUsers.length,
+                    // People, not accounts: repeat sign-ups (same phone, or same name and date of birth) count once
+                    uniqueSignups: (() => {
+                        const ids: string[] = cleanUsers.map((u: any) => u.id);
+                        const parent = new Map<string, string>(ids.map((id) => [id, id]));
+                        const root = (id: string): string => { let r = id; while (parent.get(r) !== r) r = parent.get(r)!; parent.set(id, r); return r; };
+                        for (const id of ids) for (const other of duplicates.get(id) ?? []) {
+                            const otherId = other.userId;
+                            if (otherId && parent.has(otherId)) parent.set(root(id), root(otherId));
+                        }
+                        return new Set(ids.map(root)).size;
+                    })(),
                     identityVerified: cleanUsers.filter((u: any) => (u.tier ?? 0) >= 1 || u.isKYCDone).length,
-                    awaitingUpgradeReview: [...kyc.values()].filter((k) => k.status === "submitted" || k.status === "under_review").length,
+                    // KYB applications in review plus individuals' tier requests
+                    awaitingUpgradeReview: [...kyc.values()].filter((k) => k.status === "submitted" || k.status === "under_review").length
+                        + await tierUpgradeService.pendingCount().catch(() => 0),
                     ...(can("users.stats") ? { heldNgn } : {}),
                 },
             })
@@ -391,11 +406,14 @@ class UserController extends BaseController {
     private async requestActionCode(req: Request, res: Response, next: NextFunction) {
         try {
             const action = String(req.body?.action || "") as AdminAction;
-            if (action !== "delete_user" && action !== "reset_verification" && action !== "debit_balance") {
+            if (action !== "delete_user" && action !== "reset_verification" && action !== "debit_balance" && action !== "credit_balance") {
                 return next(errorResponseMessage.createError(400, "Unknown action", ErrorSeverity.LOW));
             }
             const access = await accessOf(res);
-            const ok = action === "delete_user" ? access.superAdmin : action === "debit_balance" ? hasPermission(access, "users.debit") : hasPermission(access, "users.identity");
+            const ok = action === "delete_user" ? access.superAdmin
+                : action === "debit_balance" ? hasPermission(access, "users.debit")
+                : action === "credit_balance" ? hasPermission(access, "users.credit")
+                : hasPermission(access, "users.identity");
             if (!ok) return next(errorResponseMessage.createError(403, action === "delete_user" ? "Only a super admin can delete a user" : "You don't have permission to perform this action", ErrorSeverity.HIGH));
             const target = await this.userService.findById(req.params.id);
             if (!target) return next(errorResponseMessage.resourceNotFound("User"));
@@ -410,6 +428,17 @@ class UserController extends BaseController {
             if (!isUuid(req.params.id)) return next(errorResponseMessage.resourceNotFound("User"));
             await adminActionCodesService.consume(res.locals.user.id, "debit_balance", req.params.id, req.body?.challengeId, req.body?.code);
             this.sendSuccess(res, await ledgerService.adminDebit({ userId: req.params.id, amount: Number(req.body?.amount), reason: String(req.body?.reason ?? ""), adminId: res.locals.user.id }));
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    private async creditUser(req: Request, res: Response, next: NextFunction) {
+        try {
+            if (!isUuid(req.params.id)) return next(errorResponseMessage.resourceNotFound("User"));
+            await adminActionCodesService.consume(res.locals.user.id, "credit_balance", req.params.id, req.body?.challengeId, req.body?.code);
+            // Logged with the admin's other changes (admin activity)
+            this.sendSuccess(res, await ledgerService.adminCredit({ userId: req.params.id, amount: Number(req.body?.amount), reason: String(req.body?.reason ?? ""), payerReference: req.body?.payerReference ? String(req.body.payerReference) : undefined, adminId: res.locals.user.id }));
         } catch (error) {
             next(error);
         }

@@ -7,7 +7,7 @@ import fincraService from "./fincra.service";
 import platformSettingsService from "./platform-settings.service";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
 import { TRANSACTION_STATUS } from "../common/constant";
-import { LIMIT_DAY_UTC_OFFSET_HOURS, TIER_NAME, USER_TIER, UserTier, isUserTier } from "../common/tier.constants";
+import { LIMIT_DAY_UTC_OFFSET_HOURS, TIER_NAME, USER_TIER, UserTier, isUserTier, tierLabel } from "../common/tier.constants";
 import { IDENTITY_REQUIRED_CODE } from "../common/identity.constants";
 import logger from "../utils/logger.utils";
 
@@ -206,7 +206,7 @@ class TransactionLimitService {
         };
         const message = result.reason === "unvalued"
             ? "We couldn't confirm this transaction's value against your daily limit right now. Please try again shortly."
-            : `This transaction (about ${formatNgn(result.ngnValue!)}) is over your Tier ${result.tier} daily limit of ${formatNgn(result.limitNgn!)}. `
+            : `This transaction (about ${formatNgn(result.ngnValue!)}) is over your ${tierLabel(result.tier)} daily limit of ${formatNgn(result.limitNgn!)}. `
                 + (result.remainingNgn! > 0 ? `You have ${formatNgn(result.remainingNgn!)} left today. ` : "You've used today's limit. ")
                 + "Upgrade your tier to transact more.";
         throw errorResponseMessage.createError(403, message, ErrorSeverity.LOW, details);

@@ -1,7 +1,9 @@
 import { Request, Response, NextFunction } from "express";
 import crypto from "crypto";
 import BaseController from "../../base-controller";
-import RoleMiddleware from "../../../../middlewares/role.middleware";
+import RoleMiddleware, { accessOf } from "../../../../middlewares/role.middleware";
+import treasuryMovesService, { type SavedTarget } from "../../../../services/treasury-moves.service";
+import { applySavedDestination } from "../../../../services/treasury-destinations.service";
 import fincraService, { FincraError } from "../../../../services/fincra.service";
 import spotflowService, { SpotflowError } from "../../../../services/spotflow.service";
 import yellowCardService from "../../../../services/yellowcard.service";
@@ -53,7 +55,10 @@ class AdminProviderAccountsController extends BaseController {
             this.summaryCache = { at: Date.now(), value };
             return value;
         }));
-        this.router.use(RoleMiddleware.can("profit_balances"));
+        // Reading: Liquidity Flow (and Positions & Revenue). Moving money: "Move money" only.
+        this.router.use(RoleMiddleware.can("treasury.moves", "profit_balances"));
+        this.router.post(/.*/, RoleMiddleware.can("treasury.move_money"));
+        this.router.put(/.*/, RoleMiddleware.can("treasury.move_money"));
 
         // ─── Fincra ───
         this.router.get("/fincra/balances", this.handle(async () => ({ balances: await fincraService.getBalances() })));
@@ -82,7 +87,7 @@ class AdminProviderAccountsController extends BaseController {
             const quote = await fincraService.quote({ sourceCurrency: source, destinationCurrency: destination, amount: amountOf(req.query.amount), action: "send", transactionType: "conversion", paymentDestination: "fliqpay_wallet" } as any);
             return { rate: Number(quote?.rate) || 0, convertedAmount: Number(quote?.destinationAmount ?? quote?.amountToReceive) || 0 };
         }));
-        this.router.post("/fincra/convert", this.handle(async (req) => {
+        this.router.post("/fincra/convert", this.handle(async (req, res) => {
             const source = fincraCurrency(req.body?.source);
             const destination = fincraCurrency(req.body?.destination);
             if (source === destination) throw bad("Pick two different currencies");
@@ -90,9 +95,14 @@ class AdminProviderAccountsController extends BaseController {
             const amount = amountOf(req.body?.amount);
             const conversion = await fincraService.convert({ sourceCurrency: source, destinationCurrency: destination, amount, customerReference: ref("FCADM-CNV") });
             this.logger.warn("Fincra: wallets converted by an admin", { source, destination, amount, reference: conversion?.reference });
+            await treasuryMovesService.recordTransfer({
+                provider: "fincra", kind: "convert", amount, currency: source, toCurrency: destination,
+                toAmount: Number((conversion as any)?.destinationAmount ?? (conversion as any)?.convertedAmount) || undefined,
+                providerReference: (conversion as any)?.reference, status: (conversion as any)?.status, by: res.locals.user?.id,
+            });
             return { conversion };
         }));
-        this.router.post("/fincra/withdraw", this.handle(async (req) => {
+        this.router.post("/fincra/withdraw", this.handle(async (req, res) => {
             const amount = amountOf(req.body?.amount, 100);
             const bank = String(req.body?.bank ?? "").trim();
             const accountNumber = String(req.body?.accountNumber ?? "").replace(/\D/g, "");
@@ -111,6 +121,10 @@ class AdminProviderAccountsController extends BaseController {
                 beneficiary: { ...nameParts(accountName), accountHolderName: accountName, accountNumber, bankCode: bank, country: "NG" },
             });
             this.logger.warn("Fincra: naira withdrawn by an admin", { amount, bank, accountNumber: `••••${accountNumber.slice(-4)}`, reference: payout?.customerReference });
+            await treasuryMovesService.recordTransfer({
+                provider: "fincra", kind: "withdraw", amount, currency: "NGN", destination: `${accountName} ••••${accountNumber.slice(-4)}`,
+                providerReference: payout?.customerReference ?? payout?.reference, status: payout?.status, by: res.locals.user?.id,
+            });
             return { payout };
         }));
 
@@ -132,7 +146,7 @@ class AdminProviderAccountsController extends BaseController {
         // Customers' Ghana account numbers: each one's own balance, and the total
         this.router.get("/spotflow/sub-accounts", this.handle(async () => this.subAccounts()));
         this.router.get("/spotflow/history", this.handle(async (req) => spotflowService.listPayments(pageOf(req.query.page) - 1, 20)));
-        this.router.post("/spotflow/withdraw", this.handle(async (req) => {
+        this.router.post("/spotflow/withdraw", this.handle(async (req, res) => {
             const currency = spotflowCurrency(req.body?.currency);
             const amount = amountOf(req.body?.amount, currency === "NGN" ? 100 : 1);
             const bank = String(req.body?.bank ?? "").trim();
@@ -144,6 +158,10 @@ class AdminProviderAccountsController extends BaseController {
             if (req.body?.confirm !== true) throw bad("Confirm the withdrawal");
             const transfer = await spotflowService.transfer({ reference: crypto.randomUUID(), currency, amount, bankCode: bank, accountNumber, accountName, narration: "Withdrawal" });
             this.logger.warn("Spotflow: balance withdrawn by an admin", { currency, amount, bank, accountNumber: `••••${accountNumber.slice(-4)}`, reference: transfer?.reference });
+            await treasuryMovesService.recordTransfer({
+                provider: "spotflow", kind: "withdraw", amount, currency, destination: `${accountName} ••••${accountNumber.slice(-4)}`,
+                providerReference: (transfer as any)?.reference, status: (transfer as any)?.status, by: res.locals.user?.id,
+            });
             return { transfer };
         }));
 
@@ -165,10 +183,11 @@ class AdminProviderAccountsController extends BaseController {
             return { addresses: t.topUpAddresses, withdrawAddresses: t.withdrawAddresses ?? [], registrationNumber: t.registrationNumber ?? "" };
         }));
         // The whitelisted wallets (YellowCard has no API listing them) and our registration number
+        // Saved destinations: a super admin's change applies now; anyone else's waits for one
         this.router.put("/yellowcard/withdraw-addresses", this.handle(async (req, res) => {
-            await platformSettingsService.updateSettings({ operations: { treasury: { withdrawAddresses: req.body?.addresses, ...(req.body?.registrationNumber !== undefined ? { registrationNumber: req.body.registrationNumber } : {}) } } } as any, res.locals.user?.id);
-            const t = (await platformSettingsService.getOperations()).treasury;
-            return { withdrawAddresses: t.withdrawAddresses ?? [], registrationNumber: t.registrationNumber ?? "" };
+            const value = { addresses: req.body?.addresses, ...(req.body?.registrationNumber !== undefined ? { registrationNumber: req.body.registrationNumber } : {}) };
+            const saved = await this.saveDestination(res, "yc_withdraw_addresses", value, req.body?.reason);
+            return { withdrawAddresses: saved.withdrawAddresses, registrationNumber: saved.registrationNumber, ...(saved.request ? { request: saved.request } : {}) };
         }));
         // Withdraw our USD balance as USDT/USDC to one of the whitelisted wallets
         this.router.post("/yellowcard/withdraw", this.handle(async (req, res) => {
@@ -182,13 +201,27 @@ class AdminProviderAccountsController extends BaseController {
             const sequenceId = ref("YCADM-WD");
             const send = await yellowCardService.sendCrypto({ amount, coin: to.coin, network: to.network, address: to.address, sequenceId, companyName: config.COMPANY_LEGAL_NAME, registrationNumber: t.registrationNumber });
             this.logger.warn("YellowCard: USD balance withdrawn by an admin", { amount, coin: to.coin, network: to.network, address: `…${to.address.slice(-6)}`, sequenceId, admin: res.locals.user?.id, id: (send as any)?.id, status: (send as any)?.status });
+            await treasuryMovesService.recordTransfer({
+                provider: "yellowcard", kind: "crypto_send", amount, currency: "USD", toCurrency: to.coin,
+                destination: `${to.coin} on ${to.network} …${to.address.slice(-6)}`, providerReference: (send as any)?.id ?? sequenceId, status: (send as any)?.status, by: res.locals.user?.id,
+            });
             return { send };
         }));
         this.router.get("/yellowcard/withdraw/:id", this.handle(async (req) => ({ send: await yellowCardService.getCryptoSend(String(req.params.id)) })));
         this.router.put("/yellowcard/addresses", this.handle(async (req, res) => {
-            const updated = await platformSettingsService.updateSettings({ operations: { treasury: { topUpAddresses: req.body?.addresses } } } as any, res.locals.user?.id);
-            return { addresses: (updated as any)?.operations?.treasury?.topUpAddresses ?? (await platformSettingsService.getOperations()).treasury.topUpAddresses };
+            const saved = await this.saveDestination(res, "yc_topup_addresses", { addresses: req.body?.addresses }, req.body?.reason);
+            return { addresses: saved.addresses, ...(saved.request ? { request: saved.request } : {}) };
         }));
+    }
+
+    /** A super admin's change applies now; anyone else's is checked by the same rules later, when approved */
+    private async saveDestination(res: Response, target: SavedTarget, value: unknown, reason: unknown) {
+        const access = await accessOf(res);
+        const by = res.locals.user.id as string;
+        if (access.superAdmin) return { ...(await applySavedDestination(target, value, by)), request: null };
+        const request = await treasuryMovesService.requestSavedDestination(target, value, String(reason ?? "").trim() || "Change saved destinations", { id: by, superAdmin: false });
+        const t = (await platformSettingsService.getOperations()).treasury;
+        return { payoutBank: t.payoutBank ?? null, withdrawAddresses: t.withdrawAddresses ?? [], registrationNumber: t.registrationNumber ?? "", addresses: t.topUpAddresses, request };
     }
 
     /** Each customer Ghana account's own balance at Spotflow, and the total */
