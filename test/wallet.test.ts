@@ -227,6 +227,35 @@ describe("WalletService", () => {
             expect(fincra.createVirtualAccount.mock.calls.length).toBe(calls);
         });
 
+        it("opens the account with the name the user says is on their BVN, and makes it their account name", async () => {
+            // Smile ID gave no name; the profile says "Daniel Leon" but the BVN is KOKOU DANIEL LEON
+            const user = await createUser({ firstName: "Daniel", lastName: "Leon" } as any);
+            await userRepository.updateIdentity(user.id, { bvnEnc: encryptIdentity("22212345678"), status: "verified" } as any);
+            fincra.createVirtualAccount.mockImplementation(async (input: any) => {
+                if (input.firstName === "Kokou" && input.lastName === "Leon") return { _id: "65f0a1b2c3d4e5f6a7b8c9f1", status: "approved", accountInformation: { accountNumber: "9012345623", bankName: "Moniepoint", accountName: "KOKOU LEON" } };
+                throw new FincraError("BVN doesn't match the provided name", 422);
+            });
+            const wallet = await walletRepository.findByUserAndCurrency(user.id, "NGN");
+
+            await expect(walletService.provisionDVA(wallet!.id, { id: user.id })).rejects.toMatchObject({ response_code: 422, details: { code: "DVA_NAME_MISMATCH" } });
+            // A wrong typed name is refused with a plain message, and the next one is tried at once
+            await expect(walletService.provisionDVA(wallet!.id, { id: user.id }, { nameOnBvn: "Daniel  Leon" })).rejects.toMatchObject({ response_code: 422 });
+            const opened = await walletService.provisionDVA(wallet!.id, { id: user.id }, { nameOnBvn: "Kokou Daniel Leon" });
+            expect(opened).toMatchObject({ isDVAProvisioned: true, dvaAccountNumber: "9012345623" });
+            expect(await userRepository.findById(user.id)).toMatchObject({ firstName: "Kokou", lastName: "Leon" });
+        });
+
+        it("limits typed names to a few a day", async () => {
+            const user = await createUser({ firstName: "Daniel", lastName: "Leon" } as any);
+            await userRepository.updateIdentity(user.id, { bvnEnc: encryptIdentity("22212345678"), status: "verified" } as any);
+            fincra.createVirtualAccount.mockRejectedValue(new FincraError("BVN doesn't match the provided name", 422));
+            const wallet = await walletRepository.findByUserAndCurrency(user.id, "NGN");
+            for (const name of ["Ab Cd", "Ef Gh", "Ij Kl", "Mn Op", "Qr St"]) {
+                await expect(walletService.provisionDVA(wallet!.id, { id: user.id }, { nameOnBvn: name })).rejects.toMatchObject({ response_code: 422 });
+            }
+            await expect(walletService.provisionDVA(wallet!.id, { id: user.id }, { nameOnBvn: "Uv Wx" })).rejects.toMatchObject({ response_code: 429 });
+        });
+
         it("asks unverified users to verify first", async () => {
             const user = await createUser({ identityStatus: "unverified" } as any);
             const wallet = await walletRepository.findByUserAndCurrency(user.id, "NGN");

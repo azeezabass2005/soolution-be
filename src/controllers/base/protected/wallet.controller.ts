@@ -276,7 +276,12 @@ class WalletController extends BaseController {
                 return this.sendSuccess(res, { wallet, message: "Account already provisioned" });
             }
 
-            wallet = await this.walletService.provisionDVA(wallet.id, user);
+            // Optional: the user's name exactly as on their BVN, when their account name didn't match
+            const raw = typeof req.body?.nameOnBvn === "string" ? req.body.nameOnBvn.trim() : "";
+            if (raw && (raw.length > 120 || !/^[\p{L}][\p{L}\s'.-]*$/u.test(raw))) {
+                return next(errorResponseMessage.createError(400, "Use letters only for the name on your BVN.", ErrorSeverity.LOW));
+            }
+            wallet = await this.walletService.provisionDVA(wallet.id, user, { nameOnBvn: raw || undefined });
             return this.sendSuccess(res, { wallet, message: "Account set up successfully" });
         } catch (error: any) {
             logger.error("Virtual account provisioning failed", { error: error?.message || error, status: error?.status });

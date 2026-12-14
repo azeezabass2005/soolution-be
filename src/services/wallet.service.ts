@@ -127,12 +127,27 @@ const isNameMismatch = (error: unknown) =>
 /** After every name was refused, wait this long before asking Fincra again (unless the names change) */
 const NAME_RETRY_MS = 15 * 60_000;
 
-const nameMismatchError = () => errorResponseMessage.createError(
+const nameMismatchError = (typed = false) => errorResponseMessage.createError(
     422,
-    "We couldn't open your account number because the name on your BVN didn't match. Please contact support and we'll sort it out.",
+    typed
+        ? "That name doesn't match your BVN either. Enter it exactly as your bank has it, including any middle name, or contact support."
+        : "We couldn't open your account number because your account name doesn't match the name on your BVN. Enter your name exactly as it is on your BVN to try again.",
     ErrorSeverity.MEDIUM,
     { code: "DVA_NAME_MISMATCH" }
 );
+
+/** Names typed by the user ("as on my BVN"): a few tries a day per wallet, since each one is a Fincra check */
+const TYPED_NAME_TRIES = 5;
+const typedNameTries = new Map<string, { count: number; since: number }>();
+const useTypedNameTry = (walletId: string) => {
+    const now = Date.now();
+    const entry = typedNameTries.get(walletId);
+    const current = entry && now - entry.since < 24 * 60 * 60_000 ? entry : { count: 0, since: now };
+    if (current.count >= TYPED_NAME_TRIES) {
+        throw errorResponseMessage.createError(429, "You've tried several names today. Please contact support and we'll open your account number for you.", ErrorSeverity.LOW, { code: "DVA_NAME_TRIES" });
+    }
+    typedNameTries.set(walletId, { count: current.count + 1, since: current.since });
+};
 
 /** Wallets whose every name was just refused by Fincra, and which names were tried (shared by every WalletService) */
 const nameRefusals = new Map<string, { key: string; at: number }>();
@@ -251,7 +266,8 @@ class WalletService {
      * twice can't open two accounts; an account Fincra is still reviewing is
      * re-checked instead.
      */
-    async provisionDVA(walletId: string, owner: DvaOwner): Promise<Wallet> {
+    async provisionDVA(walletId: string, owner: DvaOwner, options: { nameOnBvn?: string } = {}): Promise<Wallet> {
+        const typed = options.nameOnBvn?.trim().replace(/\s+/g, " ") || undefined;
         let wallet = await walletRepository.findById(walletId);
         if (!wallet) throw errorResponseMessage.resourceNotFound("Wallet");
         if (wallet.isDVAProvisioned) return wallet;
@@ -270,7 +286,11 @@ class WalletService {
         // Requested before: see whether Fincra has approved it
         let retry = false;
         if (wallet.dvaProvider === FINCRA && wallet.dvaExternalId) {
-            if (wallet.dvaStatus === "declined") {
+            if (wallet.dvaStatus === "declined" && typed) {
+                // A name the user typed: ask again with it
+                wallet = (await walletRepository.update(wallet.id, { dvaProvider: null, dvaExternalId: null, dvaStatus: null })) ?? wallet;
+                retry = true;
+            } else if (wallet.dvaStatus === "declined") {
                 // Most declines are the name not matching the BVN (a middle name typed as the
                 // last name). If it wasn't asked for with the BVN's own name, ask once more with it.
                 const tried = wallet.dvaNameSource === "bvn" || wallet.dvaNameSource === "no_bvn_name";
@@ -301,15 +321,23 @@ class WalletService {
         // name typed at sign-up. Not again for a while after every one was refused.
         const parts = await bvnName(user);
         const fresh = (await userRepository.findById(user.id)) ?? user;
-        const candidates = accountNameCandidates({
+        // The name the user says is on their BVN comes first (Fincra checks it against the BVN, so it can't be anyone else's)
+        if (typed) useTypedNameTry(wallet.id);
+        const typedCandidates = typed
+            ? accountNameCandidates({ fullNames: [typed] }).map((c) => ({ ...c, source: "user" as const }))
+            : [];
+        const candidates = typed ? typedCandidates : accountNameCandidates({
             bvn: parts,
             fullNames: [fresh.identity?.verifiedName],
             profile: { firstName: fresh.firstName, lastName: fresh.lastName },
         });
+        if (typed && !candidates.length) {
+            throw errorResponseMessage.createError(400, "Enter at least your first name and surname, as they are on your BVN.", ErrorSeverity.LOW);
+        }
         const triedKey = candidates.map((c) => `${c.firstName}|${c.lastName}`).join(";");
         const refused = nameRefusals.get(wallet.id);
         if (refused && refused.key === triedKey && Date.now() - refused.at < NAME_RETRY_MS) {
-            throw nameMismatchError();
+            throw nameMismatchError(!!typed);
         }
         const bvn = decryptIdentity(bvnEnc);
         // Moniepoint (FINCRA_VA_CHANNEL) by default. If Fincra refuses that bank (for a reason
@@ -335,7 +363,7 @@ class WalletService {
                     email: user.email,
                     bvn,
                     // A new reference for each request: Fincra refuses a reused one
-                    merchantReference: `sp-va-${wallet.id}${retry ? "-bvn" : ""}${i ? `-n${i}` : ""}`,
+                    merchantReference: `sp-va-${wallet.id}${typed ? `-u${Date.now().toString(36)}` : retry ? "-bvn" : ""}${i ? `-n${i}` : ""}`,
                 });
                 name = candidate;
                 break;
@@ -346,8 +374,8 @@ class WalletService {
         }
         if (!name) {
             nameRefusals.set(wallet.id, { key: triedKey, at: Date.now() });
-            logger.warn("No name we have matched the BVN at Fincra", { walletId, userId: user.id, tried: candidates.length, sources: candidates.map((c) => c.source) });
-            throw nameMismatchError();
+            logger.warn("No name we have matched the BVN at Fincra", { walletId, userId: user.id, tried: candidates.length, sources: candidates.map((c) => c.source), typed: !!typed });
+            throw nameMismatchError(!!typed);
         }
         nameRefusals.delete(wallet.id);
         // A name from the BVN that Fincra accepted is the BVN's first and last name: keep it,

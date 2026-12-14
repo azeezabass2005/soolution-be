@@ -23,7 +23,7 @@ export const accountNameFor = (user: { firstName?: string | null; lastName?: str
     return { firstName: (user.firstName || "").trim(), lastName: (user.lastName || "").trim(), source: "profile" as const };
 };
 
-export type AccountNameSource = "bvn" | "bvn_full" | "profile";
+export type AccountNameSource = "bvn" | "bvn_full" | "profile" | "user";
 export type AccountNameCandidate = { firstName: string; lastName: string; source: AccountNameSource };
 
 /**
