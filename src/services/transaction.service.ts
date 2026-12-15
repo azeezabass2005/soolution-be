@@ -16,6 +16,7 @@ import {FileUploadFactory} from "./file-upload.factory";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
 import {DETAIL_TYPE, REROUTED_REASON, TRANSACTION_STATUS} from "../common/constant";
 import type { Provider } from "../common/provider-routes";
+import { supports as supportsRoute } from "../common/provider-routes";
 import RateUtils from "../utils/rate.utils";
 import BankAccountDetailsService from "./bank-account-details.service";
 import NotificationService from "../utils/notification.utils";
@@ -2963,6 +2964,224 @@ class TransactionService {
         }
     };
 
+    /**
+     * Receive KES (more later) through Spotflow's hosted checkout: the payer pays
+     * by mobile money (M-Pesa, Airtel) on its page. Spotflow doesn't exchange,
+     * so it's priced at the admin's own rate and fee (Pricing). Its webhook (or
+     * the status check) confirms it; the naira wallet is then credited.
+     */
+    public createSpotflowCollectionTransaction = async (
+        currency: string,
+        params: {
+            amount: number;
+            payer?: { name?: string; email?: string; phone?: string };
+            idempotencyKey?: string;
+            paymentLinkId?: string;
+            redirectUrl?: string;
+            topUp?: boolean;
+            reason?: string;
+            narration?: string;
+        },
+        userId: string,
+    ) => {
+        const cur = String(currency || '').toUpperCase();
+        if (!supportsRoute('spotflow', 'receive', cur)) throw errorResponseMessage.createError(400, `${cur} can't be received this way`, ErrorSeverity.LOW);
+        const purposeOf = paymentReasonOf(params, { required: false });
+        await currencyAccessService.assertRouteOn(userId, 'receive', cur, null);
+        await providerRoutesService.assertUses('spotflow', 'receive', cur, null);
+        const { idempotencyKey, paymentLinkId } = params;
+        const amount = Math.round(Number(params.amount) * 100) / 100;
+        if (!(amount > 0)) throw errorResponseMessage.payloadIncorrect("Amount must be a positive number");
+        if (!Number.isInteger(amount)) {
+            throw errorResponseMessage.createError(400, `${cur} payments here are in whole units. Enter an amount without decimals.`, ErrorSeverity.LOW);
+        }
+        try {
+            await providerRateService.assertWithinLimits('receive', cur, amount, null, 'spotflow');
+        } catch (err) {
+            if (err instanceof FincraLimitError) throw errorResponseMessage.createError(400, err.message, ErrorSeverity.LOW, { code: "TX_LIMIT" });
+            throw err;
+        }
+        let price: FincraPrice;
+        try {
+            price = await providerRateService.price('receive', cur, amount, null, 'spotflow');
+        } catch (err: any) {
+            logger.error("Spotflow receive price unavailable", { currency: cur, error: err?.message });
+            throw errorResponseMessage.createError(503, `We can't take ${cur} payments right now. Please try again later.`, ErrorSeverity.MEDIUM, { code: "RATE_UNAVAILABLE" });
+        }
+        const grossNgn = price.subtotalNgn;
+        const ngnAmount = price.totalNgn;
+        if (!(grossNgn > 0)) throw errorResponseMessage.createError(400, "We couldn't work out the NGN amount from the current rate. Please try again.", ErrorSeverity.HIGH);
+        if (!(ngnAmount > 0)) throw errorResponseMessage.createError(400, "Fee exceeds the converted amount. Please increase the amount.", ErrorSeverity.MEDIUM);
+
+        const { ngnValue: txNgnValue } = await transactionLimitService.assertAllowed(userId, [
+            { amount, currency: cur },
+            { amount: grossNgn, currency: 'NGN' },
+        ]);
+        if (idempotencyKey) {
+            const duplicate = await this.findDuplicate(idempotencyKey, userId);
+            if (duplicate) return duplicate;
+        }
+
+        const owner = await userRepository.findById(userId);
+        const reference = this.generateGhsReference();
+        // Spotflow verifies payments by a UUID reference
+        const providerReference = crypto.randomUUID();
+        const payerName = (params.payer?.name || (params.topUp ? `${owner?.firstName ?? ''} ${owner?.lastName ?? ''}` : '')).trim() || 'Customer';
+        const payerEmail = params.payer?.email || owner?.email;
+        if (!payerEmail) throw errorResponseMessage.payloadIncorrect("Enter the payer's email address");
+
+        const transaction = await transactionRepository.create({
+            reason: purposeOf.reason, narration: purposeOf.narration,
+            ngnValue: txNgnValue ?? undefined,
+            user: userId,
+            reference,
+            amount,
+            fromCurrency: cur,
+            currency: 'NGN',
+            detailType: DETAIL_TYPE.SPOTFLOW,
+            status: TRANSACTION_STATUS.PENDING,
+            initiatedAt: new Date(),
+            lockedRate: price.userRate,
+            lockedRateFromCurrency: cur,
+            lockedRateToCurrency: 'NGN',
+            lockedRateAt: new Date(),
+            ...(paymentLinkId ? { paymentLink: paymentLinkId, payer: params.payer } : {}),
+            ...(params.topUp ? { purpose: 'top_up' as const } : {}),
+        });
+        if (idempotencyKey) await this.idempotencyService.updateKeyWithTransaction(idempotencyKey, transaction.id);
+
+        const transactionDetails = await transactionDetailRepository.create({
+            transactionId: transaction.id,
+            type: DETAIL_TYPE.SPOTFLOW,
+            providerReference,
+            providerStatus: 'pending',
+            fromAmount: ngnAmount,
+            feeAmount: price.feeAmount,
+            feePercent: price.feePercent,
+            providerFeePercent: 0,
+            markupPercent: 0,
+            momoName: params.payer?.name,
+            institutionType: 'momo',
+        });
+
+        try {
+            const checkout = await spotflowService.initializePayment({
+                reference: providerReference,
+                currency: cur,
+                amount,
+                customer: { email: payerEmail, name: payerName, ...(params.payer?.phone ? { phoneNumber: params.payer.phone } : {}) },
+                ...(params.redirectUrl ? { callBackUrl: params.redirectUrl } : {}),
+                metadata: { reference, transactionId: transaction.id, productName: params.topUp ? 'Wallet top-up' : 'Payment' },
+            });
+            await transactionDetailRepository.updateByTransactionId(transaction.id, {
+                checkoutUrl: checkout.checkoutUrl,
+                providerId: checkout.paymentCode || providerReference,
+                providerStatus: 'initiated',
+                providerPayload: checkout as any,
+            });
+            await this.claimStatus(transaction, TRANSACTION_STATUS.PROCESSING as TransactionStatus);
+            logger.info("Spotflow checkout created", { transactionId: transaction.id, reference, currency: cur });
+            return {
+                ...transaction,
+                status: TRANSACTION_STATUS.PROCESSING,
+                details: { ...transactionDetails, checkoutUrl: checkout.checkoutUrl, providerStatus: 'initiated' },
+                checkoutUrl: checkout.checkoutUrl,
+            };
+        } catch (error: any) {
+            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date(), providerMessage: providerText(error?.spotflow, error) });
+            await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
+            logger.error("Spotflow checkout rejected", { transactionId: transaction.id, currency: cur, providerMessage: error?.message });
+            throw errorResponseMessage.createError(400, providerFailureMessage(error?.message || "Collection request failed", "receive"), ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED", transactionId: transaction.id });
+        }
+    };
+
+    /**
+     * A Spotflow checkout payment's outcome (from its webhook, or the status
+     * check): asks Spotflow for the payment by our reference and acts only on
+     * what it says. Paid in full → the naira wallet is credited once; failed →
+     * the receive is marked failed.
+     */
+    public handleSpotflowPayment = async (providerReference: string): Promise<{ outcome: 'credited' | 'failed' | 'ignored'; note?: string }> => {
+        if (!providerReference) return { outcome: 'ignored', note: 'no reference' };
+        const detail = await transactionDetailRepository.findByProviderReference(providerReference);
+        if (!detail || detail.type !== DETAIL_TYPE.SPOTFLOW || !detail.checkoutUrl) return { outcome: 'ignored', note: 'no checkout for this reference' };
+        const transaction = await transactionRepository.findById(detail.transactionId);
+        if (!transaction) return { outcome: 'ignored', note: 'transaction missing' };
+        if (transaction.status === TRANSACTION_STATUS.COMPLETED) return { outcome: 'ignored', note: 'already credited' };
+
+        const payment = await spotflowService.verifyPayment(providerReference);
+        if (!payment) return { outcome: 'ignored', note: 'not found at Spotflow yet' };
+        const status = String(payment.status || '').toLowerCase();
+        const payload = { ...((detail.providerPayload as any) || {}), verified: payment, checkedAt: new Date().toISOString() };
+        const currency = String(payment.currency || '').toUpperCase();
+        const paid = Number(payment.amount);
+
+        if (['failed', 'failure', 'cancelled', 'canceled', 'expired', 'abandoned', 'declined', 'reversed'].includes(status)) {
+            if (transaction.status === TRANSACTION_STATUS.FAILED) return { outcome: 'ignored', note: 'already failed' };
+            await this.claimStatus(transaction, TRANSACTION_STATUS.FAILED as TransactionStatus, { failedAt: new Date(), providerMessage: String(payment.providerMessage || status).slice(0, 300) });
+            await transactionDetailRepository.update(detail.id, { providerStatus: status, providerPayload: payload });
+            return { outcome: 'failed' };
+        }
+        if (status !== 'successful' && status !== 'success') {
+            await transactionDetailRepository.update(detail.id, { providerStatus: status || 'pending', providerPayload: payload });
+            return { outcome: 'ignored', note: `status ${status || 'unknown'}` };
+        }
+        if (currency !== String(transaction.fromCurrency).toUpperCase() || !(Math.abs(paid - transaction.amount) < 0.01)) {
+            logger.error("CRITICAL: Spotflow checkout paid a different amount; not credited, reconcile manually", { reference: transaction.reference, expected: transaction.amount, paid, currency });
+            await transactionDetailRepository.update(detail.id, { providerStatus: 'amount_mismatch', providerPayload: payload });
+            Promise.resolve().then(() => this.notificationService.notifyAdmins(config.ADMIN_EMAILS, {
+                title: 'Spotflow payment of the wrong amount',
+                type: 'reconciliation.alert',
+                permission: 'technical',
+                actionUrl: `${config.FRONTEND_URL}/dashboard/admin/reconciliation`,
+                message: `Transaction ${transaction.reference} expected ${transaction.fromCurrency} ${transaction.amount} but Spotflow reports ${currency} ${paid}. Nothing was credited; please reconcile it by hand.`,
+            } as any, config.ADMIN_PHONE_NUMBERS)).catch(() => undefined);
+            return { outcome: 'ignored', note: 'amount mismatch' };
+        }
+        if (transaction.status === TRANSACTION_STATUS.CANCELLED) {
+            logger.error("CRITICAL: Spotflow checkout paid after it was cancelled; not credited, reconcile manually", { reference: transaction.reference });
+            await transactionDetailRepository.update(detail.id, { providerStatus: 'paid_after_close', providerPayload: payload });
+            return { outcome: 'ignored', note: 'paid after close' };
+        }
+        // A checkout marked failed (e.g. expired) that was paid after all is still credited: the money arrived
+        const wallet = await this.walletService.getOrCreateWallet(transaction.user);
+        const credited = await withTransaction(async (tx) => {
+            if (!(await this.claimStatus(transaction, TRANSACTION_STATUS.COMPLETED as TransactionStatus, { completedAt: new Date() }, tx))) return false;
+            await this.creditWalletFromGhsCollection(transaction, detail, wallet.id, tx, {
+                cash: spotflowCashCode(String(transaction.fromCurrency).toUpperCase()),
+                source: JOURNAL_SOURCE.SPOTFLOW_COLLECT,
+                provider: WEBHOOK_PROVIDER.SPOTFLOW,
+            });
+            await transactionDetailRepository.update(detail.id, { providerStatus: 'successful', providerPayload: payload }, tx);
+            return true;
+        });
+        if (!credited) return { outcome: 'ignored', note: 'already credited' };
+        logger.info("Wallet credited from Spotflow checkout", { userId: transaction.user, transactionId: transaction.id, amount: transaction.amount, currency });
+        return { outcome: 'credited' };
+    };
+
+    /** Open Spotflow checkouts from the last two days, checked with Spotflow (the 5-minute sync) */
+    public syncSpotflowCheckouts = async (): Promise<{ checked: number; credited: number }> => {
+        if (!spotflowService.configured) return { checked: 0, credited: 0 };
+        const open = (await transactionRepository.listStale(DETAIL_TYPE.SPOTFLOW as DetailType, [TRANSACTION_STATUS.PENDING, TRANSACTION_STATUS.PROCESSING] as TransactionStatus[], new Date(), 200))
+            .filter((t) => String(t.fromCurrency).toUpperCase() !== 'GHS');
+        let credited = 0;
+        let checked = 0;
+        for (const t of open) {
+            checked++;
+            try {
+                // Asks Spotflow, and closes one nobody paid within two days
+                const before = t.status;
+                await this.pollGhsStatus(t.id);
+                const after = await transactionRepository.findById(t.id);
+                if (after?.status === TRANSACTION_STATUS.COMPLETED && before !== TRANSACTION_STATUS.COMPLETED) credited++;
+            } catch (error: any) {
+                logger.warn("Spotflow checkout check failed", { transactionId: t.id, error: error?.message });
+            }
+        }
+        return { checked, credited };
+    };
+
     // ───────────────────────── Backup provider ─────────────────────────
     //
     // When the route's main provider refuses a new payment outright (rejects
@@ -3053,6 +3272,16 @@ class TransactionService {
     private collectVia = (provider: Provider, currency: string, country: string | undefined, body: any, userId: string) => {
         if (provider === 'yellowcard') return this.createYellowCardCollectionTransaction({ ...body, fromCurrency: currency }, userId);
         if (provider === 'ogateway') return this.createOGatewayCollectionTransaction({ ...body, fromCurrency: currency }, userId);
+        if (provider === 'spotflow') return this.createSpotflowCollectionTransaction(currency, {
+            amount: Number(body.amount),
+            payer: body.payer,
+            paymentLinkId: body.paymentLinkId,
+            topUp: body.topUp,
+            redirectUrl: body.redirectUrl ?? (body.topUp ? `${config.FRONTEND_URL}/dashboard/user/wallet?topup=done` : undefined),
+            idempotencyKey: body.idempotencyKey,
+            reason: body.reason,
+            narration: body.narration,
+        }, userId);
         return this.createFincraCollectionTransaction(currency, {
             amount: Number(body.amount),
             country,
@@ -3312,7 +3541,11 @@ class TransactionService {
             }
         }
         // One-time accounts still waiting: their payment too, if the webhook didn't bring it
-        if (!providerAccountId) credited += (await this.syncOneTimeGhsAccounts()).credited;
+        if (!providerAccountId) {
+            credited += (await this.syncOneTimeGhsAccounts()).credited;
+            // And Spotflow's checkout payments (KES) still open
+            credited += (await this.syncSpotflowCheckouts().catch((error) => { logger.warn("Spotflow checkout sync failed", { error: error?.message }); return { credited: 0 }; })).credited;
+        }
         return { checked: accounts.length, credited };
     };
 
@@ -3323,7 +3556,9 @@ class TransactionService {
      */
     public syncOneTimeGhsAccounts = async (waiting?: Transaction[]): Promise<{ checked: number; credited: number }> => {
         if (!spotflowService.configured) return { checked: 0, credited: 0 };
-        const open = waiting ?? await transactionRepository.listStale(DETAIL_TYPE.SPOTFLOW as DetailType, [TRANSACTION_STATUS.PENDING, TRANSACTION_STATUS.PROCESSING] as TransactionStatus[], new Date(), 200);
+        // GHS only: Spotflow's KES checkouts have their own check (syncSpotflowCheckouts)
+        const open = (waiting ?? await transactionRepository.listStale(DETAIL_TYPE.SPOTFLOW as DetailType, [TRANSACTION_STATUS.PENDING, TRANSACTION_STATUS.PROCESSING] as TransactionStatus[], new Date(), 200))
+            .filter((t) => String(t.fromCurrency).toUpperCase() === 'GHS');
         let credited = 0;
         let checked = 0;
         for (const transaction of open) {
@@ -3555,7 +3790,8 @@ class TransactionService {
     /** One-time accounts nobody paid: closed once well past their expiry */
     public expireGhsAccountCollections = async () => {
         const cutoff = new Date(Date.now() - GHS_ACCOUNT_LIFETIME_MS - GHS_ACCOUNT_GRACE_MS);
-        const stale = await transactionRepository.listStale(DETAIL_TYPE.SPOTFLOW as DetailType, [TRANSACTION_STATUS.PENDING, TRANSACTION_STATUS.PROCESSING] as TransactionStatus[], cutoff, 200);
+        const stale = (await transactionRepository.listStale(DETAIL_TYPE.SPOTFLOW as DetailType, [TRANSACTION_STATUS.PENDING, TRANSACTION_STATUS.PROCESSING] as TransactionStatus[], cutoff, 200))
+            .filter((t) => String(t.fromCurrency).toUpperCase() === 'GHS');
         // One last look at Spotflow first: a payment whose webhook never arrived is credited, not closed
         if (stale.length) await this.syncOneTimeGhsAccounts(stale).catch((error) => logger.warn("One-time GHS accounts: last check before closing failed", { error: error?.message }));
         let closed = 0;
@@ -4240,8 +4476,19 @@ class TransactionService {
             return { transaction: view, providerStatus: view?.details?.providerStatus || String(view?.status || "unknown"), message };
         };
         if (!detail?.providerReference) return current("This transaction has no payment reference yet.");
-        // One-time GHS accounts: Spotflow's webhook is the only source; nothing to ask Fincra
-        if (transaction.detailType === DETAIL_TYPE.SPOTFLOW) return current();
+        // Spotflow's checkout (KES): ask Spotflow. One-time GHS accounts: its webhook and the sync
+        if (transaction.detailType === DETAIL_TYPE.SPOTFLOW) {
+            if (detail.checkoutUrl) {
+                await this.handleSpotflowPayment(detail.providerReference);
+                const fresh = await transactionRepository.findById(transactionId);
+                const ageMs = Date.now() - new Date(transaction.createdAt).getTime();
+                if (fresh && (fresh.status === TRANSACTION_STATUS.PENDING || fresh.status === TRANSACTION_STATUS.PROCESSING) && ageMs > 48 * 60 * 60 * 1000) {
+                    await this.claimStatus(fresh, TRANSACTION_STATUS.FAILED as TransactionStatus, { failedAt: new Date() });
+                    await transactionDetailRepository.update(detail.id, { providerStatus: 'expired' });
+                }
+            }
+            return current();
+        }
 
         if (detail.checkoutUrl || (detail.providerPayload as any)?.directCharge === true) {
             await this.handleFincraCheckout(detail.providerReference);

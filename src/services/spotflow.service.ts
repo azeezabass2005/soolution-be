@@ -262,6 +262,32 @@ class SpotflowService {
             one(await this.request("post", "/virtual-accounts/temporary", { body: { currency, accountName, amount, ...(expiresIn ? { expiresIn } : {}) } })));
     }
 
+    /**
+     * Its hosted checkout for a payment (KES: M-Pesa or Airtel on Spotflow's page).
+     * Amount in major units. https://docs.spotflow.one/api-reference/payments/initialize-collection
+     */
+    async initializePayment(input: {
+        reference: string; currency: string; amount: number;
+        customer: { email: string; name?: string; phoneNumber?: string };
+        callBackUrl?: string; expiresIn?: number; metadata?: Record<string, unknown>;
+    }): Promise<{ reference?: string; checkoutUrl: string; paymentCode?: string; status?: string; expiryTime?: string }> {
+        const data: any = await this.request("post", "/payments/initialize", { body: input });
+        const out = data?.data ?? data;
+        if (!out?.checkoutUrl) throw new SpotflowError("Spotflow returned no checkout page", 502, data);
+        return out;
+    }
+
+    /** A payment's status by our reference (verify before crediting) */
+    async verifyPayment(reference: string): Promise<{ reference?: string; status?: string; amount?: number; currency?: string; [k: string]: any } | null> {
+        try {
+            const data: any = await this.request("get", "/payments/verify", { params: { reference } });
+            return data?.data ?? data ?? null;
+        } catch (error) {
+            if (error instanceof SpotflowError && error.status === 404) return null;
+            throw error;
+        }
+    }
+
     private async once<T>(key: string, fn: () => Promise<T>): Promise<T> {
         if (this.creating.has(key)) throw new SpotflowError("The same account request is already in progress", 409);
         this.creating.add(key);

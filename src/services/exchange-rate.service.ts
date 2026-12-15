@@ -108,7 +108,7 @@ class ExchangeRateService {
     private async routedRate(currency: string, side: "buy" | "sell", country?: string): Promise<{ rate: number; source: string }> {
         const direction = side === "buy" ? "send" : "receive";
         const provider = await providerRoutesService.providerFor(direction, currency, country ?? null).catch(() => null);
-        if (provider === "ogateway" || (provider === "fincra" && currency !== "GHS")) {
+        if (provider === "ogateway" || provider === "spotflow" || (provider === "fincra" && currency !== "GHS")) {
             const price = await providerRateService.price(direction, currency, 1, country ?? null, provider);
             return { rate: price.userRate, source: provider };
         }

@@ -273,6 +273,8 @@ class WebhookController extends BaseController {
         try {
             let result: { outcome: string; note?: string } = { outcome: "ignored", note: `event ${event}` };
             if (event === "account_credit_successful") result = await this.transactionService.handleSpotflowCredit(data);
+            // A checkout payment (KES by mobile money): verified with Spotflow before anything is credited
+            if (event === "payment_successful" || event === "payment_failed") result = await this.transactionService.handleSpotflowPayment(String(data?.reference || ""));
             if (eventId) {
                 if (result.outcome === "ignored") await webhookEventService.markIgnored(eventId, result.note || "ignored");
                 else await webhookEventService.markProcessed(eventId);

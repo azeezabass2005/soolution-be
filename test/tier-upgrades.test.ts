@@ -79,6 +79,21 @@ describe("individual tiers and upgrade requests", () => {
         await expect(tierUpgradeService.revoke(user.id, "again", admin.id)).rejects.toBeTruthy();
     });
 
+    it("a revoked business upgrade takes away the business daily limit too", async () => {
+        const admin = await createUser({ role: ROLE_MAP.ADMIN } as any);
+        const user = await createUser();
+        await userRepository.setTier(user.id, 1, { reason: "BVN verified" });
+        await userRepository.setTier(user.id, 4, { reason: "KYB approved", by: admin.id });
+        // Like the old Tier 2 accounts the migration kept on ₦100m
+        await userRepository.update(user.id, { dailyLimitOverrideNgn: 100_000_000 } as any);
+        expect(await tierUpgradeService.revoke(user.id, "Not a business", admin.id)).toBe(1);
+        expect((await userRepository.findById(user.id))?.dailyLimitOverrideNgn ?? null).toBeNull();
+        // Moving up keeps a limit an admin set
+        await userRepository.update(user.id, { dailyLimitOverrideNgn: 7_000_000 } as any);
+        await userRepository.setTier(user.id, 2, { reason: "approved", by: admin.id });
+        expect((await userRepository.findById(user.id))?.dailyLimitOverrideNgn).toBe(7_000_000);
+    });
+
     it("migrates old tiers without anyone losing their limit", async () => {
         // Old meaning: 2 = Business (₦150m), 3 = Institution
         const individualOnTwo = await createUser({ tier: 2 } as any);

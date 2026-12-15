@@ -18,10 +18,14 @@ import logger from "../utils/logger.utils";
  * the admin app shows what preview() returns and never does the maths itself.
  */
 
-export type MoveFlow = "ghs_ngn" | "usd_ngn" | "ngn_usd" | "ngn_bank";
+export type MoveFlow = "ghs_ngn" | "kes_ngn" | "usd_ngn" | "ngn_usd" | "ngn_bank";
+/** Local currency at Spotflow → USDT → NGN (priced with usdtLocal and usdtNgn) */
+const isLocalFlow = (flow: string) => flow === "ghs_ngn" || flow === "kes_ngn";
 export type MovePurpose = "float" | "user_funds" | "mixed" | "own_money";
 export type MoveStatus = "recorded" | "awaiting_approval" | "processing" | "failed" | "rejected" | "voided";
-type Covers = "ghana_account_receives" | "yellowcard_receives" | "yellowcard_sends";
+type Covers = "ghana_account_receives" | "spotflow_kes_receives" | "yellowcard_receives" | "yellowcard_sends";
+/** Receives credited from Spotflow (no provider rate to price them by: the amount is in the local currency) */
+const isSpotflowCover = (kind: string) => kind === "ghana_account_receives" || kind === "spotflow_kes_receives";
 
 export interface FlowSpec {
     source: string;
@@ -35,6 +39,8 @@ export interface FlowSpec {
 
 export const FLOWS: Record<MoveFlow, FlowSpec> = {
     ghs_ngn: { source: "GHS", destination: "NGN", rates: ["usdtLocal", "usdtNgn"], covers: "ghana_account_receives", purposes: ["user_funds", "float", "mixed"] },
+    // KES received through Spotflow's checkout, moved out the same way
+    kes_ngn: { source: "KES", destination: "NGN", rates: ["usdtLocal", "usdtNgn"], covers: "spotflow_kes_receives", purposes: ["user_funds", "float", "mixed"] },
     usd_ngn: { source: "USD", destination: "NGN", rates: ["usdtNgn"], covers: "yellowcard_receives", purposes: ["user_funds", "float", "mixed"] },
     ngn_usd: { source: "NGN", destination: "USD", rates: ["usdtNgn"], covers: "yellowcard_sends", purposes: ["user_funds", "float", "mixed"] },
     ngn_bank: { source: "NGN", destination: "NGN", rates: [], covers: null, purposes: ["own_money"] },
@@ -163,7 +169,7 @@ export function computeMove(input: MoveInput, items: Coverable[]): MoveFigures {
     for (const rate of spec.rates) {
         const v = input[rate];
         const [min, max] = RATE_BOUNDS[rate];
-        const label = rate === "usdtNgn" ? "USDT ➔ Naira Rate (naira per USDT)" : "GHS ➔ USDT Rate (cedis per USDT)";
+        const label = rate === "usdtNgn" ? "USDT ➔ Naira Rate (naira per USDT)" : spec.source === "KES" ? "KES ➔ USDT Rate (shillings per USDT)" : "GHS ➔ USDT Rate (cedis per USDT)";
         if (!Number.isFinite(v) || v <= 0) errors.push({ field: rate, message: `Enter the rate: ${label}` });
         else if (v < min || v > max) errors.push({ field: rate, message: `That rate doesn't look right: ${label} is usually between ${min.toLocaleString()} and ${max.toLocaleString()}` });
     }
@@ -184,12 +190,12 @@ export function computeMove(input: MoveInput, items: Coverable[]): MoveFigures {
 
     const ratesOk = spec.rates.every((r) => Number.isFinite(input[r]) && input[r] > 0);
     const ngnPerUnit = !ratesOk || input.flow === "ngn_bank" ? null
-        : input.flow === "ghs_ngn" ? r6(input.usdtNgn / input.usdtLocal) : r6(input.usdtNgn);
+        : isLocalFlow(input.flow) ? r6(input.usdtNgn / input.usdtLocal) : r6(input.usdtNgn);
 
     const sent = input.amountSent, charges = Number.isFinite(input.chargesNgn) ? input.chargesNgn : 0;
     let expectedLanded: number | null = null;
     if (Number.isFinite(sent) && sent > 0 && (ratesOk || input.flow === "ngn_bank")) {
-        if (input.flow === "ghs_ngn") expectedLanded = r2((sent / input.usdtLocal) * input.usdtNgn - charges);
+        if (isLocalFlow(input.flow)) expectedLanded = r2((sent / input.usdtLocal) * input.usdtNgn - charges);
         else if (input.flow === "usd_ngn") expectedLanded = r2(sent * input.usdtNgn - charges);
         else if (input.flow === "ngn_usd") expectedLanded = r2((sent - charges) / input.usdtNgn);
         else expectedLanded = r2(sent - charges);
@@ -209,7 +215,7 @@ export function computeMove(input: MoveInput, items: Coverable[]): MoveFigures {
         ...item,
         // Its cost (send) or worth (receive) per unit on this move
         unitRateNgn: ngnPerUnit === null ? 0
-            : input.flow === "ghs_ngn" ? ngnPerUnit
+            : isLocalFlow(input.flow) ? ngnPerUnit
             : item.providerRate && item.usdRate ? r6((item.providerRate * ngnPerUnit) / item.usdRate) : 0,
     }));
     // The transactions' total is in cedis or USD: compared with what was sent (cedis, USD), or for
@@ -232,7 +238,7 @@ export function computeMove(input: MoveInput, items: Coverable[]): MoveFigures {
 const numberField = z.preprocess((v) => (v === "" || v === null || v === undefined ? undefined : typeof v === "string" ? Number(v.replace(/,/g, "")) : v), z.number().optional());
 
 const ZMove = z.object({
-    flow: z.enum(["ghs_ngn", "usd_ngn", "ngn_usd", "ngn_bank"], { errorMap: () => ({ message: "Pick the flow" }) }),
+    flow: z.enum(["ghs_ngn", "kes_ngn", "usd_ngn", "ngn_usd", "ngn_bank"], { errorMap: () => ({ message: "Pick the flow" }) }),
     purpose: z.enum(["float", "user_funds", "mixed", "own_money"], { errorMap: () => ({ message: "Pick whose money it is" }) }),
     floatAmount: numberField,
     occurredOn: z.string({ required_error: "Pick the day the money moved" }).trim(),
@@ -278,16 +284,16 @@ class TreasuryMovesService {
         const kind = spec.covers;
         const where = and(
             // Fincra ↔ YellowCard: successful or still going (paid, including those waiting for liquidity); Ghana accounts: credited
-            kind === "ghana_account_receives" ? eq(t.status, "completed" as any) : inArray(t.status, YC_COVERABLE_STATUSES as any),
+            isSpotflowCover(kind) ? eq(t.status, "completed" as any) : inArray(t.status, YC_COVERABLE_STATUSES as any),
             filter.currency && /^[A-Z]{3}$/.test(filter.currency) ? or(eq(t.currency, filter.currency), eq(t.fromCurrency, filter.currency)) : undefined,
             filter.country && /^[A-Z]{2}$/.test(filter.country) ? eq(d.country, filter.country) : undefined,
-            kind === "ghana_account_receives"
-                ? and(eq(t.detailType, "spotflow" as any), eq(t.fromCurrency, "GHS"), eq(t.currency, "NGN"))
+            isSpotflowCover(kind)
+                ? and(eq(t.detailType, "spotflow" as any), eq(t.fromCurrency, kind === "spotflow_kes_receives" ? "KES" : "GHS"), eq(t.currency, "NGN"))
                 : kind === "yellowcard_receives"
                     ? and(eq(t.detailType, "yellowcard" as any), eq(t.currency, "NGN"), ne(t.fromCurrency, "NGN"))
                     : and(eq(t.detailType, "yellowcard" as any), eq(t.fromCurrency, "NGN"), ne(t.currency, "NGN")),
             // YellowCard records only (not the bank-transfer kind the same detail type can carry)
-            kind === "ghana_account_receives" ? undefined : or(isNull(d.type), eq(d.type, "yellowcard" as any)),
+            isSpotflowCover(kind) ? undefined : or(isNull(d.type), eq(d.type, "yellowcard" as any)),
             filter.ids ? inArray(t.id, filter.ids) : undefined,
             filter.from && DAY.test(filter.from) ? gte(t.createdAt, new Date(`${filter.from}T00:00:00+01:00`)) : undefined,
             filter.to && DAY.test(filter.to) ? lte(t.createdAt, new Date(`${filter.to}T23:59:59.999+01:00`)) : undefined,
@@ -307,7 +313,7 @@ class TreasuryMovesService {
             .where(where)
             .orderBy(filter.newestFirst ? desc(t.createdAt) : asc(t.createdAt))
             .limit(filter.ids ? MAX_TRANSACTIONS * 2 : 1000);
-        const rateOf = kind === "ghana_account_receives" ? null : await usdRatesService.rateOf();
+        const rateOf = isSpotflowCover(kind) ? null : await usdRatesService.rateOf();
         const out: Coverable[] = [];
         for (const { t: row, providerRate, providerUsdRate, country, fromAmount } of rows) {
             const amount = Number(row.amount) || 0;
@@ -316,7 +322,7 @@ class TreasuryMovesService {
             // A send's user paid naira; a receive's payer paid the foreign amount
             const paidAmount = isSend ? r2(Number(fromAmount) || Number(row.ngnValue) || 0) : r2(amount);
             const shown = { status: String(row.status), fromCurrency: row.fromCurrency, toCurrency: row.currency, country: country ?? null, paidAmount };
-            if (kind === "ghana_account_receives") {
+            if (isSpotflowCover(kind)) {
                 out.push({ transactionId: row.id, reference: row.reference, at: row.createdAt, userId: String(row.user), kind: "receive", ...shown, amount, currency, providerRate: null, usdRate: null, usdRateEstimated: false, sourceAmount: r2(amount) });
                 continue;
             }

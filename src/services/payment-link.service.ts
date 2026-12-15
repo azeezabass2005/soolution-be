@@ -136,7 +136,7 @@ class PaymentLinkService {
         await featuresService.assertReceive((await userRepository.findById(userId)) ?? { id: userId }, data.currency);
         // YellowCard needs the owner's KYC details; Fincra's GHS checkout and OGateway don't
         const provider = await this.receiveProvider(data.currency, data.country);
-        const viaFincra = provider === "fincra";
+        const viaFincra = provider === "fincra" || provider === "spotflow";
         if (provider === "yellowcard") await identityService.assertTransferDetails(userId);
         // Fincra's checkout takes whole amounts (cedis, shillings, francs…)
         if (viaFincra && data.amount !== undefined && !Number.isInteger(data.amount)) {
@@ -289,13 +289,15 @@ class PaymentLinkService {
 
     /** Whether this currency's receives go through Fincra's checkout (GHS, or KES, XOF… when routed there) */
     private async viaFincra(currency: string, country?: string | null): Promise<boolean> {
-        return (await this.receiveProvider(currency, country)) === "fincra";
+        // Spotflow's checkout (KES) is paid the same way: on its page, whole units, mobile money
+        return ["fincra", "spotflow"].includes(await this.receiveProvider(currency, country));
     }
 
     /** The per-payment range for receiving a currency through Fincra or OGateway (YellowCard's apply when paying) */
     private async receiveLimits(provider: string, currency: string, country?: string | null) {
         if (provider === "fincra") return currency === "GHS" ? ghsRateService.limits("receive") : providerRateService.limits("receive", currency, ycCountryFor(currency, country) || null, "fincra");
         if (provider === "ogateway") return providerRateService.limits("receive", currency, null, "ogateway");
+        if (provider === "spotflow") return providerRateService.limits("receive", currency, null, "spotflow");
         return { min: 0, max: 0 };
     }
 
@@ -339,6 +341,8 @@ class PaymentLinkService {
      */
     private async payMethods(currency: string, linkCountry?: string | null): Promise<("momo" | "bank")[]> {
         const fallback: ("momo" | "bank")[] = PAYMENT_LINK_MOMO_ONLY.includes(currency) ? ["momo"] : ["momo", "bank"];
+        // Spotflow takes mobile money only
+        if ((await this.receiveProvider(currency, linkCountry)) === "spotflow") return ["momo"];
         if (!CURRENCY_COUNTRY[currency] || (await this.viaFincra(currency, linkCountry))) return fallback;
         // OGateway collects by mobile money only
         if ((await this.receiveProvider(currency, linkCountry)) === "ogateway") return ["momo"];
@@ -382,7 +386,7 @@ class PaymentLinkService {
             if (problem) throw badRequest(problem.replace("you can do in one transaction", "this link accepts in one payment"), { issues: [{ path: "amount", message: problem }] });
         }
         // Paying on the provider's page only works where the provider hosts it
-        const hosted = provider === "fincra" && link.currency !== "GHS";
+        const hosted = (provider === "fincra" && link.currency !== "GHS") || provider === "spotflow";
         if ((input.method === "checkout") !== hosted) {
             throw badRequest(hosted ? "Continue to the payment page to pay" : "Choose how you'll pay", { issues: [{ path: "method", message: "Choose how you'll pay" }] });
         }
@@ -444,9 +448,9 @@ class PaymentLinkService {
         } catch (error) {
             // A backup that needs the payer's wallet details can't take a payment made on a hosted page
             const backup = await this.transactionService.backupForRefusal(error, main, "receive", link.currency, ycCountryFor(link.currency, link.country));
-            if (!backup || (input.method === "checkout" && backup !== "fincra")) throw error;
+            if (!backup || (input.method === "checkout" && backup !== "fincra" && backup !== "spotflow")) throw error;
             await this.transactionService.hideRefused(error);
-            const hostedBackup = backup === "fincra" && link.currency !== "GHS";
+            const hostedBackup = (backup === "fincra" && link.currency !== "GHS") || backup === "spotflow";
             return this.collectWith(backup, link, owner, hostedBackup ? { ...input, method: "checkout" } : input, amount);
         }
     }
@@ -486,6 +490,16 @@ class PaymentLinkService {
                 },
                 paymentLinkId,
                 payer,
+                redirectUrl: `${config.FRONTEND_URL}/pay/${encodeURIComponent(link.slug)}`,
+            }, owner.id);
+        }
+
+        // Spotflow: its checkout page takes the payment (mobile money); the payer comes back here after
+        if (provider === "spotflow") {
+            return this.transactionService.createSpotflowCollectionTransaction(link.currency, {
+                amount,
+                payer: { ...payer, phone: intlPhone(input.momoNumber || payer.phone, link.currency, link.country) ?? undefined },
+                paymentLinkId,
                 redirectUrl: `${config.FRONTEND_URL}/pay/${encodeURIComponent(link.slug)}`,
             }, owner.id);
         }
@@ -533,7 +547,7 @@ class PaymentLinkService {
 
         if (!FINAL.includes(transaction.status as string)) {
             try {
-                if (transaction.detailType === DETAIL_TYPE.FINCRA) {
+                if (transaction.detailType === DETAIL_TYPE.FINCRA || transaction.detailType === DETAIL_TYPE.SPOTFLOW) {
                     await this.transactionService.pollGhsStatus(transaction.id);
                 } else if (transaction.detailType === DETAIL_TYPE.YELLOWCARD) {
                     await this.transactionService.pollYellowCardCollectionStatus(transaction.id);

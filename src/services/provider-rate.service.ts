@@ -1,13 +1,15 @@
 import fincraService from "./fincra.service";
 import ogatewayService from "./ogateway.service";
 import platformSettingsService, { type RateDirection } from "./platform-settings.service";
-import { NO_LIMITS, applyRateRule, limitProblem, rulesForAmount, type TxLimits } from "../common/pricing";
+import { NO_LIMITS, applyFeeRule, applyRateRule, limitProblem, rulesForAmount, type TxLimits } from "../common/pricing";
 import { pairFees } from "./ghs-rate.service";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Providers priced here (YellowCard has its own, through USD: yc-rate.service) */
-export type RatedProvider = "fincra" | "ogateway";
+export type RatedProvider = "fincra" | "ogateway" | "spotflow";
+
+export class ManualRateMissingError extends Error {}
 
 /** The pricing pair for a currency: sends NGN-KES, receives KES-NGN */
 export const fincraPair = (direction: RateDirection, currency: string) =>
@@ -61,12 +63,31 @@ class ProviderRateService {
     /** The provider's own NGN per unit, before our buffer */
     private async providerRate(provider: RatedProvider, direction: RateDirection, currency: string): Promise<number> {
         if (provider === "ogateway") return ogatewayService.ngnPerUnit(currency, direction);
+        if (provider === "spotflow") throw new ManualRateMissingError("priced by hand");
         // Fincra: GHS keeps its own rate call (both ways); the rest are priced per unit
         return currency === "GHS" ? fincraService.ngnPerGhs(direction) : fincraService.ngnPerUnit(currency, direction);
     }
 
+    /** Spotflow: the admin's own rate and fee (it doesn't exchange); limits still come from the pair's pricing */
+    private async manualPrice(direction: RateDirection, cur: string, amount: number, country?: string | null): Promise<FincraPrice> {
+        const set = (await platformSettingsService.getOperations()).spotflowRates?.[cur]?.[direction];
+        if (!set || !(set.rate > 0)) throw new ManualRateMissingError(`Spotflow's ${cur} ${direction} rate isn't set`);
+        const subtotalNgn = round2(amount * set.rate);
+        const fee = round2(Math.min(applyFeeRule(set.fee, subtotalNgn), subtotalNgn));
+        return {
+            direction, currency: cur, amount,
+            providerRate: set.rate, userRate: set.rate,
+            subtotalNgn, providerFee: 0, platformFee: fee, feeAmount: fee,
+            feeInFeeCurrency: fee, feeCurrency: "NGN",
+            feePercent: subtotalNgn > 0 ? Math.round((fee / subtotalNgn) * 100 * 10_000) / 10_000 : 0,
+            totalNgn: direction === "send" ? round2(subtotalNgn + fee) : round2(subtotalNgn - fee),
+            limits: (await this.rules(direction, cur, country, "spotflow"))?.limits ?? { ...NO_LIMITS },
+        };
+    }
+
     async price(direction: RateDirection, currency: string, amount: number, country?: string | null, provider: RatedProvider = "fincra"): Promise<FincraPrice> {
         const cur = currency.toUpperCase();
+        if (provider === "spotflow") return this.manualPrice(direction, cur, amount, country);
         const providerRate = await this.providerRate(provider, direction, cur);
         // The admin's band for this amount, if there is one (its fees, and its buffer when set)
         const rules = rulesForAmount(await this.rules(direction, cur, country, provider), amount);

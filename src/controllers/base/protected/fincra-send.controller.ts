@@ -57,7 +57,9 @@ class FincraSendController extends BaseController {
                     const asked = typeof req.query.country === "string" && /^[A-Za-z]{2}$/.test(req.query.country) ? req.query.country.toUpperCase() : null;
                     let price: Awaited<ReturnType<typeof providerRateService.price>>;
                     try {
-                        price = await providerRateService.price("receive", currency, amount, ycCountryFor(currency, asked) || null, "fincra");
+                        // Routed to Spotflow (KES): its checkout, at the admin's own rate and fee
+                        const routed = await providerRoutesService.providerFor("receive", currency, ycCountryFor(currency, asked) || null).catch(() => null);
+                        price = await providerRateService.price("receive", currency, amount, ycCountryFor(currency, asked) || null, routed === "spotflow" ? "spotflow" : "fincra");
                     } catch (error: any) {
                         logger.warn("Fincra receive quote failed", { currency, error: error?.message });
                         throw errorResponseMessage.createError(503, `We couldn't get the ${currency}→NGN rate right now. Please try again in a few minutes.`, ErrorSeverity.MEDIUM, { code: "RATE_UNAVAILABLE" });
@@ -135,8 +137,21 @@ class FincraSendController extends BaseController {
                 const body = req.body ?? {};
                 const currency = this.collectCurrencyOf(body.currency ?? body.fromCurrency);
                 await featuresService.assertReceive(user, currency);
-                await providerRoutesService.assertPrimary("fincra", "receive", currency, body.country);
                 const idempotencyKey = body.idempotencyKey || (req.headers["idempotency-key"] as string);
+                // Routed to Spotflow (KES): its checkout page instead (mobile money)
+                if ((await providerRoutesService.providerFor("receive", currency, body.country)) === "spotflow") {
+                    const transaction = await transactionLimitService.withUserLock(user.id, () => this.transactionService.createSpotflowCollectionTransaction(currency, {
+                        amount: Number(body.amount),
+                        ...(intlPhone(body.payFrom?.number, currency, body.country) ? { payer: { phone: intlPhone(body.payFrom?.number, currency, body.country)! } } : {}),
+                        topUp: true,
+                        redirectUrl: `${config.FRONTEND_URL}/dashboard/user/wallet?topup=done`,
+                        idempotencyKey,
+                        reason: body.reason,
+                        narration: body.narration,
+                    }, user.id));
+                    return this.sendSuccess(res, { transaction, message: "Continue on the payment page to pay." }, 201);
+                }
+                await providerRoutesService.assertPrimary("fincra", "receive", currency, body.country);
                 const transaction = await transactionLimitService.withUserLock(user.id, () => this.transactionService.createFincraCollectionTransaction(currency, {
                     amount: Number(body.amount),
                     country: typeof body.country === "string" ? body.country : undefined,

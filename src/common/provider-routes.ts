@@ -9,7 +9,7 @@ import { FINCRA_EXTRA_COLLECT_CURRENCIES, YC_CURRENCIES } from "./constant";
  *   { "send:KES": { main: "fincra", backup: "yellowcard" }, "receive:XOF-BF": { main: "yellowcard" } }
  */
 
-export const PROVIDERS = ["yellowcard", "fincra", "ogateway"] as const;
+export const PROVIDERS = ["yellowcard", "fincra", "ogateway", "spotflow"] as const;
 export type Provider = (typeof PROVIDERS)[number];
 export type Direction = "send" | "receive";
 
@@ -19,8 +19,8 @@ export type Direction = "send" | "receive";
  * non-super-admin staff never see partner names (provider-redaction), and a
  * code passes through untouched.
  */
-export const PROVIDER_CODE: Record<Provider, string> = { yellowcard: "y", fincra: "f", ogateway: "o" };
-const BY_CODE: Record<string, Provider> = { y: "yellowcard", f: "fincra", o: "ogateway" };
+export const PROVIDER_CODE: Record<Provider, string> = { yellowcard: "y", fincra: "f", ogateway: "o", spotflow: "s" };
+const BY_CODE: Record<string, Provider> = { y: "yellowcard", f: "fincra", o: "ogateway", s: "spotflow" };
 /** A provider from its code or its name; undefined for anything else */
 export const toProvider = (value: unknown): Provider | undefined => {
     const v = String(value ?? "").trim().toLowerCase();
@@ -32,6 +32,7 @@ export const PROVIDER_LABELS: Record<Provider, string> = {
     yellowcard: "YellowCard",
     fincra: "Fincra",
     ogateway: "OGateway",
+    spotflow: "Spotflow",
 };
 
 /**
@@ -54,6 +55,12 @@ export const CAPABILITIES: Record<Provider, Record<Direction, readonly string[]>
         // Mobile money, from our prefunded GHS and KES wallets at OGateway
         send: ["GHS", "KES"],
         receive: ["GHS", "KES"],
+    },
+    spotflow: {
+        // Its docs list no KES payouts yet, so it only receives: its hosted checkout,
+        // mobile money (M-Pesa, Airtel). It doesn't exchange: the admin sets the rate and fee
+        send: [],
+        receive: ["KES"],
     },
 };
 

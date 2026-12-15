@@ -22,6 +22,7 @@ class ProviderRoutesService {
             case "yellowcard": return !!config.YELLOWCARD_API_KEY;
             case "fincra": return !!config.FINCRA_SECRET_KEY;
             case "ogateway": return !!config.OGATEWAY_API_KEY;
+            case "spotflow": return !!config.SPOTFLOW_SECRET_KEY;
         }
     }
 
@@ -143,6 +144,16 @@ class ProviderRoutesService {
                 const { default: og } = await import("./ogateway.service");
                 const rate = await og.ngnPerUnit(cur, direction);
                 return rate > 0 ? { ok: true, note: `OGateway priced it (₦${Math.round(rate * 100) / 100} per ${cur}); payouts come from our ${cur} wallet there` } : { ok: false, note: "OGateway didn't return a rate" };
+            }
+            if (provider === "spotflow") {
+                // It doesn't exchange: open when its keys work and the admin has set the rate
+                const { default: platformSettings } = await import("./platform-settings.service");
+                const set = (await platformSettings.getOperations()).spotflowRates?.[cur]?.[direction];
+                const { default: spotflow } = await import("./spotflow.service");
+                await spotflow.mainBalances();
+                return set && set.rate > 0
+                    ? { ok: true, note: `Spotflow answered; ${cur} is priced at your rate (₦${set.rate} per ${cur}). Payers pay by mobile money on Spotflow's page` }
+                    : { ok: false, note: `Spotflow answered, but its ${cur} ${direction} rate isn't set: set it under the route` };
             }
         } catch (error: any) {
             logger.warn("Provider check failed", { provider, direction, currency: cur, error: error?.message });

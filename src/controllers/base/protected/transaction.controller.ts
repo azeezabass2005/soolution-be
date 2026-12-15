@@ -95,7 +95,8 @@ class TransactionController extends BaseController {
     private async getReceiptToken(req: Request, res: Response, next: NextFunction) {
         try {
             const user = res.locals.user;
-            const token = await receiptService.getOrCreateToken(req.params.id, user.id);
+            // Admins (the receipt in the admin's transaction view) may get any transaction's
+            const token = await receiptService.getOrCreateToken(req.params.id, user.role === ROLE_MAP.ADMIN ? null : user.id);
             return this.sendSuccess(res, { token });
         } catch (error) {
             return next(error);

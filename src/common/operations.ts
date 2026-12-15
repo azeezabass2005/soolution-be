@@ -85,6 +85,13 @@ export interface GhanaAccountConfig {
     fee: { percent: number; fixed: number; min: number; cap: number };
 }
 
+/**
+ * Spotflow doesn't exchange, so what it moves is priced by hand: naira per
+ * unit and the fee (in naira), for sends and receives. Keyed by currency (KES).
+ */
+export type ManualRatesConfig = Record<string, { send: GhanaAccountConfig; receive: GhanaAccountConfig }>;
+export const MANUAL_RATE_CURRENCIES = ["KES"] as const;
+
 /** Who gets the team's alerts by email, on top of the addresses set on the server */
 export interface AlertsConfig {
     emails: string[];
@@ -105,6 +112,8 @@ export interface OperationsConfig {
     routes: RoutesConfig;
     moneyMovement: MoneyMovementConfig;
     ghanaAccount: GhanaAccountConfig;
+    /** Spotflow's rates and fees, set by the admin (see ManualRatesConfig) */
+    spotflowRates: ManualRatesConfig;
     treasury: TreasuryConfig;
     adminDashboard: AdminDashboardConfig;
 }
@@ -144,6 +153,7 @@ export const DEFAULT_OPERATIONS: OperationsConfig = {
         autoConvert: false,
     },
     ghanaAccount: { rate: 0, fee: { percent: 0, fixed: 0, min: 0, cap: 0 } },
+    spotflowRates: {},
     treasury: { topUpAddresses: [], withdrawAddresses: [], registrationNumber: "", reserveNgn: 0, payoutBank: null },
     adminDashboard: { hidden: [] },
 };
@@ -204,6 +214,7 @@ export function withOperationDefaults(stored: unknown): OperationsConfig {
             rate: Number(s.ghanaAccount?.rate) > 0 ? Number(s.ghanaAccount?.rate) : 0,
             fee: { ...DEFAULT_OPERATIONS.ghanaAccount.fee, ...(s.ghanaAccount?.fee ?? {}) },
         },
+        spotflowRates: storedManualRates(s.spotflowRates),
         treasury: {
             topUpAddresses: Array.isArray(s.treasury?.topUpAddresses) ? s.treasury!.topUpAddresses.map((a) => ({ ...a })) : [],
             withdrawAddresses: Array.isArray(s.treasury?.withdrawAddresses) ? s.treasury!.withdrawAddresses.map((a) => ({ ...a })) : [],
@@ -272,13 +283,43 @@ function mergeAdminDashboard(patch: unknown): AdminDashboardConfig {
 }
 
 /** Checks a change to the Ghana account rate and fee (throws OperationsError) */
-function mergeGhanaAccount(current: GhanaAccountConfig, patch: unknown): GhanaAccountConfig {
-    if (!patch || typeof patch !== "object") throw new OperationsError("Ghana account settings must be an object");
+const NO_FEE = { percent: 0, fixed: 0, min: 0, cap: 0 };
+const storedRateFee = (v: any): GhanaAccountConfig => ({ rate: Number(v?.rate) > 0 ? Number(v.rate) : 0, fee: { ...NO_FEE, ...(v?.fee ?? {}) } });
+function storedManualRates(stored: unknown): ManualRatesConfig {
+    const out: ManualRatesConfig = {};
+    if (!stored || typeof stored !== "object") return out;
+    for (const c of MANUAL_RATE_CURRENCIES) {
+        const v = (stored as any)[c];
+        if (v) out[c] = { send: storedRateFee(v.send), receive: storedRateFee(v.receive) };
+    }
+    return out;
+}
+
+/** `{ KES: { send: { rate, fee }, receive: { rate, fee } } }`, each part optional */
+function mergeManualRates(current: ManualRatesConfig, patch: unknown): ManualRatesConfig {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new OperationsError("Spotflow rates must be an object");
+    const next: ManualRatesConfig = structuredClone(current);
+    for (const [rawCurrency, value] of Object.entries(patch as Record<string, unknown>)) {
+        const currency = rawCurrency.toUpperCase();
+        if (!(MANUAL_RATE_CURRENCIES as readonly string[]).includes(currency)) throw new OperationsError(`Spotflow rates can be set for ${MANUAL_RATE_CURRENCIES.join(", ")} only`);
+        if (!value || typeof value !== "object") throw new OperationsError(`Spotflow's ${currency} rates must be an object`);
+        const base = next[currency] ?? { send: storedRateFee(null), receive: storedRateFee(null) };
+        for (const direction of ["send", "receive"] as const) {
+            const part = (value as any)[direction];
+            if (part !== undefined) base[direction] = mergeGhanaAccount(base[direction], part, `Spotflow's ${currency} ${direction} rate`, currency);
+        }
+        next[currency] = base;
+    }
+    return next;
+}
+
+function mergeGhanaAccount(current: GhanaAccountConfig, patch: unknown, what = "The Ghana account", unit = "cedi"): GhanaAccountConfig {
+    if (!patch || typeof patch !== "object") throw new OperationsError(`${what} settings must be an object`);
     const p = patch as { rate?: unknown; fee?: Record<string, unknown> };
     const next: GhanaAccountConfig = { rate: current.rate, fee: { ...current.fee } };
     if (p.rate !== undefined) {
         const n = p.rate === null || p.rate === "" ? 0 : Number(p.rate);
-        if (!isFinite(n) || n < 0 || n > 1_000_000) throw new OperationsError("Enter the Ghana account rate in naira per cedi");
+        if (!isFinite(n) || n < 0 || n > 1_000_000) throw new OperationsError(`Enter ${what === "The Ghana account" ? "the Ghana account rate" : what} in naira per ${unit}`);
         next.rate = Math.round(n * 10_000) / 10_000;
     }
     if (p.fee) {
@@ -286,10 +327,10 @@ function mergeGhanaAccount(current: GhanaAccountConfig, patch: unknown): GhanaAc
             if (p.fee[key] === undefined) continue;
             const n = p.fee[key] === null || p.fee[key] === "" ? 0 : Number(p.fee[key]);
             const max = key === "percent" ? 100 : 100_000_000;
-            if (!isFinite(n) || n < 0 || n > max) throw new OperationsError(key === "percent" ? "The Ghana account fee % must be 0 to 100" : `The Ghana account fee's ${key} must be 0 or more (naira)`);
+            if (!isFinite(n) || n < 0 || n > max) throw new OperationsError(key === "percent" ? `${what} fee % must be 0 to 100` : `${what} fee's ${key} must be 0 or more (naira)`);
             next.fee[key] = Math.round(n * 100) / 100;
         }
-        if (next.fee.cap > 0 && next.fee.min > next.fee.cap) throw new OperationsError("The Ghana account fee's minimum can't be above its cap");
+        if (next.fee.cap > 0 && next.fee.min > next.fee.cap) throw new OperationsError(`${what} fee's minimum can't be above its cap`);
     }
     return next;
 }
@@ -347,12 +388,13 @@ function mergeMoneyMovement(current: MoneyMovementConfig, patch: unknown): Money
 /** Checks an admin's change and merges it into the current config (throws OperationsError) */
 export function mergeOperations(current: OperationsConfig, patch: unknown): OperationsConfig {
     if (!patch || typeof patch !== "object") throw new OperationsError("Operations settings must be an object");
-    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig>; routes?: unknown; moneyMovement?: unknown; ghanaAccount?: unknown; treasury?: unknown; adminDashboard?: unknown };
-    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) }, moneyMovement: structuredClone(current.moneyMovement ?? DEFAULT_OPERATIONS.moneyMovement), ghanaAccount: structuredClone(current.ghanaAccount ?? DEFAULT_OPERATIONS.ghanaAccount), treasury: structuredClone(current.treasury ?? DEFAULT_OPERATIONS.treasury), adminDashboard: structuredClone(current.adminDashboard ?? DEFAULT_OPERATIONS.adminDashboard) };
+    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig>; routes?: unknown; moneyMovement?: unknown; ghanaAccount?: unknown; spotflowRates?: unknown; treasury?: unknown; adminDashboard?: unknown };
+    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) }, moneyMovement: structuredClone(current.moneyMovement ?? DEFAULT_OPERATIONS.moneyMovement), ghanaAccount: structuredClone(current.ghanaAccount ?? DEFAULT_OPERATIONS.ghanaAccount), spotflowRates: structuredClone(current.spotflowRates ?? {}), treasury: structuredClone(current.treasury ?? DEFAULT_OPERATIONS.treasury), adminDashboard: structuredClone(current.adminDashboard ?? DEFAULT_OPERATIONS.adminDashboard) };
     if (p.treasury !== undefined) next.treasury = mergeTreasury(p.treasury, next.treasury);
     if (p.adminDashboard !== undefined) next.adminDashboard = mergeAdminDashboard(p.adminDashboard);
     if (p.moneyMovement !== undefined) next.moneyMovement = mergeMoneyMovement(next.moneyMovement, p.moneyMovement);
     if (p.ghanaAccount !== undefined) next.ghanaAccount = mergeGhanaAccount(next.ghanaAccount, p.ghanaAccount);
+    if (p.spotflowRates !== undefined) next.spotflowRates = mergeManualRates(next.spotflowRates, p.spotflowRates);
     if (p.routes !== undefined) {
         try {
             next.routes = mergeRoutes(next.routes, p.routes);

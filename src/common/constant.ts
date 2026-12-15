@@ -126,7 +126,8 @@ export const fincraPayoutInflightCode = (currency: string): string => `FINCRA_PA
 
 // Spotflow: GHS paid into one-time bank accounts lands in its GHS main account
 // (booked at NGN value, like the other GHS rails).
-export const SPOTFLOW_COLLECT_CURRENCIES = ['GHS'] as const;
+// GHS: one-time bank accounts; KES: its hosted checkout (mobile money)
+export const SPOTFLOW_COLLECT_CURRENCIES = ['GHS', 'KES'] as const;
 export const spotflowCashCode = (currency: string): string => `CASH_SPOTFLOW_${currency}`;
 
 export const WEBHOOK_PROVIDER = {

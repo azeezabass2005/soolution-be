@@ -24,11 +24,15 @@ class GhanaAccountController extends BaseController {
         const admin = RoleMiddleware.can("users.account_controls");
         this.router.get("/", this.handle((_req, res) => ghanaAccountService.status(res.locals.user)));
         this.router.post("/", TransactionRateLimitMiddleware.checkTransactionRateLimit, this.handle((req, res) => ghanaAccountService.create(res.locals.user, req.body?.accountName), 201));
+        // Asking for a Ghana account number (an admin approves)
+        this.router.post("/access-requests", this.handle((req, res) => ghanaAccountService.requestAccess(res.locals.user, req.body), 201));
         this.router.post("/name-requests", this.handle((req, res) => ghanaAccountService.requestNameChange(res.locals.user, req.body?.name, req.body?.reason), 201));
 
         this.router.get("/admin", admin, this.handle(() => ghanaAccountService.overview()));
         this.router.get("/admin/balances", admin, this.handle(async () => ({ currency: "GHS", balances: await ghanaAccountService.balances() })));
         this.router.post("/admin/users", admin, this.handle((req, res) => ghanaAccountService.grant(req.body?.email, req.body?.on !== false, res.locals.user.id)));
+        this.router.post("/admin/access-requests/:id/:decision(approve|reject)", admin, this.handle((req, res) =>
+            ghanaAccountService.decideAccess(req.params.id, req.params.decision === "approve", res.locals.user.id, req.body?.note)));
         this.router.post("/admin/name-requests/:id/:decision(approve|reject)", admin, this.handle((req, res) =>
             ghanaAccountService.decide(req.params.id, req.params.decision === "approve", res.locals.user.id, req.body?.note)));
     }

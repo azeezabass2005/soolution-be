@@ -269,7 +269,7 @@ export const treasuryMoves = pgTable(
     {
         id: id(),
         reference: text("reference").notNull(),
-        flow: text("flow").$type<"ghs_ngn" | "usd_ngn" | "ngn_usd" | "ngn_bank">().notNull(),
+        flow: text("flow").$type<"ghs_ngn" | "kes_ngn" | "usd_ngn" | "ngn_usd" | "ngn_bank">().notNull(),
         /** record: done outside and written down here; move_now: sent from here through the provider */
         mode: text("mode").$type<"record" | "move_now">().notNull().default("record"),
         /**

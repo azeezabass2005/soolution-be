@@ -106,8 +106,9 @@ export const redactProviders = (body: any): { body: any; hits: string[] } => {
 const providerRedaction = (req: Request, res: Response, next: NextFunction) => {
     const json = res.json.bind(res);
     res.json = (body?: any) => {
-        // Super admins see provider names (they run the Technical pages); staff and users don't
-        if (res.locals.user?.role === ROLE_MAP.ADMIN && !res.locals.user?.adminRoleId) {
+        // Every admin (super admins and the staff they add) sees provider names and the values
+        // kept under them; only customers get the cleaned-up version
+        if (res.locals.user?.role === ROLE_MAP.ADMIN) {
             return json(body === undefined || body === null ? body : withFailureReasons(JSON.parse(JSON.stringify(body))));
         }
         const { body: safe, hits } = redactProviders(body);

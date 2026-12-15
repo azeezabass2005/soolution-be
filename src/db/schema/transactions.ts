@@ -398,3 +398,31 @@ export const accountNameRequests = pgTable(
         index("account_name_requests_status_idx").on(t.status, t.createdAt),
     ]
 );
+
+/**
+ * A customer asking for a Ghana account number: what it's for, where they sell
+ * (website, social handle), what they sell and their industry. An admin approves
+ * (the feature is turned on for them) or rejects with a note they see.
+ */
+export const ghanaAccountRequests = pgTable(
+    "ghana_account_requests",
+    {
+        id: id(),
+        user: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+        purpose: text("purpose").notNull(),
+        website: text("website"),
+        socialHandle: text("social_handle"),
+        products: text("products").notNull(),
+        industry: text("industry").notNull(),
+        status: text("status").$type<"pending" | "approved" | "rejected">().notNull().default("pending"),
+        decidedBy: uuid("decided_by").references(() => users.id, { onDelete: "set null" }),
+        decidedAt: timestamptz("decided_at"),
+        /** Why it was rejected (the customer sees it) */
+        note: text("note"),
+        ...timestamps(),
+    },
+    (t) => [
+        uniqueIndex("ghana_account_requests_pending_key").on(t.user).where(sql`${t.status} = 'pending'`),
+        index("ghana_account_requests_status_idx").on(t.status, t.createdAt),
+    ]
+);

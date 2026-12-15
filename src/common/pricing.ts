@@ -133,7 +133,7 @@ export const foreignOf = (pair: string) => pair.split("@")[0].split("-").find((c
  * "@f" Fincra, "@o" OGateway. Codes, not names: keys naming a partner are
  * hidden from staff who aren't super admins.
  */
-const PRICING_CODE: Record<string, string> = { yellowcard: "y", fincra: "f", ogateway: "o", y: "y", f: "f", o: "o" };
+const PRICING_CODE: Record<string, string> = { yellowcard: "y", fincra: "f", ogateway: "o", spotflow: "s", y: "y", f: "f", o: "o", s: "s" };
 export const providerPair = (pair: string, provider: string) => `${pair}@${PRICING_CODE[provider] ?? provider}`;
 
 /** Defaults: Fincra's published pricing passed on, nothing extra for SolutionPay */
@@ -299,7 +299,7 @@ function tiersRule(value: any, path: string): PriceTier[] {
  * "NGN-GHS", or with a country for a currency several share: "NGN-XOF-BF"
  * (Burkina Faso), and either priced for one provider only: "NGN-GHS@yellowcard"
  */
-const PAIR = /^[A-Z]{3}-[A-Z]{3}(-[A-Z]{2})?(@[yfo])?$/;
+const PAIR = /^[A-Z]{3}-[A-Z]{3}(-[A-Z]{2})?(@[yfos])?$/;
 
 /** A complete, checked config from admin input; anything left out keeps `current` */
 export function parsePricing(input: any, current: PricingConfig): PricingConfig {

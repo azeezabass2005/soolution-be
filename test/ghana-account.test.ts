@@ -60,9 +60,37 @@ describe("a customer's own Ghana account number", () => {
     const opens = (id: string, accountNumber: string, name: string) =>
         vi.spyOn(spotflowService, "createStaticAccount").mockResolvedValueOnce({ id, accountNumber, accountName: name, currency: "GHS", status: "active", accountDetails: { accountName: name, accountNumber, bankName: "Test Bank Ghana" } });
 
+    it("anyone can ask for it with their purpose, where they sell, what and their industry; an admin approves or rejects", async () => {
+        const plain = await createUser();
+        const ask = { purpose: "Receiving payments from my customers in Ghana", website: "https://ama.example", products: "Shea butter and soaps", industry: "Beauty, Cosmetics & Personal Care" };
+        // Their website or a social handle, a listed purpose and industry, and what they sell
+        await expect(ghanaAccountService.requestAccess(plain, { ...ask, website: "" })).rejects.toMatchObject({ response_code: 400 });
+        await expect(ghanaAccountService.requestAccess(plain, { ...ask, industry: "Space mining" })).rejects.toMatchObject({ response_code: 400 });
+        await expect(ghanaAccountService.requestAccess(plain, { ...ask, purpose: "Because" })).rejects.toMatchObject({ response_code: 400 });
+        const first = await ghanaAccountService.requestAccess(plain, ask);
+        expect(first).toMatchObject({ status: "pending", products: "Shea butter and soaps" });
+        // One waiting at a time
+        await expect(ghanaAccountService.requestAccess(plain, { ...ask, website: null, socialHandle: "@ama" })).rejects.toMatchObject({ response_code: 409 });
+        expect(await ghanaAccountService.status(plain)).toMatchObject({ allowed: false, accessRequest: { status: "pending" } });
+        expect((await ghanaAccountService.overview()).accessRequests[0]).toMatchObject({ status: "pending", user: { email: plain.email } });
+
+        // Rejected with a note they see; then they can ask again
+        await expect(ghanaAccountService.decideAccess(first.id, false, admin, "")).rejects.toMatchObject({ response_code: 400 });
+        await ghanaAccountService.decideAccess(first.id, false, admin, "Add your business page");
+        expect(await ghanaAccountService.status(plain)).toMatchObject({ allowed: false, accessRequest: { status: "rejected", note: "Add your business page" } });
+        const second = await ghanaAccountService.requestAccess(plain, { ...ask, socialHandle: "@amastores" });
+
+        // Approved: it's turned on for them, once
+        await ghanaAccountService.decideAccess(second.id, true, admin);
+        await expect(ghanaAccountService.decideAccess(second.id, true, admin)).rejects.toMatchObject({ response_code: 409 });
+        const [approved] = await exec().select().from(users).where(eq(users.id, plain.id));
+        expect(await ghanaAccountService.status(approved as any)).toMatchObject({ allowed: true });
+        await expect(ghanaAccountService.requestAccess(approved as any, ask)).rejects.toMatchObject({ response_code: 409 });
+    });
+
     it("is for beta users and the users it's turned on for", async () => {
         const plain = await createUser();
-        expect(await ghanaAccountService.status(plain)).toEqual({ allowed: false });
+        expect(await ghanaAccountService.status(plain)).toMatchObject({ allowed: false, accessRequest: null });
         await expect(ghanaAccountService.create(plain, "Ama Stores")).rejects.toMatchObject({ response_code: 403 });
 
         const beta = await createUser({ betaTester: true } as any);

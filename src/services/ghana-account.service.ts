@@ -1,5 +1,6 @@
 import { and, desc, eq, sql } from "drizzle-orm";
-import { accountNameRequests, receiveAccounts, users } from "../db/schema";
+import { accountNameRequests, ghanaAccountRequests, receiveAccounts, users } from "../db/schema";
+import { INDUSTRIES } from "../common/kyc.constants";
 import { exec, isUuid } from "../repositories/utils";
 import { withTransaction } from "../db/transaction";
 import userRepository from "../repositories/user.repository";
@@ -14,6 +15,23 @@ import config from "../config/env.config";
 import logger from "../utils/logger.utils";
 
 export const GHANA_ACCOUNT_FEATURE = "ghana_account";
+
+/** Why a customer wants a Ghana account number (they pick one when asking for it) */
+export const GHANA_ACCOUNT_PURPOSES = [
+    "Receiving payments from my customers in Ghana",
+    "Selling products or services online to Ghana",
+    "Receiving from business partners or suppliers in Ghana",
+    "Freelance or remote work for clients in Ghana",
+    "Receiving from family and friends in Ghana",
+    "Other",
+] as const;
+
+type AccessRequest = typeof ghanaAccountRequests.$inferSelect;
+const requestView = (r: AccessRequest) => ({
+    id: r.id, purpose: r.purpose, website: r.website, socialHandle: r.socialHandle, products: r.products, industry: r.industry,
+    status: r.status, note: r.note, createdAt: r.createdAt, decidedAt: r.decidedAt,
+});
+const text = (raw: unknown, max: number) => String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, max + 1);
 const PROVIDER = "spotflow";
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -116,7 +134,16 @@ class GhanaAccountService {
             platformSettingsService.getOperations(),
             this.activeFor(user.id),
         ]);
-        if (!allowed && !account) return { allowed: false as const };
+        if (!allowed && !account) {
+            // Not open to them yet: they can ask for it
+            const [latest] = await exec().select().from(ghanaAccountRequests)
+                .where(eq(ghanaAccountRequests.user, user.id)).orderBy(desc(ghanaAccountRequests.createdAt)).limit(1);
+            return {
+                allowed: false as const,
+                accessRequest: latest ? requestView(latest) : null,
+                options: { purposes: GHANA_ACCOUNT_PURPOSES, industries: INDUSTRIES },
+            };
+        }
         const [pending] = account
             ? await exec().select().from(accountNameRequests)
                 .where(eq(accountNameRequests.account, account.id)).orderBy(desc(accountNameRequests.createdAt)).limit(1)
@@ -212,6 +239,66 @@ class GhanaAccountService {
         }
     }
 
+    /** The customer asks for a Ghana account number: what it's for, where they sell, what, and their industry */
+    async requestAccess(user: Who & { email?: string | null }, body: any) {
+        if (await featuresService.has(GHANA_ACCOUNT_FEATURE, user)) throw errorResponseMessage.createError(409, "You can already get a Ghana account number.", ErrorSeverity.LOW);
+        const purpose = text(body?.purpose, 200);
+        const website = text(body?.website, 200) || null;
+        const socialHandle = text(body?.socialHandle, 200) || null;
+        const products = text(body?.products, 500);
+        const industry = text(body?.industry, 120);
+        if (!(GHANA_ACCOUNT_PURPOSES as readonly string[]).includes(purpose)) throw errorResponseMessage.payloadIncorrect("Choose what the account is for");
+        if (!website && !socialHandle) throw errorResponseMessage.payloadIncorrect("Add your website or a social media handle, so we can see your business");
+        if ((website?.length ?? 0) > 200 || (socialHandle?.length ?? 0) > 200) throw errorResponseMessage.payloadIncorrect("Keep the website and handle under 200 characters");
+        if (products.length < 3) throw errorResponseMessage.payloadIncorrect("Tell us what you sell");
+        if (products.length > 500) throw errorResponseMessage.payloadIncorrect("Keep what you sell under 500 characters");
+        if (!(INDUSTRIES as readonly string[]).includes(industry)) throw errorResponseMessage.payloadIncorrect("Choose your industry");
+        try {
+            const [row] = await exec().insert(ghanaAccountRequests).values({ user: user.id, purpose, website, socialHandle, products, industry }).returning();
+            Promise.resolve().then(() => this.notifications.notifyAdmins(config.ADMIN_EMAILS, {
+                title: "Ghana account requested",
+                message: `${[user.firstName, user.lastName].filter(Boolean).join(" ") || "A customer"} asked for a Ghana account number. Purpose: ${purpose}. Sells: ${products} (${industry}).`,
+                type: "ghana_account.request",
+                permission: "users.account_controls",
+                actionUrl: `${config.FRONTEND_URL}/dashboard/admin/platform-controls`,
+                buttonText: "Review it",
+            } as any, config.ADMIN_PHONE_NUMBERS)).catch(() => undefined);
+            logger.info("Ghana account requested", { userId: user.id, requestId: row.id });
+            return requestView(row);
+        } catch (error: any) {
+            if (String(error?.cause?.code ?? error?.code) === "23505") throw errorResponseMessage.createError(409, "Your request is already waiting for review.", ErrorSeverity.LOW);
+            throw error;
+        }
+    }
+
+    /** Approve (the account is turned on for them) or reject (with a note they see) */
+    async decideAccess(requestId: string, approve: boolean, by: string, rawNote?: unknown) {
+        if (!isUuid(requestId)) throw errorResponseMessage.resourceNotFound("Request");
+        const note = text(rawNote, 300);
+        if (!approve && note.length < 3) throw errorResponseMessage.payloadIncorrect("Say why it's rejected (the customer sees it)");
+        const [request] = await exec().update(ghanaAccountRequests)
+            .set({ status: approve ? "approved" : "rejected", decidedBy: by, decidedAt: new Date(), note: note || null, updatedAt: new Date() })
+            .where(and(eq(ghanaAccountRequests.id, requestId), eq(ghanaAccountRequests.status, "pending"))).returning();
+        if (!request) throw errorResponseMessage.createError(409, "Someone has already decided this one.", ErrorSeverity.LOW);
+        if (approve) {
+            try {
+                await this.grantUser(request.user, true, by);
+            } catch (error) {
+                await exec().update(ghanaAccountRequests).set({ status: "pending", decidedBy: null, decidedAt: null, note: null }).where(eq(ghanaAccountRequests.id, request.id));
+                throw error;
+            }
+        } else {
+            await inboxService.toUser(request.user, {
+                type: "feature.ghana_account_declined",
+                title: "Your Ghana account request wasn't approved",
+                body: note,
+                link: "/dashboard/user/ghana-account",
+            }).catch(() => undefined);
+        }
+        logger.info("Ghana account request decided", { requestId, approve, by });
+        return { request: requestView(request) };
+    }
+
     // ─────────────── Admin ───────────────
 
     async overview() {
@@ -224,6 +311,9 @@ class GhanaAccountService {
         const granted = await exec().select({ id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName })
             .from(users).where(sql`${GHANA_ACCOUNT_FEATURE} = any(${users.featureGrants})`).orderBy(users.email);
         const mode = (await featuresService.modes())[GHANA_ACCOUNT_FEATURE];
+        const accessRequests = await exec().select({ request: ghanaAccountRequests, email: users.email, firstName: users.firstName, lastName: users.lastName })
+            .from(ghanaAccountRequests).innerJoin(users, eq(users.id, ghanaAccountRequests.user))
+            .orderBy(sql`${ghanaAccountRequests.status} = 'pending' desc`, desc(ghanaAccountRequests.createdAt)).limit(200);
         const name = (u: { firstName: string | null; lastName: string | null }) => [u.firstName, u.lastName].filter(Boolean).join(" ");
         return {
             mode,
@@ -231,6 +321,7 @@ class GhanaAccountService {
             users: granted.map((u) => ({ id: u.id, email: u.email, name: name(u) })),
             accounts: accounts.map((r) => ({ ...view(r.account), status: r.account.status, user: { id: r.account.user, email: r.email, name: name(r) } })),
             requests: requests.map((r) => ({ ...r.request, email: r.email })),
+            accessRequests: accessRequests.map((r) => ({ ...requestView(r.request), user: { id: r.request.user, email: r.email, name: name(r) } })),
         };
     }
 
@@ -238,6 +329,12 @@ class GhanaAccountService {
     async grant(email: unknown, on: boolean, by: string) {
         const user = await userRepository.findByEmail(String(email ?? "").trim());
         if (!user) throw errorResponseMessage.createError(404, "No user has that email", ErrorSeverity.LOW);
+        return this.grantUser(user.id, on, by);
+    }
+
+    private async grantUser(userId: string, on: boolean, by: string) {
+        const user = await userRepository.findById(userId);
+        if (!user) throw errorResponseMessage.resourceNotFound("User");
         await exec().update(users).set({
             featureGrants: on
                 ? sql`array(select distinct unnest(array_append(${users.featureGrants}, ${GHANA_ACCOUNT_FEATURE})))`

@@ -43,12 +43,13 @@ class ReceiptService {
      * Only the owner may call this — the caller must pass the authenticated
      * user id and it is checked against the transaction.
      */
-    public async getOrCreateToken(transactionId: string, userId: string): Promise<string> {
+    /** `userId` null: an admin, who may get any transaction's (for the receipt's verify QR) */
+    public async getOrCreateToken(transactionId: string, userId: string | null): Promise<string> {
         const tx = await transactionRepository.findById(transactionId);
         if (!tx) {
             throw errorResponseMessage.resourceNotFound("Transaction");
         }
-        if (String(tx.user) !== String(userId)) {
+        if (userId !== null && String(tx.user) !== String(userId)) {
             // Same shape as not-found so this can't be used as an oracle.
             throw errorResponseMessage.resourceNotFound("Transaction");
         }

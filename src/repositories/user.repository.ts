@@ -237,7 +237,13 @@ class UserRepository {
             const where = options.onlyIfBelow ? and(eq(users.id, id), lt(users.tier, tier)) : eq(users.id, id);
             const rows = await db
                 .update(users)
-                .set({ ...definedOnly((options.extra ?? {}) as Record<string, unknown>), tier })
+                .set({
+                    ...definedOnly((options.extra ?? {}) as Record<string, unknown>),
+                    tier,
+                    // Moving down (a revoked upgrade, an admin's change): the personal daily limit
+                    // goes too, so the new tier's limit applies (an admin can set a new one)
+                    dailyLimitOverrideNgn: sql`case when ${users.tier} > ${tier} then null else ${users.dailyLimitOverrideNgn} end`,
+                })
                 .where(where)
                 .returning({ id: users.id });
             if (!rows.length) return false;
