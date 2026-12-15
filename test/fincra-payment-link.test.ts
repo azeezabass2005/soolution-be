@@ -87,7 +87,7 @@ describe("payment links paid on Fincra's page (XOF, KES, XAF…)", () => {
         return paymentLinkService.create(owner.id, { currency, amount: 5000, usage: "reusable", ...(country ? { country } : {}) } as any);
     };
 
-    for (const [currency, country, typed, expected] of [["XOF", "CI", "07 12 34 56 78", "+2250712345678"], ["KES", null, "0712345678", "+254712345678"], ["XAF", "CM", "+237 6 71 23 45 67", "+237671234567"]] as const) {
+    for (const [currency, country, typed, expected] of [["XOF", "CI", "07 12 34 56 78", "+2250712345678"], ["XOF", null, "77 123 45 67", "+221771234567"], ["XOF", "SN", "771234567", "+221771234567"], ["KES", null, "0712345678", "+254712345678"], ["XAF", "CM", "+237 6 71 23 45 67", "+237671234567"]] as const) {
         it(`${currency}: takes the payer's mobile money details here, like the Ghana link, and hands them to Fincra`, async () => {
             const link = await linkFor(currency, country);
             expect((await paymentLinkService.getPublic(link.slug) as any).checkout).toBe(true);
@@ -100,6 +100,13 @@ describe("payment links paid on Fincra's page (XOF, KES, XAF…)", () => {
             }));
         });
     }
+
+    it("gives Fincra the mobile money number (with its country's code), not a contact phone typed another way", async () => {
+        const link = await linkFor("XOF", "SN");
+        fincra.createCheckout.mockResolvedValue({ link: "https://checkout.fincra.com/pay/z", reference: "fcr-3" });
+        await paymentLinkService.pay(link.slug, { method: "checkout", momoNetwork: "orange", momoName: "Awa Payer", momoNumber: "77 123 45 67", payerPhone: "+229 01 97 00 00 00", email: "awa@example.test" } as any);
+        expect(fincra.createCheckout).toHaveBeenLastCalledWith(expect.objectContaining({ customer: expect.objectContaining({ phoneNumber: "+221771234567" }) }));
+    });
 
     it("email is optional (the link owner's is used), like the Ghana link", async () => {
         const link = await linkFor("KES", null);

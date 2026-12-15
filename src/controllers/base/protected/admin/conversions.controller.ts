@@ -49,7 +49,8 @@ class AdminConversionsController extends BaseController {
             ]);
             return this.sendSuccess(res, {
                 autoConvert: ghsConversionService.enabled,
-                balances: balances?.filter((b) => b.currency === 'GHS' || b.currency === 'NGN') ?? null,
+                // Every currency Fincra holds for us (GHS, KES, XOF…) and NGN
+                balances: balances?.filter((b) => b.currency === 'NGN' || Number(b.available) > 0 || Number(b.ledger) > 0 || b.currency === 'GHS') ?? null,
                 receipts,
             });
         } catch (error) {

@@ -467,8 +467,9 @@ class PaymentLinkService {
                 return this.transactionService.createFincraCollectionTransaction(link.currency, {
                     amount,
                     country: link.country ?? undefined,
-                    // In the form Fincra takes (+225…), so its page has it filled in
-                    payer: { ...payer, phone: intlPhone(payer.phone, link.currency, link.country) ?? undefined },
+                    // The mobile money number they'll pay from, with its country's code (+221 for Senegal…),
+                    // so Fincra's page opens on the right country and has it filled in
+                    payer: { ...payer, phone: intlPhone(input.momoNumber || payer.phone, link.currency, link.country) ?? undefined },
                     paymentLinkId,
                     redirectUrl: `${config.FRONTEND_URL}/pay/${encodeURIComponent(link.slug)}`,
                 }, owner.id);

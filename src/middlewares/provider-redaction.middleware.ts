@@ -82,6 +82,19 @@ const scrub = (value: any, key: string, path: string, hits: string[]): any => {
     return out;
 };
 
+/** Super admins see everything as it is, plus the reason the user was given for a failed transaction */
+const withFailureReasons = (value: any, depth = 0): any => {
+    if (depth > 8 || !value || typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.map((v) => withFailureReasons(v, depth + 1));
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) out[k] = withFailureReasons(v, depth + 1);
+    if (typeof value.providerMessage === "string" && value.status === "failed" && !value.failureReason) {
+        const reason = customerReason(value.providerMessage);
+        if (reason) out.failureReason = reason;
+    }
+    return out;
+};
+
 export const redactProviders = (body: any): { body: any; hits: string[] } => {
     const hits: string[] = [];
     if (body === undefined || body === null) return { body, hits };
@@ -94,7 +107,9 @@ const providerRedaction = (req: Request, res: Response, next: NextFunction) => {
     const json = res.json.bind(res);
     res.json = (body?: any) => {
         // Super admins see provider names (they run the Technical pages); staff and users don't
-        if (res.locals.user?.role === ROLE_MAP.ADMIN && !res.locals.user?.adminRoleId) return json(body);
+        if (res.locals.user?.role === ROLE_MAP.ADMIN && !res.locals.user?.adminRoleId) {
+            return json(body === undefined || body === null ? body : withFailureReasons(JSON.parse(JSON.stringify(body))));
+        }
         const { body: safe, hits } = redactProviders(body);
         if (hits.length) {
             logger.warn("Provider name removed from a response; fix the source", { method: req.method, path: req.originalUrl, fields: hits.slice(0, 10) });
