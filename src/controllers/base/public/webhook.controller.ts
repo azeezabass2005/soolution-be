@@ -236,9 +236,13 @@ class WebhookController extends BaseController {
     }
 
     /**
-     * Spotflow: money paid into a one-time GHS account. Verified with the
-     * webhook secret (Standard Webhooks), processed before answering, 500 on a
-     * failure so Spotflow delivers it again. Crediting is idempotent.
+     * Spotflow: money paid into a Ghana account. Verified with the webhook
+     * secret (Standard Webhooks). Always answered 200: Spotflow switches the
+     * endpoint off after a few failed deliveries, and nothing is lost by not
+     * asking it to retry, because every few minutes we read the accounts'
+     * payments from Spotflow's API and credit any we missed. A delivery we
+     * couldn't verify or process triggers that check straight away instead.
+     * Crediting is idempotent.
      */
     private async spotflowCallback(req: Request, res: Response): Promise<void> {
         const rawBody = (req as any).rawBody || JSON.stringify(req.body);
@@ -247,6 +251,7 @@ class WebhookController extends BaseController {
         const signature = (req.headers["x-spotflow-signature"] as string | undefined) || undefined;
         const signatureProblem = spotflowService.webhookProblem(rawBody, req.headers as any);
         const signatureValid = signatureProblem === null;
+        // Keeping a copy must never fail the delivery
         const stored = await webhookEventService.record({
             provider: WEBHOOK_PROVIDER.SPOTFLOW,
             req,
@@ -255,12 +260,14 @@ class WebhookController extends BaseController {
             signatureValid,
             event,
             externalId: (req.headers["webhook-id"] as string | undefined) || data?.id?.toString(),
-        });
+        }).catch((error: any) => { logger.error("Spotflow webhook: couldn't store it", { error: error?.message }); return undefined; });
         const eventId = stored?.id;
         if (!signatureValid) {
-            logger.error("Spotflow webhook: missing or invalid signature", { problem: signatureProblem, event, account: data?.account?.id });
-            if (eventId) await webhookEventService.markFailed(eventId, `invalid signature: ${signatureProblem}`);
-            res.status(401).json({ error: "Invalid signature" });
+            // Not acted on. The check against Spotflow's API credits the payment if it's real
+            logger.error("Spotflow webhook: missing or invalid signature; checking Spotflow's API instead", { problem: signatureProblem, event, account: data?.account?.id });
+            if (eventId) await webhookEventService.markFailed(eventId, `invalid signature: ${signatureProblem}`).catch(() => undefined);
+            res.status(200).json({ received: true });
+            this.checkSpotflowSoon();
             return;
         }
         try {
@@ -272,10 +279,23 @@ class WebhookController extends BaseController {
             }
             res.status(200).json({ received: true });
         } catch (error: any) {
-            logger.error("Spotflow webhook processing error", { event, error: error?.message || error });
-            if (eventId) await webhookEventService.markFailed(eventId, error);
-            if (!res.headersSent) res.status(500).json({ received: false, error: "Processing failed; please retry" });
+            logger.error("Spotflow webhook processing error; checking Spotflow's API instead", { event, error: error?.message || error });
+            if (eventId) await webhookEventService.markFailed(eventId, error).catch(() => undefined);
+            if (!res.headersSent) res.status(200).json({ received: true });
+            this.checkSpotflowSoon();
         }
+    }
+
+    private spotflowCheckAt = 0;
+    /** Reads the Ghana accounts' payments from Spotflow and credits any we haven't (at most every 30 seconds) */
+    private checkSpotflowSoon(): void {
+        if (Date.now() - this.spotflowCheckAt < 30_000) return;
+        this.spotflowCheckAt = Date.now();
+        setTimeout(() => {
+            this.transactionService.syncGhanaAccountCredits()
+                .then((r) => { if (r.credited) logger.warn("Spotflow: credited payments a webhook couldn't", { credited: r.credited }); })
+                .catch((error) => logger.warn("Spotflow: check after a webhook problem failed", { error: error?.message }));
+        }, 5_000);
     }
 }
 

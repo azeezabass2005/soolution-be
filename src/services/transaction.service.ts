@@ -3311,7 +3311,57 @@ class TransactionService {
                 }
             }
         }
+        // One-time accounts still waiting: their payment too, if the webhook didn't bring it
+        if (!providerAccountId) credited += (await this.syncOneTimeGhsAccounts()).credited;
         return { checked: accounts.length, credited };
+    };
+
+    /**
+     * The same safety net for one-time GHS accounts still waiting for their
+     * transfer: reads each account's credits from Spotflow and credits the
+     * payment if it came in (only the exact amount asked, once, like the webhook).
+     */
+    public syncOneTimeGhsAccounts = async (waiting?: Transaction[]): Promise<{ checked: number; credited: number }> => {
+        if (!spotflowService.configured) return { checked: 0, credited: 0 };
+        const open = waiting ?? await transactionRepository.listStale(DETAIL_TYPE.SPOTFLOW as DetailType, [TRANSACTION_STATUS.PENDING, TRANSACTION_STATUS.PROCESSING] as TransactionStatus[], new Date(), 200);
+        let credited = 0;
+        let checked = 0;
+        for (const transaction of open) {
+            const detail = await transactionDetailRepository.findByTransactionId(transaction.id);
+            const accountId = detail?.providerId;
+            if (!accountId) continue;
+            checked += 1;
+            let credits: any[] = [];
+            try {
+                credits = (await spotflowService.listTransactions(accountId, 20)).transactions;
+            } catch (error: any) {
+                logger.warn("One-time GHS account sync: couldn't read the account's transactions", { transactionId: transaction.id, error: error?.message });
+                continue;
+            }
+            for (const t of credits) {
+                const isCredit = /credit/i.test(String(t.type ?? ""));
+                const succeeded = /^(successful|success|completed|complete)$/i.test(String(t.status ?? ""));
+                if (!isCredit || !succeeded || String(t.currency).toUpperCase() !== "GHS") continue;
+                const result = await this.handleSpotflowCredit({
+                    account: { id: accountId },
+                    amount: Number(t.amount),
+                    currency: "GHS",
+                    status: "successful",
+                    type: "credit",
+                    spotflow_reference: t.spotflowReference || t.reference,
+                    source: "virtual_account",
+                }).catch((error: any) => {
+                    logger.warn("One-time GHS account sync: crediting failed", { transactionId: transaction.id, error: error?.message });
+                    return { outcome: "ignored" as const };
+                });
+                if (result.outcome === "credited") {
+                    credited += 1;
+                    logger.warn("One-time GHS account sync: credited a payment the webhook missed", { transactionId: transaction.id, reference: t.spotflowReference, amount: t.amount });
+                    break;
+                }
+            }
+        }
+        return { checked, credited };
     };
 
     public handleSpotflowCredit = async (data: any): Promise<{ outcome: 'credited' | 'ignored'; note?: string }> => {
@@ -3506,6 +3556,8 @@ class TransactionService {
     public expireGhsAccountCollections = async () => {
         const cutoff = new Date(Date.now() - GHS_ACCOUNT_LIFETIME_MS - GHS_ACCOUNT_GRACE_MS);
         const stale = await transactionRepository.listStale(DETAIL_TYPE.SPOTFLOW as DetailType, [TRANSACTION_STATUS.PENDING, TRANSACTION_STATUS.PROCESSING] as TransactionStatus[], cutoff, 200);
+        // One last look at Spotflow first: a payment whose webhook never arrived is credited, not closed
+        if (stale.length) await this.syncOneTimeGhsAccounts(stale).catch((error) => logger.warn("One-time GHS accounts: last check before closing failed", { error: error?.message }));
         let closed = 0;
         for (const transaction of stale) {
             if (await this.claimStatus(transaction, TRANSACTION_STATUS.FAILED as TransactionStatus, { failedAt: new Date(), cancelReason: "No transfer arrived before the account expired" } as any)) closed++;

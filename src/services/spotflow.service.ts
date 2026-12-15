@@ -91,7 +91,8 @@ class SpotflowService {
         };
         const id = header("webhook-id");
         const timestamp = header("webhook-timestamp");
-        const signatures = header("x-spotflow-signature") || header("webhook-signature");
+        // Spotflow sends x-spotflow-signature; the Standard Webhooks name is read too
+        const signatures = [header("x-spotflow-signature"), header("webhook-signature")].filter(Boolean).join(" ") || undefined;
         if (!secret) return "SPOTFLOW_WEBHOOK_SECRET_KEY isn't set";
         if (/^(sk|pk)_(test|live)_/i.test(secret)) return "SPOTFLOW_WEBHOOK_SECRET_KEY holds an API key, not the webhook secret";
         const missing = [!id && "webhook-id", !timestamp && "webhook-timestamp", !signatures && "x-spotflow-signature"].filter(Boolean);
@@ -101,9 +102,17 @@ class SpotflowService {
         // Standard Webhooks secrets are base64 after "whsec_", but Spotflow's look like
         // "whsec_live_<letters and digits>" (not base64), which it uses as text. Try the
         // ways the secret can be the key; each comes from the secret, so none is weaker.
+        // Spotflow's docs: remove "whsec_" and base64-decode the rest. Its live secrets read
+        // "whsec_live_…", whose "_" is base64url, so that decoding (Node's reads both alphabets)
+        // comes first; the text forms are kept for secrets issued the older way
         const body = secret.replace(/^whsec_/, "");
-        const keys: Buffer[] = [Buffer.from(secret, "utf8"), Buffer.from(body, "utf8")];
-        if (/^[A-Za-z0-9+/]+={0,2}$/.test(body) && body.length % 4 === 0) keys.unshift(Buffer.from(body, "base64"));
+        const code = body.replace(/^(live|test)_/, "");
+        const keys: Buffer[] = [];
+        for (const part of [body, code]) {
+            const decoded = Buffer.from(part, "base64");
+            if (decoded.length >= 16) keys.push(decoded);
+        }
+        keys.push(Buffer.from(secret, "utf8"), Buffer.from(body, "utf8"), Buffer.from(code, "utf8"));
         const signed = `${id}.${timestamp}.${rawBody}`;
         const expected = keys.map((key) => crypto.createHmac("sha256", key).update(signed).digest());
         const matches = signatures!.split(" ").some((entry) => {

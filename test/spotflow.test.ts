@@ -115,6 +115,32 @@ describe("GHS by bank transfer (Spotflow one-time accounts)", () => {
         expect(await walletBalance(owner.id)).toBe(0);
     });
 
+    it("credits a one-time account paid while its webhook was lost, instead of closing it as unpaid", async () => {
+        const { owner, accountId, transaction } = await open(100);
+        const list = vi.spyOn(spotflowService, "listTransactions").mockResolvedValue({
+            transactions: [{ id: "t1", accountId, type: "credit", status: "successful", currency: "GHS", amount: 100, spotflowReference: "SPF-CRDT-lost-1" }],
+        } as any);
+        // The 5-minute check finds it
+        expect((await transactionService.syncOneTimeGhsAccounts()).credited).toBe(1);
+        expect((await transactionRepository.findById(transaction.id))?.status).toBe("completed");
+        expect(await walletBalance(owner.id)).toBeGreaterThan(0);
+        // And again changes nothing
+        expect((await transactionService.syncOneTimeGhsAccounts()).credited).toBe(0);
+        list.mockRestore();
+    });
+
+    it("looks at Spotflow one last time before closing an expired account", async () => {
+        const { owner, accountId, transaction } = await open(100);
+        await transactionRepository.update(transaction.id, { initiatedAt: new Date(Date.now() - 8 * 60 * 60 * 1000) });
+        const list = vi.spyOn(spotflowService, "listTransactions").mockResolvedValue({
+            transactions: [{ id: "t2", accountId, type: "credit", status: "successful", currency: "GHS", amount: 100, spotflowReference: "SPF-CRDT-lost-2" }],
+        } as any);
+        expect(await transactionService.expireGhsAccountCollections()).toBe(0);
+        expect((await transactionRepository.findById(transaction.id))?.status).toBe("completed");
+        expect(await walletBalance(owner.id)).toBeGreaterThan(0);
+        list.mockRestore();
+    });
+
     it("isn't offered until it's switched on", async () => {
         Object.assign(config, { SPOTFLOW_GHS_ACCOUNTS_ENABLED: false });
         const owner = await createUser();
@@ -140,6 +166,9 @@ describe("GHS by bank transfer (Spotflow one-time accounts)", () => {
             const sign = (key: Buffer) => ({ "webhook-id": id, "webhook-timestamp": at, "x-spotflow-signature": `v1,${crypto.createHmac("sha256", key).update(`${id}.${at}.${body}`).digest("base64")}` });
             expect(spotflowService.verifyWebhook(body, sign(Buffer.from(secret)))).toBe(true);
             expect(spotflowService.verifyWebhook(body, sign(Buffer.from(secret.slice(6))))).toBe(true);
+            // As Spotflow's docs say: "whsec_" removed and the rest base64-decoded ("_" read as base64url)
+            expect(spotflowService.verifyWebhook(body, sign(Buffer.from(secret.slice(6), "base64")))).toBe(true);
+            expect(spotflowService.verifyWebhook(body, sign(Buffer.from(secret.slice(11), "base64")))).toBe(true);
             expect(spotflowService.verifyWebhook(body, sign(Buffer.from("whsec_live_someoneelse")))).toBe(false);
             expect(spotflowService.webhookProblem(body, sign(Buffer.from("x")))).toMatch(/doesn't match/);
         } finally {
