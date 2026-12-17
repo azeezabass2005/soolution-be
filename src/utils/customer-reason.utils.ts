@@ -22,6 +22,8 @@ export const customerReason = (providerMessage?: string | null): string | null =
     if (parts.length > 1) text = parts.sort((a, b) => b.length - a.length)[0];
     if (!text || text.length < 8 || text.length > 220) return null;
     if (/[{}[\]<>]|https?:|\bundefined\b|\bnull\b|stack|exception|internal server|timeout|ECONN|socket/i.test(text)) return null;
+    // Field names and lookups from the provider's code ("channelType: momo (queried types: …)")
+    if (/\b[a-z]+[A-Z][A-Za-z]*\b|\bqueried\b|\w+:\s*\w+\s*\(/.test(text)) return null;
     if (!/[a-z]{3,}\s+[a-z]{2,}/i.test(text)) return null; // a few real words
     const sentence = text.charAt(0).toUpperCase() + text.slice(1);
     return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;

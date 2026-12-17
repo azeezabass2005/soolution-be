@@ -42,6 +42,7 @@ import platformSettingsService from "./platform-settings.service";
 import { pausedError } from "../middlewares/operations.middleware";
 import providerRateService from "./provider-rate.service";
 import providerRoutesService from "./provider-routes.service";
+import { toProvider, type MethodSwitch } from "../common/provider-routes";
 import fincraService from "./fincra.service";
 
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -318,6 +319,8 @@ class PaymentLinkService {
             amount: link.amount ?? null,
             title: link.title || link.description || null,
             methods,
+            /** Mobile money networks the admin switched off (not offered to the payer) */
+            networksOff: (await this.methodSwitch(link.currency, link.country)).networksOff ?? [],
             usage: link.usage || PAYMENT_LINK_USAGE.REUSABLE,
             /** Details the payer must give */
             collect: link.collectFields ?? [],
@@ -340,6 +343,19 @@ class PaymentLinkService {
      * if YellowCard can't be reached, so the page still loads.
      */
     private async payMethods(currency: string, linkCountry?: string | null): Promise<("momo" | "bank")[]> {
+        const ways = await this.providerPayMethods(currency, linkCountry);
+        // Less what the admin switched off for this route's provider
+        const sw = await this.methodSwitch(currency, linkCountry);
+        return ways.filter((way) => sw[way] !== false);
+    }
+
+    /** What the admin switched off for the provider taking this link's payments */
+    private async methodSwitch(currency: string, linkCountry?: string | null): Promise<MethodSwitch> {
+        const provider = toProvider(await this.receiveProvider(currency, linkCountry));
+        return provider ? providerRoutesService.methodSwitch(provider, "receive", currency, ycCountryFor(currency, linkCountry)) : {};
+    }
+
+    private async providerPayMethods(currency: string, linkCountry?: string | null): Promise<("momo" | "bank")[]> {
         const fallback: ("momo" | "bank")[] = PAYMENT_LINK_MOMO_ONLY.includes(currency) ? ["momo"] : ["momo", "bank"];
         // Spotflow takes mobile money only
         if ((await this.receiveProvider(currency, linkCountry)) === "spotflow") return ["momo"];

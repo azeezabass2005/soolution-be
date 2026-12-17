@@ -1,3 +1,4 @@
+import { providerPayerName } from "../utils/payer-name.utils";
 import config from "../config/env.config";
 import crypto from "crypto";
 import axios, { AxiosInstance } from "axios";
@@ -780,7 +781,10 @@ class YellowCardService {
             if (params.amount != null) body.amount = params.amount;
             if (params.localAmount != null) body.localAmount = params.localAmount;
             if (params.destination) {
-                body.source = params.destination;
+                // A payer's one name is accepted (sent as first and last)
+                body.source = params.destination.accountName
+                    ? { ...params.destination, accountName: providerPayerName(params.destination.accountName) }
+                    : params.destination;
             }
 
             const data = await this.post("/collections", body);

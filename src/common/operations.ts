@@ -1,5 +1,5 @@
 import { FEATURE_KEYS, FEATURE_MODES, type FeatureMode } from "./features";
-import { RoutesError, cleanStoredRoutes, mergeRoutes, type RoutesConfig } from "./provider-routes";
+import { RoutesError, cleanStoredMethodSwitches, cleanStoredRoutes, mergeMethodSwitches, mergeRoutes, type MethodSwitchesConfig, type RoutesConfig } from "./provider-routes";
 /**
  * Operational controls the admin sets: when manual payments run and at what
  * rate, and the switches that pause the platform. Stored on the platform
@@ -110,6 +110,8 @@ export interface OperationsConfig {
     alerts: AlertsConfig;
     /** Which provider moves each currency, each way (see provider-routes.ts) */
     routes: RoutesConfig;
+    /** Bank, mobile money and single networks switched off per provider route (see provider-routes.ts) */
+    methodSwitches: MethodSwitchesConfig;
     moneyMovement: MoneyMovementConfig;
     ghanaAccount: GhanaAccountConfig;
     /** Spotflow's rates and fees, set by the admin (see ManualRatesConfig) */
@@ -145,6 +147,7 @@ export const DEFAULT_OPERATIONS: OperationsConfig = {
     features: {},
     alerts: { emails: [] },
     routes: {},
+    methodSwitches: {},
     moneyMovement: {
         volatile: { on: true, movePercent: 0.3, windowMinutes: 30, everyMinutes: 60 },
         batch: { on: true, minCount: 2, maxAmountNgn: 500_000 },
@@ -209,6 +212,7 @@ export function withOperationDefaults(stored: unknown): OperationsConfig {
         features: { ...(s.features ?? {}) },
         alerts: { emails: Array.isArray(s.alerts?.emails) ? s.alerts!.emails.map(String) : [] },
         routes: cleanStoredRoutes(s.routes),
+        methodSwitches: cleanStoredMethodSwitches(s.methodSwitches),
         moneyMovement: moneyMovementDefaults(s.moneyMovement),
         ghanaAccount: {
             rate: Number(s.ghanaAccount?.rate) > 0 ? Number(s.ghanaAccount?.rate) : 0,
@@ -388,13 +392,21 @@ function mergeMoneyMovement(current: MoneyMovementConfig, patch: unknown): Money
 /** Checks an admin's change and merges it into the current config (throws OperationsError) */
 export function mergeOperations(current: OperationsConfig, patch: unknown): OperationsConfig {
     if (!patch || typeof patch !== "object") throw new OperationsError("Operations settings must be an object");
-    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig>; routes?: unknown; moneyMovement?: unknown; ghanaAccount?: unknown; spotflowRates?: unknown; treasury?: unknown; adminDashboard?: unknown };
-    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) }, moneyMovement: structuredClone(current.moneyMovement ?? DEFAULT_OPERATIONS.moneyMovement), ghanaAccount: structuredClone(current.ghanaAccount ?? DEFAULT_OPERATIONS.ghanaAccount), spotflowRates: structuredClone(current.spotflowRates ?? {}), treasury: structuredClone(current.treasury ?? DEFAULT_OPERATIONS.treasury), adminDashboard: structuredClone(current.adminDashboard ?? DEFAULT_OPERATIONS.adminDashboard) };
+    const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig>; routes?: unknown; methodSwitches?: unknown; moneyMovement?: unknown; ghanaAccount?: unknown; spotflowRates?: unknown; treasury?: unknown; adminDashboard?: unknown };
+    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) }, methodSwitches: { ...(current.methodSwitches ?? {}) }, moneyMovement: structuredClone(current.moneyMovement ?? DEFAULT_OPERATIONS.moneyMovement), ghanaAccount: structuredClone(current.ghanaAccount ?? DEFAULT_OPERATIONS.ghanaAccount), spotflowRates: structuredClone(current.spotflowRates ?? {}), treasury: structuredClone(current.treasury ?? DEFAULT_OPERATIONS.treasury), adminDashboard: structuredClone(current.adminDashboard ?? DEFAULT_OPERATIONS.adminDashboard) };
     if (p.treasury !== undefined) next.treasury = mergeTreasury(p.treasury, next.treasury);
     if (p.adminDashboard !== undefined) next.adminDashboard = mergeAdminDashboard(p.adminDashboard);
     if (p.moneyMovement !== undefined) next.moneyMovement = mergeMoneyMovement(next.moneyMovement, p.moneyMovement);
     if (p.ghanaAccount !== undefined) next.ghanaAccount = mergeGhanaAccount(next.ghanaAccount, p.ghanaAccount);
     if (p.spotflowRates !== undefined) next.spotflowRates = mergeManualRates(next.spotflowRates, p.spotflowRates);
+    if (p.methodSwitches !== undefined) {
+        try {
+            next.methodSwitches = mergeMethodSwitches(next.methodSwitches, p.methodSwitches);
+        } catch (error) {
+            if (error instanceof RoutesError) throw new OperationsError(error.message);
+            throw error;
+        }
+    }
     if (p.routes !== undefined) {
         try {
             next.routes = mergeRoutes(next.routes, p.routes);

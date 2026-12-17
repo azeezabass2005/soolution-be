@@ -45,7 +45,7 @@ vi.mock("../src/utils/notification.utils", () => ({
 
 import crypto from "crypto";
 import { eq } from "drizzle-orm";
-import { notifications } from "../src/db/schema";
+import { notifications, transactions as transactionsTable } from "../src/db/schema";
 import { exec } from "../src/repositories/utils";
 import approvalService from "../src/services/approval.service";
 import ogatewayService, { OGatewayError } from "../src/services/ogateway.service";
@@ -283,6 +283,37 @@ describe("OGateway (GHS and KES mobile money)", () => {
         expect(await walletBalance(user.id)).toBe(11_880);
         expect(await accountBalance(ogCashAccountCode("KES"))).toBe(12_000);
         expect((await reconciliationService.runFullReconciliation()).status).toBe("clean");
+    });
+
+    it("tells the app which networks are off on the route's provider, and refuses one", async () => {
+        const adminId = await route({ "send:KES": { main: "o" } });
+        await platformSettingsService.updateSettings({ operations: { methodSwitches: { "send:KES@o": { networksOff: ["Mpesa"] }, "send:KES@y": { bank: false } } } }, adminId);
+        // Only the provider sending KES now (OGateway) counts
+        expect((await providerRoutesService.methodsTable())["send:KES"]).toEqual({ networksOff: ["Mpesa"] });
+        const user = await createUser();
+        await fundWallet(user.id, 50_000);
+        await expect(send(user.id)).rejects.toMatchObject({ details: { code: "NETWORK_OFF" } });
+        expect(og.payoutMobileMoney).not.toHaveBeenCalled();
+        expect(await walletBalance(user.id)).toBe(50_000);
+    });
+
+    it("ends a receive whose prompt was never approved, after six hours", async () => {
+        await route({ "receive:KES": { main: "o" } });
+        const user = await createUser();
+        og.collectMobileMoney.mockResolvedValue({ id: "og-c9", status: "INITIATED" });
+        const transaction: any = await transactionService.createOGatewayCollectionTransaction({
+            amount: 100, fromCurrency: "KES", toCurrency: "NGN",
+            destination: { accountName: "Precious", accountNumber: "+254705362461", accountType: "momo", network: "Mpesa" },
+        }, user.id);
+        og.getPayment.mockResolvedValue({ id: "og-c9", status: "INITIATED", reference_business: transaction.reference });
+
+        await transactionService.pollOGatewayStatus(transaction.id);
+        expect((await transactionRepository.findById(transaction.id))?.status).toBe("processing");
+
+        await exec().update(transactionsTable).set({ createdAt: new Date(Date.now() - 7 * 3_600_000) }).where(eq(transactionsTable.id, transaction.id));
+        await transactionService.pollOGatewayStatus(transaction.id);
+        expect((await transactionRepository.findById(transaction.id))?.status).toBe("failed");
+        expect(await walletBalance(user.id)).toBe(0);
     });
 
     it("accepts only webhooks signed with the secret", () => {

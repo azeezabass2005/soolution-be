@@ -1,3 +1,4 @@
+import { providerPayerName } from "../utils/payer-name.utils";
 import axios, { AxiosInstance } from "axios";
 import crypto from "crypto";
 import config from "../config/env.config";
@@ -271,7 +272,9 @@ class SpotflowService {
         customer: { email: string; name?: string; phoneNumber?: string };
         callBackUrl?: string; expiresIn?: number; metadata?: Record<string, unknown>;
     }): Promise<{ reference?: string; checkoutUrl: string; paymentCode?: string; status?: string; expiryTime?: string }> {
-        const data: any = await this.request("post", "/payments/initialize", { body: input });
+        // A payer's one name is accepted (sent as first and last)
+        const customer = input.customer.name ? { ...input.customer, name: providerPayerName(input.customer.name) } : input.customer;
+        const data: any = await this.request("post", "/payments/initialize", { body: { ...input, customer } });
         const out = data?.data ?? data;
         if (!out?.checkoutUrl) throw new SpotflowError("Spotflow returned no checkout page", 502, data);
         return out;

@@ -1,3 +1,4 @@
+import { providerPayerName } from "../utils/payer-name.utils";
 import axios, { AxiosInstance } from "axios";
 import crypto from "crypto";
 import https from "https";
@@ -356,7 +357,8 @@ class FincraService {
         // (it's optional there): send it only when it looks international, and drop it if refused
         const phone = String(input.customer.phoneNumber ?? "").replace(/[\s()-]/g, "");
         let customer: { name: string; email: string; phoneNumber?: string } = {
-            name: input.customer.name,
+            // A payer's one name is accepted (sent as first and last)
+            name: providerPayerName(input.customer.name),
             email: input.customer.email,
             ...(/^\+?\d{10,15}$/.test(phone) ? { phoneNumber: phone } : {}),
         };

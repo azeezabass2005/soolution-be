@@ -161,3 +161,122 @@ export function pickRoute(
     const list = ready.length ? [...ready, ...ordered.filter((p) => !ready.includes(p))] : ordered;
     return { main: list[0], backup: list[1] ?? null, chosen: true };
 }
+
+/**
+ * The admin's switches for how a provider moves a currency (per route row:
+ * direction, currency and, for the CFA francs, country): bank and mobile
+ * money each on or off, and single mobile money networks off. Only what's
+ * off is stored; a missing entry means everything is on.
+ *
+ * Stored on the operations settings (`operations.methodSwitches`) as
+ *   { "receive:TZS@y": { momo: false }, "send:KES@f": { networksOff: ["Airtel Kenya"] } }
+ * Networks are the names customers pick from ("Mpesa", "MTN Momo").
+ */
+export type PayMethod = "bank" | "momo";
+export interface MethodSwitch {
+    bank?: false;
+    momo?: false;
+    networksOff?: string[];
+}
+export type MethodSwitchesConfig = Record<string, MethodSwitch>;
+
+const METHOD_KEY = /^(send|receive):([A-Z]{3})(-([A-Z]{2}))?@([a-z])$/;
+
+export const methodKey = (direction: Direction, currency: string, country: string | null | undefined, provider: Provider) =>
+    `${routeKey(direction, currency, country)}@${PROVIDER_CODE[provider]}`;
+
+/** Only what's off, or null when everything is on */
+const tidySwitch = (value: any): MethodSwitch | null => {
+    const out: MethodSwitch = {};
+    if (value?.bank === false) out.bank = false;
+    if (value?.momo === false) out.momo = false;
+    const networks = Array.isArray(value?.networksOff)
+        ? [...new Set(value.networksOff.map((n: unknown) => String(n ?? "").replace(/\s+/g, " ").trim()).filter(Boolean))] as string[]
+        : [];
+    if (networks.length) out.networksOff = networks;
+    return Object.keys(out).length ? out : null;
+};
+
+/** Checks an admin's switches (throws RoutesError). `null` for a key turns everything back on. */
+export function mergeMethodSwitches(current: MethodSwitchesConfig, patch: unknown): MethodSwitchesConfig {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new RoutesError("Payment option switches must be an object");
+    const next: MethodSwitchesConfig = { ...current };
+    for (const [rawKey, value] of Object.entries(patch as Record<string, unknown>)) {
+        const key = rawKey.trim();
+        const m = METHOD_KEY.exec(key);
+        if (!m) throw new RoutesError(`${rawKey} isn't a switch key like "send:KES@f"`);
+        const provider = toProvider(m[5]);
+        if (!provider) throw new RoutesError(`Unknown provider in ${rawKey}`);
+        if (!supports(provider, m[1] as Direction, m[2])) throw new RoutesError(`${PROVIDER_LABELS[provider]} can't ${m[1]} ${m[2]}`);
+        if (value === null) {
+            delete next[key];
+            continue;
+        }
+        if (typeof value !== "object" || Array.isArray(value)) throw new RoutesError(`The switches for ${key} must be an object`);
+        const v = value as Record<string, unknown>;
+        for (const field of ["bank", "momo"] as const) {
+            if (v[field] !== undefined && typeof v[field] !== "boolean") throw new RoutesError(`${field} must be on or off`);
+        }
+        if (v.networksOff !== undefined) {
+            if (!Array.isArray(v.networksOff)) throw new RoutesError("Networks that are off must be a list");
+            if (v.networksOff.length > 20) throw new RoutesError("Up to 20 networks per route");
+            if (v.networksOff.some((n) => typeof n !== "string" || !n.trim() || n.length > 60)) throw new RoutesError("Name each network that's off");
+        }
+        const tidy = tidySwitch(v);
+        if (tidy) next[key] = tidy;
+        else delete next[key];
+    }
+    return next;
+}
+
+/** The stored switches, dropping anything malformed */
+export function cleanStoredMethodSwitches(stored: unknown): MethodSwitchesConfig {
+    const out: MethodSwitchesConfig = {};
+    if (!stored || typeof stored !== "object") return out;
+    for (const [key, value] of Object.entries(stored as Record<string, unknown>)) {
+        if (!METHOD_KEY.test(key)) continue;
+        const tidy = tidySwitch(value);
+        if (tidy) out[key] = tidy;
+    }
+    return out;
+}
+
+/** The switches for a payment: the country's own, else the currency's */
+export function methodSwitchFor(
+    switches: MethodSwitchesConfig | undefined,
+    direction: Direction,
+    currency: string,
+    country: string | null | undefined,
+    provider: Provider,
+): MethodSwitch {
+    const all = switches ?? {};
+    return (country ? all[methodKey(direction, currency, country, provider)] : undefined) ?? all[methodKey(direction, currency, null, provider)] ?? {};
+}
+
+/** "bank" for a bank account, "momo" for any mobile money wallet ("mpesa", "mobile_money") */
+export const payMethodOf = (accountType: unknown): PayMethod | null => {
+    const t = String(accountType ?? "").trim().toLowerCase();
+    if (!t) return null;
+    return t === "bank" || t === "bank_transfer" ? "bank" : "momo";
+};
+
+/**
+ * A network's name reduced so the names customers pick, provider codes and
+ * spellings agree: "MTN Momo", "MTN" and "mtn" are one network, as are
+ * "Telecel (Vodafone)" and "VOD", "AirtelTigo" and "ATM", "Mpesa" and "M-Pesa".
+ */
+const NETWORK_ALIASES: Record<string, string> = {
+    vod: "telecel", vodafone: "telecel", telecelvodafone: "telecel", vodafonecash: "telecel", telecelcash: "telecel",
+    atm: "airteltigo", at: "airteltigo", airteltigomoney: "airteltigo",
+    mpesake: "mpesa", safaricom: "mpesa", safaricommpesa: "mpesa", mpsake: "mpesa",
+};
+export const networkKey = (name: unknown): string => {
+    const raw = String(name ?? "").toLowerCase().replace(/\b(mobile|money|momo|cash)\b/g, " ").replace(/[^a-z0-9]/g, "");
+    return NETWORK_ALIASES[raw] ?? raw;
+};
+
+/** Whether the admin switched this network off */
+export const networkIsOff = (sw: MethodSwitch, network: unknown): boolean => {
+    const key = networkKey(network);
+    return !!key && (sw.networksOff ?? []).some((n) => networkKey(n) === key);
+};

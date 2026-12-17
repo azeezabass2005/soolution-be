@@ -1,3 +1,4 @@
+import { providerPayerName } from "../utils/payer-name.utils";
 import axios, { AxiosInstance } from "axios";
 import crypto from "crypto";
 import config from "../config/env.config";
@@ -143,6 +144,8 @@ class OGatewayService {
     async collectMobileMoney(input: { reference: string; amount: number; currency: string; network: string; accountName: string; accountNumber: string; reason: string; email?: string }): Promise<OGatewayPayment> {
         const data = await this.request<OGatewayPayment | OGatewayPayment[]>("post", "/collections/mobilemoney", {
             ...input,
+            // A payer's one name is accepted (sent as first and last)
+            accountName: providerPayerName(input.accountName),
             callbackURL: config.OGATEWAY_CALLBACK_URL || undefined,
         });
         return Array.isArray(data) ? data[0] ?? {} : data ?? {};

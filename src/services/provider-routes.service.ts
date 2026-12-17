@@ -6,8 +6,8 @@ import type { YellowCardMarket } from "./yellowcard.service";
 import logger from "../utils/logger.utils";
 import providerHealthService from "./provider-health.service";
 import {
-    CAPABILITIES, PROVIDERS, PROVIDER_CODE, PROVIDER_LABELS, defaultProvider, pickRoute, routableCurrencies, routeKey, supports,
-    type Direction, type Provider, type RoutesConfig,
+    CAPABILITIES, PROVIDERS, PROVIDER_CODE, PROVIDER_LABELS, defaultProvider, methodSwitchFor, networkIsOff, payMethodOf, pickRoute, routableCurrencies, routeKey, supports,
+    type Direction, type MethodSwitch, type PayMethod, type Provider, type RoutesConfig,
 } from "../common/provider-routes";
 
 /**
@@ -62,6 +62,67 @@ class ProviderRoutesService {
     /** Initial submissions need the effective route. Only the server can try a backup after a refusal. */
     async assertPrimary(provider: Provider, direction: Direction, currency: string, country?: string | null) {
         return this.assertUses(provider, direction, currency, country, false);
+    }
+
+    /** What the admin switched off for this provider's route (country first, then the currency's) */
+    async methodSwitch(provider: Provider, direction: Direction, currency: string, country?: string | null): Promise<MethodSwitch> {
+        const { methodSwitches } = await platformSettingsService.getOperations();
+        const cur = String(currency || "").toUpperCase();
+        return methodSwitchFor(methodSwitches, direction, cur, ycCountryFor(cur, country), provider);
+    }
+
+    /** Whether bank or mobile money is on for this provider's route */
+    async methodOn(provider: Provider, direction: Direction, currency: string, country: string | null | undefined, method: PayMethod): Promise<boolean> {
+        return (await this.methodSwitch(provider, direction, currency, country))[method] !== false;
+    }
+
+    /**
+     * Throws when the admin switched off this way of paying (bank or mobile
+     * money) or this mobile money network for the provider's route.
+     */
+    async assertMethodOn(provider: Provider, direction: Direction, currency: string, country: string | null | undefined, accountType: unknown, network?: unknown): Promise<void> {
+        const method = payMethodOf(accountType);
+        if (!method) return;
+        const cur = String(currency || "").toUpperCase();
+        const sw = await this.methodSwitch(provider, direction, cur, country);
+        if (sw[method] === false) {
+            throw errorResponseMessage.createError(
+                400,
+                `${method === "bank" ? "Bank" : "Mobile money"} isn't available for ${cur} right now. Choose another way to ${direction === "send" ? "send" : "pay"}.`,
+                ErrorSeverity.LOW,
+                { code: "METHOD_OFF", method },
+            );
+        }
+        if (method === "momo" && networkIsOff(sw, network)) {
+            throw errorResponseMessage.createError(
+                400,
+                "This mobile money provider isn't available right now. Choose another provider.",
+                ErrorSeverity.LOW,
+                { code: "NETWORK_OFF" },
+            );
+        }
+    }
+
+    /**
+     * What's switched off on each currency's current provider, each way (CFA
+     * countries separately), for the app to grey out options. Keys as in
+     * table(); routes with everything on are left out.
+     */
+    async methodsTable(): Promise<Record<string, MethodSwitch>> {
+        const { methodSwitches } = await platformSettingsService.getOperations();
+        const out: Record<string, MethodSwitch> = {};
+        if (!methodSwitches || !Object.keys(methodSwitches).length) return out;
+        for (const direction of ["send", "receive"] as const) {
+            for (const currency of routableCurrencies(direction)) {
+                for (const country of [null, ...(MULTI_COUNTRY_CURRENCIES[currency] ?? [])]) {
+                    const provider = await this.providerFor(direction, currency, country);
+                    if (!provider) continue;
+                    const sw = methodSwitchFor(methodSwitches, direction, currency, country ?? ycCountryFor(currency, null), provider);
+                    if (Object.keys(sw).length) out[routeKey(direction, currency, country)] = sw;
+                }
+            }
+        }
+        return out;
     }
 
     /** YellowCard markets require a live channel. Other providers use their configured corridors. */

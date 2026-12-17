@@ -169,7 +169,22 @@ const ycFailureText = (record: any, status: string): string =>
     [`status ${status}`, record?.errorCode, record?.errorMessage || record?.reason || record?.message || record?.statusReason]
         .filter((v) => typeof v === "string" && v.trim()).join(" — ").slice(0, 1000);
 
+/**
+ * YellowCard's answer when the number given doesn't belong to a network it has
+ * open there ("No active channel found for channelType: momo …"). We only offer
+ * ways it has open, so it's the number (or its network) to check.
+ */
+const NO_CHANNEL_FOR_NUMBER = /no active channel/i;
+
+/** A mobile money prompt OGateway still calls "initiated" this long after is never coming (they expire in minutes) */
+const OG_PROMPT_EXPIRES_MS = 6 * 60 * 60 * 1000;
+
 const providerFailureMessage = (providerMessage: string, flow: "send" | "receive"): string => {
+    if (NO_CHANNEL_FOR_NUMBER.test(providerMessage || "")) {
+        return flow === "send"
+            ? "We couldn't send this payment: check the recipient's number and network, then try again."
+            : "We couldn't start this payment: check the phone number and mobile money network, then try again.";
+    }
     const reason = customerReason(providerMessage);
     const general = providerFailureCategory(providerMessage, flow);
     if (!reason) return general;
@@ -1044,6 +1059,8 @@ class TransactionService {
         await currencyAccessService.assertRouteOn(userId, "send", params.toCurrency, ycCountryFor(params.toCurrency, params.destination?.country));
         // The admin may route this currency through another provider
         await providerRoutesService.assertUses("yellowcard", "send", params.toCurrency, ycCountryFor(params.toCurrency, params.destination?.country));
+        // Bank, mobile money or this network may be switched off for the route
+        await providerRoutesService.assertMethodOn("yellowcard", "send", params.toCurrency, ycCountryFor(params.toCurrency, params.destination?.country), params.destination?.accountType, params.destination?.network);
         const { amount, fromCurrency, toCurrency, destination, idempotencyKey, pin } = params;
         const walletCurrency = walletSendService.resolveWalletCurrency(params.walletCurrency, toCurrency);
 
@@ -1472,12 +1489,21 @@ class TransactionService {
         if (!detail?.ycSequenceId) {
             throw errorResponseMessage.createError(400, "This transaction has no payment reference yet.", ErrorSeverity.MEDIUM);
         }
+        // A receive is a YellowCard collection: looked up as a payment it's never found
+        // (the sweeper used to check every stuck YellowCard transaction this way)
+        if (detail.ycCollectionId) return this.pollYellowCardCollectionStatus(transactionId);
 
         // Lookup payment status from YellowCard
         let ycPayment: any;
         try {
             ycPayment = await yellowCardService.lookupPaymentBySequenceId(detail.ycSequenceId);
         } catch (error: any) {
+            // Not a payment: a collection whose id wasn't kept is found by its reference
+            const notFound = /PaymentNotFound|not ?found|invalid sequenceId/i.test(String(error?.ycError?.code || "") + " " + String(error?.ycError?.message || error?.message || ""));
+            if (notFound) {
+                const asCollection = await yellowCardService.lookupCollectionBySequenceId(detail.ycSequenceId).catch(() => null);
+                if (asCollection) return this.pollYellowCardCollectionStatus(transactionId);
+            }
             logger.error("Failed to poll YellowCard payment status", {
                 transactionId,
                 sequenceId: detail.ycSequenceId,
@@ -1624,6 +1650,7 @@ class TransactionService {
         const purposeOf = paymentReasonOf(params, { required: false });
         await currencyAccessService.assertRouteOn(userId, "receive", params.fromCurrency, ycCountryFor(params.fromCurrency, params.sender?.country));
         await providerRoutesService.assertUses("yellowcard", "receive", params.fromCurrency, ycCountryFor(params.fromCurrency, params.sender?.country));
+        await providerRoutesService.assertMethodOn("yellowcard", "receive", params.fromCurrency, ycCountryFor(params.fromCurrency, params.sender?.country), params.destination?.accountType, params.destination?.network);
         const { amount, fromCurrency, toCurrency, destination, idempotencyKey, paymentLinkId } = params;
         const topUp = params.topUp === true && !paymentLinkId;
 
@@ -2134,6 +2161,7 @@ class TransactionService {
         const routeCountry = currency === 'GHS' ? null : country;
         await currencyAccessService.assertRouteOn(userId, 'send', currency, routeCountry);
         await providerRoutesService.assertUses('fincra', 'send', currency, routeCountry);
+        await providerRoutesService.assertMethodOn('fincra', 'send', currency, routeCountry, params.destination?.accountType, params.destination?.network);
         const { destination, idempotencyKey, pin } = params;
         const amount = Math.round(Number(params.amount) * 100) / 100;
         const walletCurrency = walletSendService.resolveWalletCurrency(params.walletCurrency, currency);
@@ -2654,6 +2682,7 @@ class TransactionService {
         const purposeOf = paymentReasonOf(params, { required: false });
         await currencyAccessService.assertRouteOn(userId, 'receive', 'GHS');
         await providerRoutesService.assertUses('fincra', 'receive', 'GHS');
+        await providerRoutesService.assertMethodOn('fincra', 'receive', 'GHS', null, 'momo', (params as any).sender?.network);
         const { idempotencyKey, paymentLinkId } = params;
         const amount = Number(params.amount);
         if (!amount || amount <= 0) {
@@ -2850,6 +2879,13 @@ class TransactionService {
         const country = ycCountryFor(cur, params.country) || null;
         await currencyAccessService.assertRouteOn(userId, 'receive', cur, country);
         await providerRoutesService.assertUses('fincra', 'receive', cur, country);
+        // Fincra's page offers only the ways the admin has on for this route
+        const offSwitch = await providerRoutesService.methodSwitch('fincra', 'receive', cur, country);
+        const checkoutMethods = FINCRA_CHECKOUT_METHODS[cur].filter((m) =>
+            m === 'mobile_money' ? offSwitch.momo !== false : m === 'bank_transfer' ? offSwitch.bank !== false : true);
+        if (!checkoutMethods.some((m) => m === 'mobile_money' || m === 'bank_transfer')) {
+            throw errorResponseMessage.createError(400, `${cur} payments aren't available right now. Please try again later.`, ErrorSeverity.LOW, { code: 'METHOD_OFF' });
+        }
         const { idempotencyKey, paymentLinkId } = params;
         const amount = Number(params.amount);
         if (!amount || amount <= 0) throw errorResponseMessage.payloadIncorrect("Amount must be a positive number");
@@ -2936,7 +2972,7 @@ class TransactionService {
                 currency: cur,
                 amount,
                 customer: { name: payerName, email: payerEmail, ...(params.payer?.phone ? { phoneNumber: params.payer.phone } : {}) },
-                paymentMethods: FINCRA_CHECKOUT_METHODS[cur],
+                paymentMethods: checkoutMethods,
                 feeBearer: 'business',
                 reference,
                 redirectUrl: params.redirectUrl,
@@ -2989,6 +3025,7 @@ class TransactionService {
         const purposeOf = paymentReasonOf(params, { required: false });
         await currencyAccessService.assertRouteOn(userId, 'receive', cur, null);
         await providerRoutesService.assertUses('spotflow', 'receive', cur, null);
+        await providerRoutesService.assertMethodOn('spotflow', 'receive', cur, null, 'momo');
         const { idempotencyKey, paymentLinkId } = params;
         const amount = Math.round(Number(params.amount) * 100) / 100;
         if (!(amount > 0)) throw errorResponseMessage.payloadIncorrect("Amount must be a positive number");
@@ -4032,6 +4069,7 @@ class TransactionService {
         if (!OGATEWAY_WAYS[cur] || !country) throw errorResponseMessage.createError(400, `${cur} can't be sent this way`, ErrorSeverity.LOW);
         await currencyAccessService.assertRouteOn(userId, 'send', cur, country);
         await providerRoutesService.assertUses('ogateway', 'send', cur, country);
+        await providerRoutesService.assertMethodOn('ogateway', 'send', cur, country, params.destination?.accountType || 'momo', params.destination?.network);
         const { destination, idempotencyKey, pin } = params;
         if (String(destination?.accountType || 'momo').toLowerCase() === 'bank') {
             throw errorResponseMessage.createError(400, `${cur} goes to mobile money on this route. Choose mobile money.`, ErrorSeverity.LOW);
@@ -4259,6 +4297,7 @@ class TransactionService {
         if (params.toCurrency && params.toCurrency !== 'NGN') throw errorResponseMessage.payloadIncorrect(`${cur} payments are credited to your NGN wallet.`);
         await currencyAccessService.assertRouteOn(userId, 'receive', cur, country);
         await providerRoutesService.assertUses('ogateway', 'receive', cur, country);
+        await providerRoutesService.assertMethodOn('ogateway', 'receive', cur, country, params.destination?.accountType || 'momo', params.destination?.network);
         const { destination, idempotencyKey, paymentLinkId } = params;
         const topUp = params.topUp === true && !paymentLinkId;
         if (String(destination?.accountType || 'momo').toLowerCase() === 'bank') {
@@ -4462,6 +4501,19 @@ class TransactionService {
         if (!detail?.providerId) return { providerStatus: detail?.providerStatus || 'unknown' };
         const payment = await ogatewayService.getPayment(detail.providerId);
         await this.handleOGatewayPayment({ ...payment, reference_business: payment.reference_business || detail.providerReference || undefined });
+        // A mobile money prompt nobody approved: OGateway leaves it "initiated" for good, so it ends here.
+        // Only receives (no money of ours has moved); a send is left for the team.
+        const fresh = await transactionRepository.findById(transactionId);
+        const isReceive = !!fresh && fresh.fromCurrency !== 'NGN';
+        const ageMs = fresh ? Date.now() - new Date(fresh.createdAt).getTime() : 0;
+        if (fresh && isReceive && ogOutcome(payment.status) === 'processing'
+            && (fresh.status === TRANSACTION_STATUS.PENDING || fresh.status === TRANSACTION_STATUS.PROCESSING)
+            && ageMs > OG_PROMPT_EXPIRES_MS) {
+            if (await this.claimStatus(fresh, TRANSACTION_STATUS.FAILED as TransactionStatus, { failedAt: new Date(), providerMessage: `OGateway still ${String(payment.status || 'pending')} after ${Math.round(ageMs / 3_600_000)}h: the payer didn't approve the prompt` })) {
+                await transactionDetailRepository.update(detail.id, { providerStatus: 'expired' });
+                logger.info("OGateway receive expired: the prompt was never approved", { transactionId, ogateway: payment.status });
+            }
+        }
         const transaction = await transactionRepository.findViewById(transactionId);
         return { transaction, providerStatus: String(payment.status || '').toLowerCase() };
     };

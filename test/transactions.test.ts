@@ -185,6 +185,50 @@ describe("TransactionService", () => {
         });
     });
 
+    describe("YellowCard collection: payment options and refusals", () => {
+        const collect = (userId: string, network = "Mpesa", accountType = "momo") =>
+            transactionService.createYellowCardCollectionTransaction(
+                { amount: 2000, fromCurrency: "KES", toCurrency: "NGN", sender: { country: "KE" }, destination: { accountType, accountName: "Precious", accountNumber: "+254712345678", network } },
+                userId,
+            );
+
+        it("refuses mobile money, or a network, an admin switched off for the route", async () => {
+            const user = await createUser();
+            await platformSettingsService.updateSettings({ operations: { methodSwitches: { "receive:KES@y": { networksOff: ["Mpesa"] } } } }, ADMIN_ID);
+            await expect(collect(user.id, "M-Pesa")).rejects.toMatchObject({ details: { code: "NETWORK_OFF" } });
+            await platformSettingsService.updateSettings({ operations: { methodSwitches: { "receive:KES@y": { momo: false } } } }, ADMIN_ID);
+            await expect(collect(user.id, "Airtel Kenya")).rejects.toMatchObject({ details: { code: "METHOD_OFF", method: "momo" } });
+            expect(yc.submitCollectionRequest).not.toHaveBeenCalled();
+            await platformSettingsService.updateSettings({ operations: { methodSwitches: { "receive:KES@y": null } } }, ADMIN_ID);
+        });
+
+        it("asks to check the number when YellowCard finds no channel for it, without its own words", async () => {
+            const user = await createUser();
+            yc.submitCollectionRequest.mockRejectedValueOnce(Object.assign(new Error("Request failed with status code 400"), {
+                ycError: { code: "BadRequest", message: "No active channel found for channelType: momo (queried types: momo, p2pmomo), country: TZ, currency: TZS" },
+            }));
+            const error: any = await collect(user.id).catch((e) => e);
+            expect(error.message).toBe("We couldn't start this payment: check the phone number and mobile money network, then try again.");
+        });
+    });
+
+    describe("a stuck YellowCard receive", () => {
+        it("is checked as a collection (not a payment) and settles on YellowCard's answer", async () => {
+            const user = await createUser();
+            yc.submitCollectionRequest.mockResolvedValue({ id: "col-stuck", status: "processing" });
+            const created: any = await transactionService.createYellowCardCollectionTransaction(
+                { amount: 2000, fromCurrency: "KES", toCurrency: "NGN", sender: { country: "KE" }, destination: { accountType: "momo", network: "Mpesa" } },
+                user.id,
+            );
+            yc.lookupCollection.mockResolvedValue({ status: "expired" });
+            // The sweeper calls the payment check for every stuck YellowCard transaction
+            await transactionService.pollYellowCardStatus(created.id);
+            expect(yc.lookupPaymentBySequenceId).not.toHaveBeenCalled();
+            expect((await transactionRepository.findById(created.id))?.status).toBe("failed");
+            expect(await walletBalance(user.id)).toBe(0);
+        });
+    });
+
     // GHS sends and payment-link receives (Fincra) are covered in ghs.test.ts
 
     describe("manual payouts paid from a wallet", () => {
