@@ -45,8 +45,8 @@ describe("YellowCard currencies on offer", () => {
             ] };
         });
         const config = await yellowCardService.getCountryConfig("TZ", "TZS");
-        // An EFT channel is a bank transfer (South Africa names its bank payments that way)
-        expect(config).toMatchObject({ send: true, receive: true, sendMin: 1000, sendMax: 900000, channelTypes: ["momo", "bank"], channels: { send: ["momo", "bank"], receive: ["bank"] } });
+        // Only bank and momo channels count: an EFT channel is ignored
+        expect(config).toMatchObject({ send: true, receive: false, sendMin: 1000, sendMax: 900000, channelTypes: ["momo", "bank"], channels: { send: ["momo", "bank"], receive: [] } });
         get.mockRestore();
     });
 });
@@ -80,7 +80,7 @@ describe("which ways money moves, per direction", () => {
         get.mockRestore();
     });
 
-    it("counts South Africa's EFT channel as a bank payout, and asks YellowCard for EFT when paying a bank there", async () => {
+    it("ignores South Africa's EFT channel and always asks YellowCard for plain bank", async () => {
         const svc: any = yellowCardService;
         const posted: any[] = [];
         const get = vi.spyOn(svc, "get").mockImplementation(async (path: any, params: any) => {
@@ -95,13 +95,13 @@ describe("which ways money moves, per direction", () => {
         const post = vi.spyOn(svc, "post").mockImplementation(async (_path: any, body: any) => { posted.push(body); return { id: "p1" }; });
         svc.countryConfigCache?.clear?.();
         const config = await yellowCardService.getCountryConfig("ZA", "ZAR");
-        expect(config).toMatchObject({ send: true, receive: true, channels: { send: ["bank"], receive: ["bank"] } });
+        expect(config).toMatchObject({ send: false, receive: true, channels: { send: [], receive: ["bank"] } });
         await yellowCardService.submitPaymentRequest({
             channelType: "bank", country: "ZA", currency: "ZAR", sequenceId: "s1", localAmount: 100,
             sender: { name: "Ada Obi", email: "ada@example.test" } as any,
             destination: { accountName: "Thabo", accountNumber: "123", accountType: "bank", networkId: "absa", country: "ZA" },
         });
-        expect(posted[0].channelType).toBe("eft");
+        expect(posted[0].channelType).toBe("bank");
         get.mockRestore();
         post.mockRestore();
     });

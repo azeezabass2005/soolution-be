@@ -22,12 +22,12 @@ export interface YellowCardMarket {
 const NETWORK_CACHE_MS = 30 * 60 * 1000;
 
 /**
- * YellowCard's channel types we pay through. South Africa's bank transfers are
- * "eft" there: for us that's a bank payout like any other.
+ * YellowCard's channel types we pay through: only "bank" and "momo", in every
+ * country. Others (eft, virtualbank, highvolumeotc, p2p…) are never used.
  */
 const ourChannelType = (raw: unknown): YellowCardChannelType | null => {
     const t = String(raw || "").toLowerCase();
-    if (t === "bank" || t === "eft") return "bank";
+    if (t === "bank") return "bank";
     if (t === "momo") return "momo";
     return null;
 };
@@ -480,21 +480,6 @@ class YellowCardService {
         return asOurRows(Array.isArray(data?.channels) ? data.channels : Array.isArray(data) ? data : [], currency);
     }
 
-    /**
-     * The channel type to ask YellowCard for: ours, except where its bank
-     * transfers go by another name (South Africa's "eft"). Falls back to ours
-     * if the channel list can't be read.
-     */
-    private async ycChannelTypeFor(country: string, currency: string, rampType: "withdraw" | "deposit", type: YellowCardChannelType): Promise<string> {
-        try {
-            const rows = (await this.activeChannels(country, currency)).filter((c) => c.rampType === rampType && c.channelType === type);
-            if (!rows.length || rows.some((c) => c.ycChannelType === type)) return type;
-            return String(rows[0].ycChannelType);
-        } catch {
-            return type;
-        }
-    }
-
     private async arrivalTimes(country: string, currency: string) {
         return this.arrivalFromRows(await this.activeChannels(country, currency));
     }
@@ -769,7 +754,7 @@ class YellowCardService {
             const recipient = this.kycPerson(params.sender);
 
             const body: any = {
-                channelType: await this.ycChannelTypeFor(params.country, params.currency, "deposit", params.channelType),
+                channelType: params.channelType,
                 country: params.country,
                 currency: params.currency,
                 sequenceId: params.sequenceId,
@@ -866,7 +851,7 @@ class YellowCardService {
     }) {
         try {
             const body: any = {
-                channelType: await this.ycChannelTypeFor(params.country, params.currency, "withdraw", params.channelType),
+                channelType: params.channelType,
                 country: params.country,
                 currency: params.currency,
                 sequenceId: params.sequenceId,
