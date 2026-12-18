@@ -31,7 +31,7 @@ import AuditLogService from "./audit-log.service";
 import { validateTransactionAmount, getTransactionLimits } from "../config/transaction-limits.config";
 import yellowCardService, { YellowCardChannelType, YellowCardCountryConfig } from "./yellowcard.service";
 import fincraService, { FINCRA_CHECKOUT_METHODS, FINCRA_PAYOUT_WAYS, FincraError, ghanaIntl, ghsMomoOperator, isFincraCheckoutCurrency } from "./fincra.service";
-import spotflowService from "./spotflow.service";
+import spotflowService, { SpotflowError, spotflowTransferOutcome } from "./spotflow.service";
 
 /** How long a one-time GHS account takes payments (Spotflow's default) */
 export const GHS_ACCOUNT_LIFETIME_MS = 30 * 60 * 1000;
@@ -87,6 +87,7 @@ import {
     userWalletAccountCode,
     fincraCashCode,
     spotflowCashCode,
+    spotflowPayoutInflightCode,
     fincraPayoutInflightCode,
     ogCashAccountCode,
     ogPaymentInflightCode,
@@ -1316,7 +1317,7 @@ class TransactionService {
      * wallet), the team is told once, and it's retried until it goes or an
      * admin decides. A retry that still finds too little goes back to waiting.
      */
-    private waitForLiquidity = async (provider: Provider, kind: "yellowcard_send" | "ghs_send" | "ogateway_send", ctx: any, transaction: Transaction, details: any, error: any) => {
+    private waitForLiquidity = async (provider: Provider, kind: "yellowcard_send" | "ghs_send" | "ogateway_send" | "spotflow_send", ctx: any, transaction: Transaction, details: any, error: any) => {
         const reason = String(error?.ycError?.message || error?.response?.data?.message || error?.message || "Balance too low").slice(0, 200);
         const waiting = await payoutHoldsService.waitForFunds({
             kind,
@@ -1333,7 +1334,7 @@ class TransactionService {
         if (waiting) {
             logger.warn("Payout waiting for provider funds", { provider, transactionId: transaction.id, reference: transaction.reference, reason });
             providerHealthService.pause(provider, "send", transaction.currency, `Balance too low: ${reason}`);
-            return { ...waiting, details: { ...details, ...(provider === "ogateway" ? { providerStatus: "waiting_for_funds" } : {}) } };
+            return { ...waiting, details: { ...details, ...(provider === "ogateway" || provider === "spotflow" ? { providerStatus: "waiting_for_funds" } : {}) } };
         }
         return await transactionRepository.findViewById(transaction.id) ?? { ...transaction, details };
     };
@@ -3224,6 +3225,334 @@ class TransactionService {
         return { checked, credited };
     };
 
+    // ───────────────────────── Spotflow sends (KES) ─────────────────────────
+    //
+    // A KES send to M-Pesa or Airtel, paid from our KES balance at Spotflow
+    // (POST /transfers). Spotflow doesn't exchange: it's priced at the admin's
+    // own send rate and fee. Spotflow names no transfer webhooks, so the
+    // 5-minute sync asks it how each one stands (GET /transfers/reference/…).
+
+    public createSpotflowPayoutTransaction = async (
+        currency: string,
+        params: {
+            amount: number;
+            destination: { accountType?: string; accountName: string; accountNumber: string; network?: string };
+            pin: string;
+            idempotencyKey?: string;
+            walletCurrency?: string;
+            [key: string]: unknown;
+        },
+        userId: string,
+    ) => {
+        const purposeOf = paymentReasonOf(params, { required: true });
+        const cur = currency.toUpperCase();
+        const country = CURRENCY_COUNTRY[cur];
+        if (!supportsRoute('spotflow', 'send', cur) || !country) throw errorResponseMessage.createError(400, `${cur} can't be sent this way`, ErrorSeverity.LOW);
+        await currencyAccessService.assertRouteOn(userId, 'send', cur, country);
+        await providerRoutesService.assertUses('spotflow', 'send', cur, country);
+        await providerRoutesService.assertMethodOn('spotflow', 'send', cur, country, params.destination?.accountType || 'momo', params.destination?.network);
+        const { destination, idempotencyKey, pin } = params;
+        if (String(destination?.accountType || 'momo').toLowerCase() === 'bank') {
+            throw errorResponseMessage.createError(400, `${cur} goes to mobile money on this route. Choose mobile money.`, ErrorSeverity.LOW);
+        }
+        const amount = Math.round(Number(params.amount) * 100) / 100;
+        if (!(amount > 0)) throw errorResponseMessage.payloadIncorrect("Amount must be a positive number");
+        if (!Number.isInteger(amount)) {
+            throw errorResponseMessage.createError(400, `${cur} sends here are in whole units. Enter an amount without decimals.`, ErrorSeverity.LOW);
+        }
+        if (!pin) throw errorResponseMessage.payloadIncorrect("Transaction PIN is required");
+        await this.pinService.verifyPin(userId, pin);
+        const accountName = String(destination.accountName || '').trim();
+        if (!accountName) throw errorResponseMessage.createError(400, "Enter the recipient's name", ErrorSeverity.LOW);
+        const accountNumber = this.intlMobile(destination.accountNumber, country);
+        let bankCode: string;
+        try {
+            bankCode = await spotflowService.kesOperatorCode(destination.network);
+        } catch (error: any) {
+            throw errorResponseMessage.createError(400, error?.message || "Choose a mobile money network", ErrorSeverity.LOW, { code: "NETWORK_OFF" });
+        }
+        const walletCurrency = walletSendService.resolveWalletCurrency(params.walletCurrency, cur);
+
+        try {
+            await providerRateService.assertWithinLimits('send', cur, amount, null, 'spotflow');
+        } catch (err) {
+            if (err instanceof FincraLimitError) throw errorResponseMessage.createError(400, err.message, ErrorSeverity.LOW, { code: "TX_LIMIT" });
+            throw err;
+        }
+        let price: FincraPrice;
+        try {
+            price = await providerRateService.price('send', cur, amount, null, 'spotflow');
+        } catch (err: any) {
+            logger.error("Spotflow send price unavailable", { currency: cur, error: err?.message });
+            throw errorResponseMessage.createError(503, `We can't send ${cur} right now. Please try again later.`, ErrorSeverity.MEDIUM, { code: "RATE_UNAVAILABLE" });
+        }
+        const { providerRate, userRate, feeAmount, feePercent } = price;
+        const ngnAmount = price.subtotalNgn;
+        const totalDebit = price.totalNgn;
+        if (!(ngnAmount > 0)) throw errorResponseMessage.createError(400, "We couldn't work out the NGN amount from the current rate. Please try again.", ErrorSeverity.HIGH);
+
+        const { ngnValue: txNgnValue } = await transactionLimitService.assertAllowed(userId, [
+            { amount: totalDebit, currency: 'NGN' },
+            { amount, currency: cur },
+        ]);
+        await walletSendService.assertCanPay(
+            userId,
+            walletCurrency,
+            walletCurrency === 'NGN' ? totalDebit : Math.round((amount + walletSendService.walletFeeFor(amount, feePercent)) * 100) / 100,
+        );
+        if (idempotencyKey) {
+            const duplicate = await this.findDuplicate(idempotencyKey, userId);
+            if (duplicate) return duplicate;
+        }
+
+        const reference = this.generateGhsReference();
+        // Spotflow takes a UUID reference (a new one for each try)
+        const providerReference = crypto.randomUUID();
+        const { walletTransaction, walletDebit, walletFee } = await walletSendService.charge({
+            userId,
+            walletCurrency,
+            destinationCurrency: cur,
+            destinationAmount: amount,
+            ngnAmount,
+            ngnFee: feeAmount,
+            feePercent,
+            providerAccountCode: spotflowPayoutInflightCode(cur),
+            source: JOURNAL_SOURCE.SPOTFLOW_SEND,
+            reference,
+            description: `${cur} send — ${amount} ${cur} to ${accountName}`,
+            externalRef: { provider: WEBHOOK_PROVIDER.SPOTFLOW, id: reference },
+            metadata: { destinationAmount: amount, destinationCurrency: cur, feeAmount, feePercent, providerFeePercent: 0, markupPercent: 0, providerRate, userRate },
+            walletTxDescription: `Transfer to ${accountName} (${amount} ${cur})`,
+        });
+
+        let transaction: any;
+        let transactionDetails: any;
+        try {
+            transaction = await transactionRepository.create({
+                reason: purposeOf.reason, narration: purposeOf.narration,
+                ngnValue: txNgnValue ?? undefined,
+                user: userId,
+                reference,
+                amount,
+                fromCurrency: 'NGN',
+                currency: cur,
+                detailType: DETAIL_TYPE.SPOTFLOW as DetailType,
+                status: TRANSACTION_STATUS.PENDING,
+                initiatedAt: new Date(),
+                lockedRate: userRate,
+                lockedRateFromCurrency: 'NGN',
+                lockedRateToCurrency: cur,
+                lockedRateAt: new Date(),
+            });
+            await walletTransactionRepository.update(walletTransaction.id, { paystackReference: reference, transactionId: transaction.id });
+            if (idempotencyKey) await this.idempotencyService.updateKeyWithTransaction(idempotencyKey, transaction.id);
+            transactionDetails = await transactionDetailRepository.create({
+                transactionId: transaction.id,
+                type: DETAIL_TYPE.SPOTFLOW as DetailType,
+                providerReference,
+                providerStatus: 'pending',
+                fromAmount: totalDebit,
+                feeAmount,
+                feePercent,
+                providerRate,
+                fundingCurrency: walletCurrency,
+                fundingAmount: walletDebit,
+                fundingFee: walletFee,
+                providerFeePercent: 0,
+                markupPercent: 0,
+                accountName,
+                accountNumber,
+                momoName: accountName,
+                momoNumber: accountNumber,
+                momoNetwork: destination.network,
+                institutionType: 'momo',
+                country,
+            } as any);
+        } catch (dbError: any) {
+            logger.error("Failed to record Spotflow payout, refunding wallet", { currency: cur, error: dbError?.message, reference });
+            if (transaction?.id) await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date() });
+            await this.refundSpotflowPayout(walletTransaction.id, walletTransaction.reference, "Transaction record creation failed", cur);
+            throw errorResponseMessage.createError(500, "We couldn't create this transaction. Please try again.", ErrorSeverity.CRITICAL);
+        }
+
+        const ctx = { transactionId: transaction.id, walletTransactionId: walletTransaction.id, walletTxRef: walletTransaction.reference, userId, reference, amount, totalDebit, currency: cur, bankCode, accountName, accountNumber };
+
+        // Over the approval limit: the money stays held and Spotflow isn't asked until an admin approves
+        if (await payoutHoldsService.needsApproval(userId, totalDebit)) {
+            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.AWAITING_APPROVAL as TransactionStatus });
+            await payoutHoldsService.hold({
+                kind: "spotflow_send", userId, transactionId: transaction.id, walletTransactionId: walletTransaction.id,
+                reference, amountNgn: totalDebit, amount, currency: cur, recipient: accountName,
+                payload: { ctx },
+            });
+            return { ...transaction, status: TRANSACTION_STATUS.AWAITING_APPROVAL, details: transactionDetails };
+        }
+        return this.submitSpotflowPayout(ctx, transaction, transactionDetails);
+    };
+
+    /** Refund a failed Spotflow payout to the wallet that paid for it. Idempotent. */
+    private refundSpotflowPayout = async (walletTransactionId: string, originalRef: string, reason: string, currency: string) => {
+        try {
+            await walletSendService.refund(String(walletTransactionId), reason, {
+                providerAccountCode: spotflowPayoutInflightCode(currency),
+                externalRef: { provider: WEBHOOK_PROVIDER.SPOTFLOW, id: originalRef },
+            });
+        } catch (refundError: any) {
+            logger.error("CRITICAL: Spotflow payout refund failed", { walletTransactionId, originalRef, error: refundError?.message });
+        }
+    };
+
+    /**
+     * Asks Spotflow to pay a send whose money is already taken. A retry (after
+     * approval or a top-up of our balance) gets a new reference there.
+     */
+    public submitSpotflowPayout = async (ctx: any, transaction: any, transactionDetails: any) => {
+        const currency = String(ctx.currency);
+        const attempt = transactionDetails?.providerStatus && transactionDetails.providerStatus !== 'pending'
+            ? crypto.randomUUID()
+            : String(transactionDetails?.providerReference || crypto.randomUUID());
+        if (attempt !== transactionDetails?.providerReference) {
+            await transactionDetailRepository.updateByTransactionId(transaction.id, { providerReference: attempt });
+        }
+        const failAndRefund = async (message: string) => {
+            await transactionRepository.update(transaction.id, { status: TRANSACTION_STATUS.FAILED, failedAt: new Date(), providerMessage: providerText(null, { message }) });
+            await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'failed' });
+            await this.refundSpotflowPayout(ctx.walletTransactionId, ctx.walletTxRef, "Payment failed", currency);
+            logger.error("Spotflow payout rejected", { currency, transactionId: transaction.id, providerMessage: message });
+            throw errorResponseMessage.createError(400, `${providerFailureMessage(message, "send")} Your wallet has not been charged.`, ErrorSeverity.HIGH, { code: "PROVIDER_REJECTED", transactionId: transaction.id });
+        };
+
+        try {
+            const transfer = await spotflowService.transfer({
+                reference: attempt,
+                currency: currency as any,
+                amount: ctx.amount,
+                bankCode: ctx.bankCode,
+                accountNumber: ctx.accountNumber,
+                accountName: ctx.accountName,
+                narration: (transaction.narration || 'Payment').slice(0, 100),
+            });
+            const status = String(transfer?.status || 'initiated').toLowerCase();
+            await transactionDetailRepository.updateByTransactionId(transaction.id, {
+                providerId: transfer?.spotflowReference || transfer?.spotflowreference || undefined,
+                providerStatus: status,
+                providerPayload: transfer as any,
+            });
+            await this.claimStatus(transaction, TRANSACTION_STATUS.PROCESSING as TransactionStatus);
+            logger.info("Payout sent to Spotflow", { currency, transactionId: transaction.id, reference: attempt, status });
+            if (spotflowTransferOutcome(status) !== 'processing') await this.handleSpotflowTransfer({ ...transfer, reference: attempt });
+            const view = await transactionRepository.findViewById(transaction.id);
+            return view ?? { ...transaction, status: TRANSACTION_STATUS.PROCESSING, details: transactionDetails };
+        } catch (error: any) {
+            if (error?.response_code || error?.statusCode) throw error;
+            const status = error instanceof SpotflowError ? error.status : undefined;
+            // Short of KES at Spotflow: waits (in progress for the user) until it's topped up
+            if (status && status >= 400 && isLowBalanceError(error)) {
+                return this.waitForLiquidity("spotflow", "spotflow_send", ctx, transaction, transactionDetails, error);
+            }
+            if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) return failAndRefund(error?.message || "Payout request failed");
+            // No answer (network, 5xx): it may have gone through, so it isn't refunded; the sync asks Spotflow
+            await transactionDetailRepository.updateByTransactionId(transaction.id, { providerStatus: 'unknown' });
+            await this.claimStatus(transaction, TRANSACTION_STATUS.PROCESSING as TransactionStatus);
+            logger.error("CRITICAL: Spotflow payout outcome unknown; the sync will ask Spotflow", { currency, transactionId: transaction.id, reference: attempt, error: error?.message });
+            const view = await transactionRepository.findViewById(transaction.id);
+            return view ?? { ...transaction, status: TRANSACTION_STATUS.PROCESSING, details: transactionDetails };
+        }
+    };
+
+    /** Settles a Spotflow payout from how Spotflow says it stands (the sync, or its answer when sent) */
+    public handleSpotflowTransfer = async (transfer: any): Promise<{ outcome: 'processed' | 'ignored'; note?: string }> => {
+        const reference = String(transfer?.reference || '');
+        if (!reference) return { outcome: 'ignored', note: 'no reference' };
+        const detail = await transactionDetailRepository.findByProviderReference(reference);
+        if (!detail || detail.type !== DETAIL_TYPE.SPOTFLOW) return { outcome: 'ignored', note: 'no matching transaction' };
+        const transaction = await transactionRepository.findById(detail.transactionId);
+        if (!transaction || transaction.fromCurrency !== 'NGN') return { outcome: 'ignored', note: 'not a send' };
+        if (isHeldPayout(transaction.status)) return { outcome: 'ignored', note: 'payout is held' };
+        const currency = String(transaction.currency).toUpperCase();
+        const outcome = spotflowTransferOutcome(transfer?.status);
+
+        if (transaction.status === TRANSACTION_STATUS.COMPLETED || transaction.status === TRANSACTION_STATUS.FAILED) {
+            const agrees = (transaction.status === TRANSACTION_STATUS.COMPLETED && outcome === 'completed') || (transaction.status === TRANSACTION_STATUS.FAILED && outcome !== 'completed');
+            if (!agrees && outcome !== 'processing') {
+                logger.error("CRITICAL: Spotflow status contradicts a settled payout; left as is, reconcile manually", { transactionId: transaction.id, reference, ours: transaction.status, spotflow: transfer?.status });
+            }
+            if (transaction.status === TRANSACTION_STATUS.FAILED && outcome === 'failed') {
+                const walletTx = await walletTransactionRepository.findByPaystackReference(transaction.reference, WALLET_TRANSACTION_TYPE.TRANSFER as "transfer");
+                if (walletTx && walletTx.status !== WALLET_TRANSACTION_STATUS.FAILED && walletTx.status !== WALLET_TRANSACTION_STATUS.REVERSED) {
+                    await this.refundSpotflowPayout(walletTx.id, walletTx.reference, 'Payment failed', currency);
+                }
+            }
+            return { outcome: 'processed', note: 'already settled' };
+        }
+
+        await transactionDetailRepository.update(detail.id, {
+            providerStatus: String(transfer?.status || detail.providerStatus || '').toLowerCase(),
+            providerPayload: transfer as any,
+        });
+
+        if (outcome === 'completed') {
+            await withTransaction(async (tx) => {
+                if (!(await this.claimStatus(transaction, TRANSACTION_STATUS.COMPLETED as TransactionStatus, { completedAt: new Date() }, tx))) return;
+                const convertedNgn = Math.round(((detail.fromAmount || 0) - (detail.feeAmount || 0)) * 100) / 100;
+                if (convertedNgn > 0) {
+                    // Paid from our KES balance at Spotflow (booked at its NGN value)
+                    await ledgerService.post({
+                        legs: [
+                            { accountCode: spotflowPayoutInflightCode(currency), direction: JOURNAL_DIRECTION.DEBIT, amount: convertedNgn },
+                            { accountCode: spotflowCashCode(currency), direction: JOURNAL_DIRECTION.CREDIT, amount: convertedNgn },
+                        ],
+                        source: JOURNAL_SOURCE.SPOTFLOW_SEND,
+                        reference: transaction.reference,
+                        description: `${currency} payout settled by Spotflow`,
+                        externalRef: { provider: WEBHOOK_PROVIDER.SPOTFLOW, id: transaction.reference },
+                        tx,
+                    });
+                }
+                const walletTx = await walletTransactionRepository.findByPaystackReference(transaction.reference, WALLET_TRANSACTION_TYPE.TRANSFER as "transfer", tx);
+                if (walletTx) {
+                    const claimed = await walletTransactionRepository.claim(
+                        walletTx.id,
+                        [WALLET_TRANSACTION_STATUS.SUCCESSFUL as "successful", WALLET_TRANSACTION_STATUS.FAILED as "failed", WALLET_TRANSACTION_STATUS.REVERSED as "reversed"],
+                        { status: WALLET_TRANSACTION_STATUS.SUCCESSFUL as "successful" },
+                        tx,
+                    );
+                    if (claimed) await this.walletService.adjustLedgerBalance(claimed.wallet, -claimed.amount, tx);
+                }
+            });
+            providerHealthService.clear('spotflow', 'send', currency);
+            return { outcome: 'processed' };
+        }
+
+        if (outcome === 'failed') {
+            const message = String(transfer?.message || transfer?.reason || transfer?.statusMessage || `Spotflow ${String(transfer?.status || 'failed').toLowerCase()}`);
+            if (await this.claimStatus(transaction, TRANSACTION_STATUS.FAILED as TransactionStatus, { failedAt: new Date(), providerMessage: providerText(null, { message }) })) {
+                const walletTx = await walletTransactionRepository.findByPaystackReference(transaction.reference, WALLET_TRANSACTION_TYPE.TRANSFER as "transfer");
+                if (walletTx) await this.refundSpotflowPayout(walletTx.id, walletTx.reference, 'Payment failed', currency);
+            }
+            return { outcome: 'processed' };
+        }
+        logger.info("Spotflow payout in progress", { transactionId: transaction.id, status: transfer?.status });
+        return { outcome: 'processed', note: 'in progress' };
+    };
+
+    /** Asks Spotflow how a payout stands (the sync and the app's status check) */
+    public pollSpotflowPayout = async (transactionId: string) => {
+        const view = await transactionRepository.findViewById(transactionId);
+        if (view && isHeldPayout(view.status)) return { transaction: view, providerStatus: view.status };
+        const detail = await transactionDetailRepository.findByTransactionId(transactionId);
+        if (!detail?.providerReference) return { transaction: view, providerStatus: detail?.providerStatus || 'unknown' };
+        const transfer = await spotflowService.getTransfer(detail.providerReference);
+        if (transfer) {
+            await this.handleSpotflowTransfer({ ...transfer, reference: detail.providerReference });
+        } else if (detail.providerStatus === 'pending' && view && Date.now() - new Date(view.createdAt).getTime() > 10 * 60 * 1000) {
+            // Never reached Spotflow (no answer and it has no record): refunded
+            await this.handleSpotflowTransfer({ reference: detail.providerReference, status: 'failed', message: 'Not received by the payment provider' });
+        }
+        const transaction = await transactionRepository.findViewById(transactionId);
+        return { transaction, providerStatus: String(transfer?.status || detail.providerStatus || '').toLowerCase() };
+    };
+
     // ───────────────────────── Backup provider ─────────────────────────
     //
     // When the route's main provider refuses a new payment outright (rejects
@@ -3273,6 +3602,7 @@ class TransactionService {
     private sendVia = (provider: Provider, currency: string, country: string, body: any, userId: string, ipAddress?: string, userAgent?: string) => {
         if (provider === 'yellowcard') return this.createYellowCardTransaction({ ...body, toCurrency: currency }, userId, ipAddress, userAgent);
         if (provider === 'ogateway') return this.createOGatewayPayoutTransaction(currency, body, userId);
+        if (provider === 'spotflow') return this.createSpotflowPayoutTransaction(currency, body, userId);
         const isBank = String(body.destination?.accountType || '').toLowerCase() === 'bank';
         return this.createFincraPayoutTransaction(currency, country, {
             ...body,
@@ -4535,6 +4865,11 @@ class TransactionService {
         if (!detail?.providerReference) return current("This transaction has no payment reference yet.");
         // Spotflow's checkout (KES): ask Spotflow. One-time GHS accounts: its webhook and the sync
         if (transaction.detailType === DETAIL_TYPE.SPOTFLOW) {
+            // A KES send paid out by Spotflow
+            if (transaction.fromCurrency === 'NGN') {
+                await this.pollSpotflowPayout(transactionId);
+                return current();
+            }
             if (detail.checkoutUrl) {
                 await this.handleSpotflowPayment(detail.providerReference);
                 const fresh = await transactionRepository.findById(transactionId);

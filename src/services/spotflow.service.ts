@@ -6,12 +6,10 @@ import logger from "../utils/logger.utils";
 import { logProviderCalls } from "../utils/provider-http-log";
 
 /**
- * Spotflow client for the admin lab: NGN and GHS virtual accounts and balances.
- *
- * Deliberately has no transfer or deactivate calls, so nothing here can move
- * money out or close an account, even with a live key. Calls made: list and
- * read accounts, create static or dynamic accounts, read balances and
- * transaction history.
+ * Spotflow client: NGN and GHS virtual accounts and balances, KES checkouts,
+ * and payouts (POST /transfers): admins withdrawing our balance, and KES
+ * sends to mobile money when an admin routes KES sends here. Has no
+ * deactivate call, so nothing here can close an account.
  *
  * Auth: `Authorization: Bearer <secret key>`. Test and live share one host;
  * the key prefix (sk_test_ / sk_live_) picks the mode.
@@ -20,6 +18,28 @@ import { logProviderCalls } from "../utils/provider-http-log";
 
 export const SPOTFLOW_CURRENCIES = ["NGN", "GHS"] as const;
 export type SpotflowCurrency = (typeof SPOTFLOW_CURRENCIES)[number];
+/** Currencies paid out through POST /transfers */
+export type SpotflowPayoutCurrency = SpotflowCurrency | "KES";
+
+/** Kenya's mobile money operators at Spotflow (its regions page), for when its list can't be read */
+const KES_MOMO_FALLBACK: Record<"mpesa" | "airtel", string> = { mpesa: "SAFKE", airtel: "AIRTELKE" };
+
+/** Which Kenyan operator a network name means: M-Pesa (Safaricom) or Airtel; null for others */
+export const kenyaOperator = (network: unknown): "mpesa" | "airtel" | null => {
+    const n = String(network ?? "").toLowerCase().replace(/[^a-z]/g, "");
+    if (!n) return null;
+    if (n.includes("mpesa") || n.includes("safaricom") || n.startsWith("saf")) return "mpesa";
+    if (n.includes("airtel")) return "airtel";
+    return null;
+};
+
+/** How a Spotflow transfer stands, from its status word */
+export const spotflowTransferOutcome = (status: unknown): "completed" | "failed" | "processing" => {
+    const s = String(status ?? "").toLowerCase();
+    if (["successful", "success", "completed", "complete", "paid", "settled"].includes(s)) return "completed";
+    if (["failed", "failure", "declined", "rejected", "reversed", "cancelled", "canceled", "abandoned", "expired"].includes(s)) return "failed";
+    return "processing";
+};
 
 export class SpotflowError extends Error {
     constructor(message: string, public status: number, public spotflow?: any) {
@@ -144,8 +164,8 @@ class SpotflowService {
         }
     }
 
-    /** Banks Spotflow pays out to in a currency */
-    async transferBanks(currency: SpotflowCurrency) {
+    /** Banks (or, for KES, mobile money operators) Spotflow pays out to in a currency */
+    async transferBanks(currency: SpotflowPayoutCurrency) {
         return rows(await this.request("get", `/transfers/banks/${currency}`))
             .filter((b: any) => b?.bankCode && b?.bankName)
             .map((b: any) => ({ code: String(b.bankCode), name: String(b.bankName).trim() }))
@@ -159,7 +179,7 @@ class SpotflowService {
     }
 
     /** Pays out from our Spotflow balance to a bank account (POST /transfers); `reference` makes a retry safe */
-    async transfer(input: { reference: string; currency: SpotflowCurrency; amount: number; bankCode: string; accountNumber: string; accountName: string; narration?: string }) {
+    async transfer(input: { reference: string; currency: SpotflowPayoutCurrency; amount: number; bankCode: string; accountNumber: string; accountName: string; narration?: string }) {
         return one(await this.request("post", "/transfers", {
             body: {
                 reference: input.reference,
@@ -169,6 +189,41 @@ class SpotflowService {
                 ...(input.narration ? { narration: input.narration } : {}),
             },
         }));
+    }
+
+    /** A transfer by our reference (GET /transfers/reference/{reference}); null when Spotflow has none */
+    async getTransfer(reference: string): Promise<any | null> {
+        try {
+            return one(await this.request("get", `/transfers/reference/${encodeURIComponent(reference)}`));
+        } catch (error: any) {
+            if (error instanceof SpotflowError && error.status === 404) return null;
+            throw error;
+        }
+    }
+
+    private kesOperators: { at: number; codes: Partial<Record<"mpesa" | "airtel", string>> } | null = null;
+
+    /**
+     * Spotflow's code for a Kenyan mobile money operator ("SAFKE" for M-Pesa),
+     * from its payout list (kept an hour), else its published codes. Throws for
+     * an operator it doesn't pay (Telkom…).
+     */
+    async kesOperatorCode(network: unknown): Promise<string> {
+        const operator = kenyaOperator(network);
+        if (!operator) throw new SpotflowError("This mobile money provider isn't available right now. Choose another provider.", 400);
+        if (!this.kesOperators || Date.now() - this.kesOperators.at > 60 * 60 * 1000) {
+            const codes: Partial<Record<"mpesa" | "airtel", string>> = {};
+            try {
+                for (const b of await this.transferBanks("KES")) {
+                    const which = kenyaOperator(`${b.name} ${b.code}`);
+                    if (which && !codes[which]) codes[which] = b.code;
+                }
+            } catch (error: any) {
+                logger.warn("Spotflow: couldn't read KES payout operators; using its published codes", { error: error?.message });
+            }
+            this.kesOperators = { at: Date.now(), codes };
+        }
+        return this.kesOperators.codes[operator] ?? KES_MOMO_FALLBACK[operator];
     }
 
     /** Payments into our account (GET /payments), newest first */

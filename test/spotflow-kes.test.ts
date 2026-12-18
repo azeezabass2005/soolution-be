@@ -26,8 +26,10 @@ import paymentLinkService from "../src/services/payment-link.service";
 import transactionRepository from "../src/repositories/transaction.repository";
 import { mergeRoutes } from "../src/common/provider-routes";
 import { resetTestDatabase, startTestDatabase, stopTestDatabase } from "./helpers/db";
-import { accountBalance, bootstrapLedger, createUser, walletBalance } from "./helpers/fixtures";
-import { ROLE_MAP, spotflowCashCode } from "../src/common/constant";
+import { TEST_PIN, accountBalance, bootstrapLedger, createUser, fundWallet, walletBalance } from "./helpers/fixtures";
+import { ROLE_MAP, spotflowCashCode, spotflowPayoutInflightCode } from "../src/common/constant";
+import { SpotflowError } from "../src/services/spotflow.service";
+import reconciliationService from "../src/services/reconciliation.service";
 
 describe("KES through Spotflow's checkout, at the admin's own rate", () => {
     const service = new TransactionService();
@@ -49,8 +51,9 @@ describe("KES through Spotflow's checkout, at the admin's own rate", () => {
 
     const opens = () => vi.spyOn(spotflowService, "initializePayment").mockResolvedValue({ checkoutUrl: "https://checkout.spotflow.co/abc", paymentCode: "abc", status: "pending" });
 
-    it("only receives (no KES payouts documented), and is priced exactly at the rate and fee set", async () => {
-        expect(() => mergeRoutes({}, { "send:KES": { main: "spotflow" } })).toThrow(/can't send KES/);
+    it("can be routed KES both ways (not other currencies), and is priced exactly at the rate and fee set", async () => {
+        expect(() => mergeRoutes({}, { "send:KES": { main: "spotflow" } })).not.toThrow();
+        expect(() => mergeRoutes({}, { "send:UGX": { main: "spotflow" } })).toThrow(/can't send UGX/);
         const price = await providerRateService.price("receive", "KES", 1000, null, "spotflow");
         expect(price).toMatchObject({ userRate: 11, subtotalNgn: 11_000, feeAmount: 110, totalNgn: 10_890 });
         // Small amounts: the ₦50 minimum
@@ -106,5 +109,90 @@ describe("KES through Spotflow's checkout, at the admin's own rate", () => {
         const payment: any = await paymentLinkService.pay(link.slug, { method: "checkout", momoName: "Wanjiku Payer", momoNumber: "0712345678", email: "w@example.test" } as any);
         expect(payment.checkoutUrl).toBe("https://checkout.spotflow.co/abc");
         expect(init).toHaveBeenCalledWith(expect.objectContaining({ currency: "KES", amount: 2000, customer: expect.objectContaining({ name: "Wanjiku Payer", email: "w@example.test", phoneNumber: "+254712345678" }) }));
+    });
+});
+
+
+describe("KES sends through Spotflow, to M-Pesa and Airtel, at the admin's own rate", () => {
+    const service = new TransactionService();
+    let admin: string;
+    beforeAll(startTestDatabase);
+    afterAll(stopTestDatabase);
+    beforeEach(async () => {
+        vi.restoreAllMocks();
+        Object.assign(config, { SPOTFLOW_SECRET_KEY: "sk_test_spotflow" });
+        await resetTestDatabase();
+        await bootstrapLedger();
+        admin = (await createUser({ role: ROLE_MAP.ADMIN as any })).id;
+        // ₦12 per shilling, 1% fee
+        await platformSettingsService.updateSettings({ operations: {
+            routes: { "send:KES": { main: "spotflow" } },
+            spotflowRates: { KES: { send: { rate: 12, fee: { percent: 1 } } } },
+        } } as any, admin);
+        vi.spyOn(spotflowService, "transferBanks").mockResolvedValue([{ code: "SAFKE", name: "Safaricom M-Pesa" }, { code: "AIRTELKE", name: "Airtel Kenya" }]);
+        (spotflowService as any).kesOperators = null;
+    });
+
+    const payment = (network = "Mpesa", amount = 1_000) => ({
+        reason: "bills", amount, pin: TEST_PIN, toCurrency: "KES",
+        destination: { accountType: "momo", accountName: "Wanjiku Kamau", accountNumber: "0712345678", network, country: "KE" },
+    });
+
+    it("pays from our KES balance at Spotflow, and settles once Spotflow says it's done", async () => {
+        const user = await createUser();
+        await fundWallet(user.id, 50_000);
+        const transfer = vi.spyOn(spotflowService, "transfer").mockResolvedValue({ status: "PENDING", spotflowReference: "sf-1" });
+
+        const transaction: any = await service.sendThroughRoute("spotflow", payment(), user.id);
+        expect(transaction.status).toBe("processing");
+        // 1,000 KES × ₦12 = ₦12,000, plus 1% = ₦120
+        expect(await walletBalance(user.id)).toBe(50_000 - 12_120);
+        const sent = transfer.mock.calls[0][0];
+        expect(sent).toMatchObject({ currency: "KES", amount: 1_000, bankCode: "SAFKE", accountNumber: "254712345678", accountName: "Wanjiku Kamau" });
+        expect(sent.reference).toMatch(/^[0-9a-f-]{36}$/);
+        expect(await accountBalance(spotflowPayoutInflightCode("KES"))).toBe(-12_000);
+
+        // The sync asks Spotflow by our reference
+        const lookup = vi.spyOn(spotflowService, "getTransfer").mockResolvedValue({ reference: sent.reference, status: "SUCCESSFUL" });
+        await service.pollGhsStatus(transaction.id);
+        await service.pollGhsStatus(transaction.id);
+        expect(lookup).toHaveBeenCalledWith(sent.reference);
+        expect((await transactionRepository.findById(transaction.id))?.status).toBe("completed");
+        expect(await accountBalance(spotflowPayoutInflightCode("KES"))).toBe(0);
+        expect(await accountBalance(spotflowCashCode("KES"))).toBe(-12_000);
+        expect(await walletBalance(user.id)).toBe(50_000 - 12_120);
+        expect((await reconciliationService.runFullReconciliation()).status).toBe("clean");
+    });
+
+    it("refunds the whole charge when Spotflow fails it", async () => {
+        const user = await createUser();
+        await fundWallet(user.id, 50_000);
+        vi.spyOn(spotflowService, "transfer").mockResolvedValue({ status: "PENDING" });
+        const transaction: any = await service.sendThroughRoute("spotflow", payment("Airtel Kenya"), user.id);
+        vi.spyOn(spotflowService, "getTransfer").mockResolvedValue({ status: "FAILED" });
+        await service.pollGhsStatus(transaction.id);
+        expect((await transactionRepository.findById(transaction.id))?.status).toBe("failed");
+        expect(await walletBalance(user.id)).toBe(50_000);
+        expect(await accountBalance(spotflowPayoutInflightCode("KES"))).toBe(0);
+        expect((await reconciliationService.runFullReconciliation()).status).toBe("clean");
+    });
+
+    it("refunds straight away when Spotflow refuses the transfer", async () => {
+        const user = await createUser();
+        await fundWallet(user.id, 50_000);
+        vi.spyOn(spotflowService, "transfer").mockRejectedValue(new SpotflowError("Invalid destination account", 400));
+        await expect(service.sendThroughRoute("spotflow", payment(), user.id)).rejects.toMatchObject({ details: { code: "PROVIDER_REJECTED" } });
+        expect(await walletBalance(user.id)).toBe(50_000);
+    });
+
+    it("pays only M-Pesa and Airtel, mobile money only, in whole shillings", async () => {
+        const user = await createUser();
+        await fundWallet(user.id, 50_000);
+        const transfer = vi.spyOn(spotflowService, "transfer");
+        await expect(service.sendThroughRoute("spotflow", payment("Telkom Kenya"), user.id)).rejects.toMatchObject({ details: { code: "NETWORK_OFF" } });
+        await expect(service.sendThroughRoute("spotflow", { ...payment(), destination: { ...payment().destination, accountType: "bank" } }, user.id)).rejects.toThrow(/mobile money/);
+        await expect(service.sendThroughRoute("spotflow", payment("Mpesa", 100.5), user.id)).rejects.toThrow(/whole units/);
+        expect(transfer).not.toHaveBeenCalled();
+        expect(await walletBalance(user.id)).toBe(50_000);
     });
 });

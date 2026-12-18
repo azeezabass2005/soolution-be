@@ -57,9 +57,9 @@ export const CAPABILITIES: Record<Provider, Record<Direction, readonly string[]>
         receive: ["GHS", "KES"],
     },
     spotflow: {
-        // Its docs list no KES payouts yet, so it only receives: its hosted checkout,
-        // mobile money (M-Pesa, Airtel). It doesn't exchange: the admin sets the rate and fee
-        send: [],
+        // KES both ways, mobile money (M-Pesa, Airtel): payouts from our KES balance there,
+        // receives on its hosted checkout. It doesn't exchange: the admin sets the rate and fee
+        send: ["KES"],
         receive: ["KES"],
     },
 };

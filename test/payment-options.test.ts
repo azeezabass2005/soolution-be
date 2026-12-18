@@ -15,7 +15,7 @@ describe("payment option switches", () => {
 
     it("refuses keys, providers and values it can't use", () => {
         expect(() => mergeMethodSwitches({}, { "receive:TZS": { momo: false } })).toThrow(/switch key/);
-        expect(() => mergeMethodSwitches({}, { "send:KES@s": { momo: false } })).toThrow(/can't send KES/);
+        expect(() => mergeMethodSwitches({}, { "send:UGX@s": { momo: false } })).toThrow(/can't send UGX/);
         expect(() => mergeMethodSwitches({}, { "send:KES@y": { momo: "off" } })).toThrow(/on or off/);
         expect(cleanStoredMethodSwitches({ junk: { momo: false }, "send:KES@y": { momo: false, bank: "x" } })).toEqual({ "send:KES@y": { momo: false } });
     });

@@ -45,6 +45,13 @@ class FincraSendController extends BaseController {
         return currency;
     }
 
+    /** Sends routed to Spotflow (KES) use these same endpoints: the app treats it like Fincra */
+    private async sendProviderOf(currency: string, country?: unknown): Promise<"spotflow" | "fincra"> {
+        const asked = typeof country === "string" && /^[A-Za-z]{2}$/.test(country) ? country.toUpperCase() : null;
+        const routed = await providerRoutesService.providerFor("send", currency, ycCountryFor(currency, asked) || null).catch(() => null);
+        return routed === "spotflow" ? "spotflow" : "fincra";
+    }
+
     protected setupRoutes(): void {
         // The price of sending `amount` (in the currency), same shape as YellowCard's /quote
         this.router.get("/quote", async (req: Request, res: Response, next: NextFunction) => {
@@ -86,9 +93,13 @@ class FincraSendController extends BaseController {
                 const amount = req.query.amount !== undefined ? parseFloat(String(req.query.amount)) : 1;
                 if (!isFinite(amount) || amount <= 0) throw errorResponseMessage.createError(400, "amount must be a positive number", ErrorSeverity.LOW);
                 const asked = typeof req.query.country === "string" && /^[A-Za-z]{2}$/.test(req.query.country) ? req.query.country.toUpperCase() : null;
+                const provider = await this.sendProviderOf(currency, asked);
                 let price: Awaited<ReturnType<typeof providerRateService.price>>;
                 try {
-                    price = await providerRateService.price("send", currency, amount, asked ? ycCountryFor(currency, asked) : null);
+                    price = provider === "spotflow"
+                        // Spotflow (KES): the admin's own rate and fee, whole amounts
+                        ? await providerRateService.price("send", currency, amount, null, "spotflow")
+                        : await providerRateService.price("send", currency, amount, asked ? ycCountryFor(currency, asked) : null);
                 } catch (error: any) {
                     // The partner's own error stays in the log; the user gets something to act on
                     logger.warn("Fincra quote failed", { currency, error: error?.message });
@@ -107,7 +118,8 @@ class FincraSendController extends BaseController {
                     providerFeePercent: price.subtotalNgn > 0 ? Math.round((price.providerFee / price.subtotalNgn) * 100 * 10_000) / 10_000 : 0,
                     totalAmount: price.totalNgn,
                     limits: price.limits,
-                    ways: FINCRA_PAYOUT_WAYS[currency],
+                    // Spotflow pays mobile money only
+                    ways: provider === "spotflow" ? { momo: true, bank: false } : FINCRA_PAYOUT_WAYS[currency],
                 });
             } catch (error) {
                 next(error);
@@ -121,9 +133,10 @@ class FincraSendController extends BaseController {
                 const body = req.body ?? {};
                 const currency = this.currencyOf(body.toCurrency);
                 const idempotencyKey = body.idempotencyKey || (req.headers["idempotency-key"] as string);
-                // Fincra, or the route's backup if Fincra refuses it
+                // Fincra (or Spotflow when KES sends are routed there), or the route's backup if it refuses
+                const provider = await this.sendProviderOf(currency, body.destination?.country);
                 const transaction = await transactionLimitService.withUserLock(user.id, () =>
-                    this.transactionService.sendThroughRoute("fincra", { ...body, toCurrency: currency, idempotencyKey }, user.id));
+                    this.transactionService.sendThroughRoute(provider, { ...body, toCurrency: currency, idempotencyKey }, user.id));
                 this.sendSuccess(res, { transaction, message: "Payment initiated successfully." }, 201);
             } catch (error) {
                 next(error);

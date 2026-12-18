@@ -59,6 +59,7 @@ export const JOURNAL_SOURCE = {
     FINCRA_SEND: 'fincra_send',
     FINCRA_COLLECT: 'fincra_collect',
     SPOTFLOW_COLLECT: 'spotflow_collect',
+    SPOTFLOW_SEND: 'spotflow_send',
     FEE: 'fee',
     REVERSAL: 'reversal',
     MANUAL_ATTRIBUTION: 'manual_attribution',
@@ -129,6 +130,9 @@ export const fincraPayoutInflightCode = (currency: string): string => `FINCRA_PA
 // GHS: one-time bank accounts; KES: its hosted checkout (mobile money)
 export const SPOTFLOW_COLLECT_CURRENCIES = ['GHS', 'KES'] as const;
 export const spotflowCashCode = (currency: string): string => `CASH_SPOTFLOW_${currency}`;
+/** Spotflow payouts (KES sends) waiting for Spotflow to confirm them */
+export const spotflowPayoutInflightCode = (currency: string): string => `SPOTFLOW_PAYOUT_INFLIGHT_${currency}`;
+export const SPOTFLOW_PAYOUT_CURRENCIES = ['KES'] as const;
 
 export const WEBHOOK_PROVIDER = {
     FINCRA: 'fincra',

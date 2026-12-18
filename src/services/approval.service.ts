@@ -4,7 +4,7 @@ import identityService from "./identity.service";
 import transactionRepository from "../repositories/transaction.repository";
 import transactionDetailRepository from "../repositories/transaction-detail.repository";
 import userRepository from "../repositories/user.repository";
-import { SYSTEM_ACCOUNT_CODES, TRANSACTION_STATUS, WEBHOOK_PROVIDER, fincraPayoutInflightCode, ogPaymentInflightCode } from "../common/constant";
+import { SYSTEM_ACCOUNT_CODES, TRANSACTION_STATUS, WEBHOOK_PROVIDER, fincraPayoutInflightCode, ogPaymentInflightCode, spotflowPayoutInflightCode } from "../common/constant";
 import type { TransactionStatus } from "../types/enums";
 import type { Executor } from "../db/client";
 import { withTransaction } from "../db/transaction";
@@ -107,6 +107,9 @@ class ApprovalService {
         } else if (hold.kind === "ogateway_send") {
             // Each try gets its own reference at OGateway (submitOGatewayPayout sets it)
             return transactions.submitOGatewayPayout(ctx, transaction, details);
+        } else if (hold.kind === "spotflow_send") {
+            // Each try gets its own reference at Spotflow (submitSpotflowPayout sets it)
+            return transactions.submitSpotflowPayout(ctx, transaction, details);
         } else {
             return transactions.submitGhsPayout(ctx, transaction, details);
         }
@@ -169,6 +172,8 @@ class ApprovalService {
             ? { feeAmount: Number(hold.payload.ctx?.feeAmount) || 0, providerAccountCode: SYSTEM_ACCOUNT_CODES.YC_FLOAT_NGN, externalRef: { provider: WEBHOOK_PROVIDER.YELLOWCARD, id: hold.reference } }
             : hold.kind === "ogateway_send"
             ? { providerAccountCode: ogPaymentInflightCode(String(hold.payload.ctx?.currency || hold.currency)), externalRef: { provider: WEBHOOK_PROVIDER.OGATEWAY, id: hold.reference } }
+            : hold.kind === "spotflow_send"
+            ? { providerAccountCode: spotflowPayoutInflightCode(String(hold.payload.ctx?.currency || hold.currency)), externalRef: { provider: WEBHOOK_PROVIDER.SPOTFLOW, id: hold.reference } }
             : { providerAccountCode: fincraPayoutInflightCode(String(hold.payload.ctx?.currency || "GHS")), externalRef: { provider: WEBHOOK_PROVIDER.FINCRA, id: hold.reference } }, tx);
         await payoutHoldsService.finish(hold.id, "rejected", reason, tx);
     }

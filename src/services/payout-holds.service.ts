@@ -16,12 +16,12 @@ import logger from "../utils/logger.utils";
 import attentionService from "./attention.service";
 import { hasPermission } from "../common/permissions";
 
-export type HoldKind = "yellowcard_send" | "ghs_send" | "ogateway_send" | "withdrawal";
+export type HoldKind = "yellowcard_send" | "ghs_send" | "ogateway_send" | "spotflow_send" | "withdrawal";
 export type PayoutHold = typeof payoutHolds.$inferSelect;
 type HoldInput = typeof payoutHolds.$inferInsert;
 
 const PROVIDER_BY_KIND: Record<HoldKind, Provider> = {
-    yellowcard_send: "yellowcard", ghs_send: "fincra", ogateway_send: "ogateway", withdrawal: "fincra",
+    yellowcard_send: "yellowcard", ghs_send: "fincra", ogateway_send: "ogateway", spotflow_send: "spotflow", withdrawal: "fincra",
 };
 
 export const holdProvider = (hold: Pick<PayoutHold, "kind" | "payload">): Provider =>
@@ -68,7 +68,7 @@ class PayoutHoldsService {
                 status: TRANSACTION_STATUS.WAITING_FOR_FUNDS,
             }, tx);
             if (!waiting) return undefined;
-            if (input.kind === "ogateway_send") {
+            if (input.kind === "ogateway_send" || input.kind === "spotflow_send") {
                 await transactionDetailRepository.updateByTransactionId(input.transactionId, { providerStatus: "waiting_for_funds" }, tx);
             }
 

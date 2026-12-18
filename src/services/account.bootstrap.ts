@@ -13,6 +13,8 @@ import {
     FINCRA_EXTRA_COLLECT_CURRENCIES,
     fincraCashCode,
     spotflowCashCode,
+    spotflowPayoutInflightCode,
+    SPOTFLOW_PAYOUT_CURRENCIES,
     SPOTFLOW_COLLECT_CURRENCIES,
     fincraPayoutInflightCode,
     ogCashAccountCode,
@@ -176,6 +178,17 @@ function buildSystemAccountList(): SystemAccountSpec[] {
             currency,
             name: `Cash at Spotflow (${currency})`,
             description: `${currency} paid into one-time bank accounts, booked at its NGN value.`,
+        });
+    }
+
+    // Spotflow payouts (KES sends) sent but not yet confirmed
+    for (const currency of SPOTFLOW_PAYOUT_CURRENCIES) {
+        accounts.push({
+            code: spotflowPayoutInflightCode(currency),
+            type: ACCOUNT_TYPE.ASSET,
+            currency,
+            name: `Spotflow payouts in flight (${currency})`,
+            description: `Outbound ${currency} payouts sent to Spotflow, awaiting confirmation (booked at NGN value).`,
         });
     }
 

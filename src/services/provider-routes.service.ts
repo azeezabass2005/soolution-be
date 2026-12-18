@@ -213,7 +213,9 @@ class ProviderRoutesService {
                 const { default: spotflow } = await import("./spotflow.service");
                 await spotflow.mainBalances();
                 return set && set.rate > 0
-                    ? { ok: true, note: `Spotflow answered; ${cur} is priced at your rate (₦${set.rate} per ${cur}). Payers pay by mobile money on Spotflow's page` }
+                    ? { ok: true, note: direction === "send"
+                        ? `Spotflow answered; ${cur} is priced at your rate (₦${set.rate} per ${cur}). Paid to M-Pesa or Airtel from our ${cur} balance there`
+                        : `Spotflow answered; ${cur} is priced at your rate (₦${set.rate} per ${cur}). Payers pay by mobile money on Spotflow's page` }
                     : { ok: false, note: `Spotflow answered, but its ${cur} ${direction} rate isn't set: set it under the route` };
             }
         } catch (error: any) {
