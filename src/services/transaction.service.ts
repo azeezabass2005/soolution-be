@@ -179,7 +179,11 @@ const ycFailureText = (record: any, status: string): string =>
 const NO_CHANNEL_FOR_NUMBER = /no active channel/i;
 
 /** A mobile money prompt OGateway still calls "initiated" this long after is never coming (they expire in minutes) */
-const OG_PROMPT_EXPIRES_MS = 6 * 60 * 60 * 1000;
+/** An unapproved mobile money prompt (OGateway) or unpaid checkout (Spotflow KES) fails after this long */
+const OG_PROMPT_EXPIRES_MS = 30 * 60 * 1000;
+const SPOTFLOW_CHECKOUT_EXPIRES_MS = 30 * 60 * 1000;
+/** Checkouts closed unpaid are still checked this long, so one paid late (webhook missed) is credited */
+const SPOTFLOW_LATE_PAYMENT_WINDOW_MS = 48 * 60 * 60 * 1000;
 
 const providerFailureMessage = (providerMessage: string, flow: "send" | "receive"): string => {
     if (NO_CHANNEL_FOR_NUMBER.test(providerMessage || "")) {
@@ -2092,6 +2096,18 @@ class TransactionService {
         return !!claimed;
     };
 
+    /**
+     * A receive we closed ourselves for not being paid in time (provider status
+     * "expired"), confirmed paid afterwards: it completes after all, as the money
+     * arrived. Only receives we timed out: other failures stay final.
+     */
+    private claimLatePayment = async (transaction: Transaction, providerStatus: string | null | undefined, tx?: Executor) => {
+        if (transaction.status !== TRANSACTION_STATUS.FAILED || providerStatus !== 'expired' || transaction.fromCurrency === 'NGN') return false;
+        const claimed = await transactionRepository.updateIfStatus(transaction.id, TRANSACTION_STATUS.FAILED as TransactionStatus, { status: TRANSACTION_STATUS.COMPLETED as TransactionStatus, completedAt: new Date() }, tx);
+        if (claimed) logger.warn("Receive paid after we closed it: completed and credited", { transactionId: transaction.id, reference: transaction.reference });
+        return !!claimed;
+    };
+
     // ============================================================================
     // GHS — Fincra: payouts to Ghana mobile money / banks, and payment-link checkouts
     // ============================================================================
@@ -3189,7 +3205,8 @@ class TransactionService {
         // A checkout marked failed (e.g. expired) that was paid after all is still credited: the money arrived
         const wallet = await this.walletService.getOrCreateWallet(transaction.user);
         const credited = await withTransaction(async (tx) => {
-            if (!(await this.claimStatus(transaction, TRANSACTION_STATUS.COMPLETED as TransactionStatus, { completedAt: new Date() }, tx))) return false;
+            if (!(await this.claimStatus(transaction, TRANSACTION_STATUS.COMPLETED as TransactionStatus, { completedAt: new Date() }, tx))
+                && !(await this.claimLatePayment(transaction, detail.providerStatus, tx))) return false;
             await this.creditWalletFromGhsCollection(transaction, detail, wallet.id, tx, {
                 cash: spotflowCashCode(String(transaction.fromCurrency).toUpperCase()),
                 source: JOURNAL_SOURCE.SPOTFLOW_COLLECT,
@@ -3210,10 +3227,23 @@ class TransactionService {
             .filter((t) => String(t.fromCurrency).toUpperCase() !== 'GHS');
         let credited = 0;
         let checked = 0;
+        // Closed unpaid after 30 minutes but paid later (a missed webhook): still credited
+        const expired = (await transactionRepository.listSince(DETAIL_TYPE.SPOTFLOW as DetailType, [TRANSACTION_STATUS.FAILED] as TransactionStatus[], new Date(Date.now() - SPOTFLOW_LATE_PAYMENT_WINDOW_MS), 200))
+            .filter((t) => String(t.fromCurrency).toUpperCase() !== 'GHS' && t.fromCurrency !== 'NGN');
+        for (const t of expired) {
+            try {
+                const detail = await transactionDetailRepository.findByTransactionId(t.id);
+                if (!detail?.checkoutUrl || !detail.providerReference) continue;
+                checked++;
+                if ((await this.handleSpotflowPayment(detail.providerReference)).outcome === 'credited') credited++;
+            } catch (error: any) {
+                logger.warn("Spotflow late-payment check failed", { transactionId: t.id, error: error?.message });
+            }
+        }
         for (const t of open) {
             checked++;
             try {
-                // Asks Spotflow, and closes one nobody paid within two days
+                // Asks Spotflow, and closes one nobody paid within 30 minutes
                 const before = t.status;
                 await this.pollGhsStatus(t.id);
                 const after = await transactionRepository.findById(t.id);
@@ -4746,7 +4776,9 @@ class TransactionService {
         const isSend = transaction.fromCurrency === 'NGN';
         const currency = isSend ? transaction.currency : transaction.fromCurrency;
 
-        if (transaction.status === TRANSACTION_STATUS.COMPLETED || transaction.status === TRANSACTION_STATUS.FAILED) {
+        // A receive we closed for not being approved in time, approved after all, is credited below
+        const lateApproval = !isSend && outcome === 'completed' && transaction.status === TRANSACTION_STATUS.FAILED && detail.providerStatus === 'expired';
+        if (!lateApproval && (transaction.status === TRANSACTION_STATUS.COMPLETED || transaction.status === TRANSACTION_STATUS.FAILED)) {
             const agrees = (transaction.status === TRANSACTION_STATUS.COMPLETED && outcome === 'completed') || (transaction.status === TRANSACTION_STATUS.FAILED && outcome !== 'completed');
             if (!agrees && outcome !== 'processing') {
                 logger.error("CRITICAL: OGateway status contradicts a settled transaction; left as is, reconcile manually", { transactionId: transaction.id, reference, ours: transaction.status, ogateway: payment.status });
@@ -4807,8 +4839,9 @@ class TransactionService {
         }
 
         if (outcome === 'completed') {
-            // Received into our wallet there: the user's NGN wallet is credited
-            if (await this.claimStatus(transaction, TRANSACTION_STATUS.COMPLETED as TransactionStatus, { completedAt: new Date() })) {
+            // Received into our wallet there: the user's NGN wallet is credited (also when approved after we closed it)
+            if (await this.claimStatus(transaction, TRANSACTION_STATUS.COMPLETED as TransactionStatus, { completedAt: new Date() })
+                || await this.claimLatePayment(transaction, detail.providerStatus)) {
                 const fresh = (await transactionDetailRepository.findByTransactionId(transaction.id)) ?? detail;
                 await this.creditWalletFromCollection(transaction, fresh, { cashAccount: ogCashAccountCode(currency), source: JOURNAL_SOURCE.OG_COLLECT, provider: WEBHOOK_PROVIDER.OGATEWAY });
             }
@@ -4844,7 +4877,7 @@ class TransactionService {
         if (fresh && isReceive && ogOutcome(payment.status) === 'processing'
             && (fresh.status === TRANSACTION_STATUS.PENDING || fresh.status === TRANSACTION_STATUS.PROCESSING)
             && ageMs > OG_PROMPT_EXPIRES_MS) {
-            if (await this.claimStatus(fresh, TRANSACTION_STATUS.FAILED as TransactionStatus, { failedAt: new Date(), providerMessage: `OGateway still ${String(payment.status || 'pending')} after ${Math.round(ageMs / 3_600_000)}h: the payer didn't approve the prompt` })) {
+            if (await this.claimStatus(fresh, TRANSACTION_STATUS.FAILED as TransactionStatus, { failedAt: new Date(), providerMessage: `OGateway still ${String(payment.status || 'pending')} after ${Math.round(ageMs / 60_000)} minutes: the payer didn't approve the prompt` })) {
                 await transactionDetailRepository.update(detail.id, { providerStatus: 'expired' });
                 logger.info("OGateway receive expired: the prompt was never approved", { transactionId, ogateway: payment.status });
             }
@@ -4874,8 +4907,8 @@ class TransactionService {
                 await this.handleSpotflowPayment(detail.providerReference);
                 const fresh = await transactionRepository.findById(transactionId);
                 const ageMs = Date.now() - new Date(transaction.createdAt).getTime();
-                if (fresh && (fresh.status === TRANSACTION_STATUS.PENDING || fresh.status === TRANSACTION_STATUS.PROCESSING) && ageMs > 48 * 60 * 60 * 1000) {
-                    await this.claimStatus(fresh, TRANSACTION_STATUS.FAILED as TransactionStatus, { failedAt: new Date() });
+                if (fresh && (fresh.status === TRANSACTION_STATUS.PENDING || fresh.status === TRANSACTION_STATUS.PROCESSING) && ageMs > SPOTFLOW_CHECKOUT_EXPIRES_MS) {
+                    await this.claimStatus(fresh, TRANSACTION_STATUS.FAILED as TransactionStatus, { failedAt: new Date(), providerMessage: `Spotflow checkout not paid within ${Math.round(SPOTFLOW_CHECKOUT_EXPIRES_MS / 60_000)} minutes: expired` });
                     await transactionDetailRepository.update(detail.id, { providerStatus: 'expired' });
                 }
             }

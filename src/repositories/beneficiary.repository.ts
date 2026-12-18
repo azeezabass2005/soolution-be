@@ -45,6 +45,11 @@ class BeneficiaryRepository {
         return stripNulls(row);
     }
 
+    async update(id: string, data: Partial<NewBeneficiary>): Promise<Beneficiary> {
+        const [row] = await exec().update(beneficiaries).set(data).where(eq(beneficiaries.id, id)).returning();
+        return stripNulls(row);
+    }
+
     async delete(id: string): Promise<void> {
         await exec().delete(beneficiaries).where(eq(beneficiaries.id, id));
     }

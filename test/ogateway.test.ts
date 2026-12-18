@@ -297,7 +297,7 @@ describe("OGateway (GHS and KES mobile money)", () => {
         expect(await walletBalance(user.id)).toBe(50_000);
     });
 
-    it("ends a receive whose prompt was never approved, after six hours", async () => {
+    it("ends a receive whose prompt was never approved, after 30 minutes", async () => {
         await route({ "receive:KES": { main: "o" } });
         const user = await createUser();
         og.collectMobileMoney.mockResolvedValue({ id: "og-c9", status: "INITIATED" });
@@ -310,10 +310,18 @@ describe("OGateway (GHS and KES mobile money)", () => {
         await transactionService.pollOGatewayStatus(transaction.id);
         expect((await transactionRepository.findById(transaction.id))?.status).toBe("processing");
 
-        await exec().update(transactionsTable).set({ createdAt: new Date(Date.now() - 7 * 3_600_000) }).where(eq(transactionsTable.id, transaction.id));
+        await exec().update(transactionsTable).set({ createdAt: new Date(Date.now() - 31 * 60_000) }).where(eq(transactionsTable.id, transaction.id));
         await transactionService.pollOGatewayStatus(transaction.id);
         expect((await transactionRepository.findById(transaction.id))?.status).toBe("failed");
         expect(await walletBalance(user.id)).toBe(0);
+
+        // Approved after all: completed and credited, once
+        og.getPayment.mockResolvedValue({ id: "og-c9", status: "COMPLETED", reference_business: transaction.reference });
+        await transactionService.pollOGatewayStatus(transaction.id);
+        await transactionService.pollOGatewayStatus(transaction.id);
+        expect((await transactionRepository.findById(transaction.id))?.status).toBe("completed");
+        expect(await walletBalance(user.id)).toBeGreaterThan(0);
+        expect((await reconciliationService.runFullReconciliation()).status).toBe("clean");
     });
 
     it("accepts only webhooks signed with the secret", () => {

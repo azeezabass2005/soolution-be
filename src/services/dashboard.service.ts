@@ -1,5 +1,5 @@
 import { and, count, eq, gte, inArray, isNull, lte, sql, type SQL } from "drizzle-orm";
-import transactionRepository from "../repositories/transaction.repository";
+import transactionRepository, { isNonAttemptFailure } from "../repositories/transaction.repository";
 import userRepository from "../repositories/user.repository";
 import { transactionDetails, transactions, walletTransactions } from "../db/schema";
 import { exec } from "../repositories/utils";
@@ -99,6 +99,40 @@ class DashboardService {
     }
 
     /**
+     * How transactions started in the range ended up: completed, still in
+     * progress, failed after a real attempt, or others (nobody paid, details
+     * incomplete, cancelled, rerouted to the backup provider). With shares of the total.
+     */
+    async outcomes(range: DateRange = {}) {
+        const t = transactions;
+        const where: SQL[] = [];
+        if (range.from) where.push(gte(t.createdAt, range.from));
+        if (range.to) where.push(lte(t.createdAt, range.to));
+        const [row] = await exec()
+            .select({
+                total: count(),
+                success: sql<number>`count(*) filter (where ${t.status} in ('completed', 'successful'))`,
+                pending: sql<number>`count(*) filter (where ${inArray(t.status, IN_PROGRESS_STATUSES)})`,
+                failure: sql<number>`count(*) filter (where ${t.status} = 'failed' and not ${isNonAttemptFailure})`,
+            })
+            .from(t)
+            .where(where.length ? and(...where) : undefined);
+        const total = Number(row?.total ?? 0);
+        const success = Number(row?.success ?? 0);
+        const pending = Number(row?.pending ?? 0);
+        const failure = Number(row?.failure ?? 0);
+        const others = Math.max(0, total - success - pending - failure);
+        const pct = (n: number) => (total > 0 ? Math.round((n / total) * 1000) / 10 : 0);
+        return {
+            total,
+            success: { count: success, percent: pct(success) },
+            failure: { count: failure, percent: pct(failure) },
+            pending: { count: pending, percent: pct(pending) },
+            others: { count: others, percent: pct(others) },
+        };
+    }
+
+    /**
      * The dashboard. With a range, everything except "pending" is for that
      * window (users who signed up in it, and of those how many are verified;
      * money that moved in it). Pending is always what's open right now.
@@ -112,7 +146,7 @@ class DashboardService {
     async getAdminDashboard(range: DateRange = {}) {
         // Customers only (staff accounts left out), the same as Stats & Analytics
         const created = { createdFrom: range.from, createdTo: range.to, customersOnly: true };
-        const [totalUsers, totalKYCVerified, totalTransacted, flows, manual, pending, recentTransactions, outsideWallet] = await Promise.all([
+        const [totalUsers, totalKYCVerified, totalTransacted, flows, manual, pending, recentTransactions, outsideWallet, outcomes] = await Promise.all([
             userRepository.count(created),
             // Verified identity (Tier 1+): a BVN check verifies without an application, so isKYCDone misses them
             userRepository.count({ verified: true, ...created }),
@@ -124,6 +158,7 @@ class DashboardService {
             // The latest 10, deposits and withdrawals included (same rows as the transactions page)
             transactionRepository.paginateHistory({ createdFrom: range.from, createdTo: range.to }, { page: 1, limit: 10 }).then((p) => p.data),
             this.manualOutsideWallet(range),
+            this.outcomes(range),
         ]);
         const c = flows.counts;
         const amountTransactedNgn = num(flows.fundedNgn + flows.receivedNgn + flows.sentNgn + flows.paidOutNgn);
@@ -147,6 +182,7 @@ class DashboardService {
             transactionsCount: c.funded + c.received + c.sent + c.paidOut + outsideWallet,
             manual,
             pending,
+            outcomes,
             // Kept for older screens: the transaction volume, funding included
             totalAmountCompleted: amountTransactedNgn,
             totalTransactionsCompleted: c.funded + c.received + c.sent + c.paidOut + outsideWallet,

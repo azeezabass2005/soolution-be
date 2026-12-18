@@ -93,6 +93,8 @@ function fundingStatuses(status?: string): WalletTransactionStatus[] | undefined
         processing: ["processing"],
         unsuccessful: ["failed", "reversed"],
         failed: ["failed"],
+        failure: ["failed"],
+        others: ["reversed"],
     };
     return (map[status] ?? []) as WalletTransactionStatus[];
 }
@@ -157,6 +159,21 @@ const STATUS_GROUPS: Record<string, TransactionStatus[]> = {
     unsuccessful: ["failed", "cancelled"] as TransactionStatus[],
 };
 
+/**
+ * A failed or cancelled transaction that wasn't a real attempt: nobody paid
+ * (a payment link visited, a checkout or prompt left to expire), the payer's
+ * details were incomplete (a name), a cancellation, or one quietly made again
+ * through the backup provider. The dashboard counts these as "others";
+ * every other failure is a real one.
+ */
+export const isNonAttemptFailure = sql`(${transactions.status} in ('failed', 'cancelled') and (
+    ${transactions.status} = 'cancelled'
+    or coalesce(${transactions.cancelReason}, '') = ${REROUTED_REASON}
+    or coalesce(${transactions.providerMessage}, '') ~* '(expire|abandon|didn''t approve|not approved|never paid|no payment|name)'
+    or exists (select 1 from transaction_details d where d.transaction_id = "transactions"."id"
+        and (lower(coalesce(d.provider_status, '')) in ('expired', 'abandoned') or lower(coalesce(d.yc_status, '')) in ('expired', 'abandoned')))
+))`;
+
 /** Paid into a customer's own Ghana account number (crediting stores the provider reference as SFA:<ref>) */
 const isGhanaAccount = sql`exists (select 1 from transaction_details d where d.transaction_id = "transactions"."id" and d.provider_reference like 'SFA:%')`;
 
@@ -192,7 +209,10 @@ function listWhere(filter: TransactionListFilter): SQL | undefined {
     if (filter.user) where.push(eq(transactions.user, filter.user));
     if (Array.isArray(filter.currency)) where.push(inArray(transactions.currency, filter.currency));
     else if (filter.currency) where.push(eq(transactions.currency, filter.currency));
-    if (filter.status && STATUS_GROUPS[filter.status]) where.push(inArray(transactions.status, STATUS_GROUPS[filter.status]));
+    // The dashboard's outcomes: real failures, and failures that weren't real attempts ("others")
+    if (filter.status === "failure") where.push(sql`${transactions.status} = 'failed' and not ${isNonAttemptFailure}`);
+    else if (filter.status === "others") where.push(isNonAttemptFailure);
+    else if (filter.status && STATUS_GROUPS[filter.status]) where.push(inArray(transactions.status, STATUS_GROUPS[filter.status]));
     else if (filter.status) where.push(eq(transactions.status, filter.status as TransactionStatus));
     if (filter.createdFrom) where.push(gte(transactions.createdAt, filter.createdFrom));
     if (filter.createdTo) where.push(lte(transactions.createdAt, filter.createdTo));
@@ -313,6 +333,17 @@ class TransactionRepository {
             .from(transactions)
             .where(and(eq(transactions.detailType, detailType), inArray(transactions.status, statuses), lte(transactions.initiatedAt, initiatedBefore)))
             .orderBy(asc(transactions.initiatedAt))
+            .limit(limit);
+        return rows.map(toTransaction);
+    }
+
+    /** Of a kind and status, started since a moment (newest first) */
+    async listSince(detailType: DetailType, statuses: TransactionStatus[], initiatedAfter: Date, limit: number): Promise<Transaction[]> {
+        const rows = await exec()
+            .select()
+            .from(transactions)
+            .where(and(eq(transactions.detailType, detailType), inArray(transactions.status, statuses), gte(transactions.initiatedAt, initiatedAfter)))
+            .orderBy(desc(transactions.initiatedAt))
             .limit(limit);
         return rows.map(toTransaction);
     }

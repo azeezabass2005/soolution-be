@@ -196,3 +196,45 @@ describe("KES sends through Spotflow, to M-Pesa and Airtel, at the admin's own r
         expect(await walletBalance(user.id)).toBe(50_000);
     });
 });
+
+
+describe("Spotflow KES checkouts left unpaid", () => {
+    const service = new TransactionService();
+    let admin: string;
+    beforeAll(startTestDatabase);
+    afterAll(stopTestDatabase);
+    beforeEach(async () => {
+        vi.restoreAllMocks();
+        Object.assign(config, { SPOTFLOW_SECRET_KEY: "sk_test_spotflow" });
+        await resetTestDatabase();
+        await bootstrapLedger();
+        admin = (await createUser({ role: ROLE_MAP.ADMIN as any })).id;
+        await platformSettingsService.updateSettings({ operations: {
+            routes: { "receive:KES": { main: "spotflow" } },
+            spotflowRates: { KES: { receive: { rate: 11, fee: { percent: 1, min: 50 } } } },
+        } } as any, admin);
+    });
+
+    it("fail after 30 minutes, and are still credited if paid later", async () => {
+        const user = await createUser();
+        vi.spyOn(spotflowService, "initializePayment").mockResolvedValue({ checkoutUrl: "https://checkout.spotflow.co/x", paymentCode: "x", status: "pending" });
+        const tx: any = await service.createSpotflowCollectionTransaction("KES", { amount: 1000, topUp: true }, user.id);
+        const verify = vi.spyOn(spotflowService, "verifyPayment").mockResolvedValue({ status: "pending" } as any);
+
+        await service.pollGhsStatus(tx.id);
+        expect((await transactionRepository.findById(tx.id))?.status).toBe("processing");
+
+        const { exec } = await import("../src/repositories/utils");
+        const { transactions } = await import("../src/db/schema");
+        const { eq } = await import("drizzle-orm");
+        await exec().update(transactions).set({ createdAt: new Date(Date.now() - 31 * 60_000) }).where(eq(transactions.id, tx.id));
+        await service.pollGhsStatus(tx.id);
+        expect((await transactionRepository.findById(tx.id))?.status).toBe("failed");
+
+        // Paid after all: the sync finds it and credits the wallet
+        verify.mockResolvedValue({ status: "successful", amount: 1000, currency: "KES" } as any);
+        expect((await service.syncSpotflowCheckouts()).credited).toBe(1);
+        expect((await transactionRepository.findById(tx.id))?.status).toBe("completed");
+        expect(await walletBalance(user.id)).toBe(10_890);
+    });
+});

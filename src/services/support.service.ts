@@ -94,10 +94,17 @@ class SupportService {
         };
     }
 
-    private async messages(ticketId: string) {
+    /** A ticket's messages. The team also sees which admin wrote each reply (customers never do) */
+    private async messages(ticketId: string, { team = false }: { team?: boolean } = {}) {
         const rows = await exec().select().from(supportMessages).where(eq(supportMessages.ticket, ticketId)).orderBy(asc(supportMessages.createdAt));
+        const authorIds = team ? [...new Set(rows.filter((m) => m.fromTeam && m.author).map((m) => m.author as string))] : [];
+        const authors = new Map(authorIds.length
+            ? (await exec().select({ id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName }).from(users).where(inArray(users.id, authorIds)))
+                .map((u) => [u.id, { email: u.email, name: `${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() }])
+            : []);
         return Promise.all(rows.map(async (m) => ({
             id: m.id, fromTeam: m.fromTeam, body: m.body, createdAt: m.createdAt,
+            ...(team && m.fromTeam && m.author && authors.get(m.author as string) ? { by: authors.get(m.author as string) } : {}),
             attachments: await Promise.all((m.attachments ?? []).map(async (a) => ({
                 name: a.name, mimeType: a.mimeType, size: a.size,
                 url: await this.storage.getFileUrl(a.key, 60 * 60).catch(() => null),
@@ -200,7 +207,7 @@ class SupportService {
         const user = await userRepository.findById(ticket.user);
         const [tx] = ticket.transactionId ? await exec().select().from(transactions).where(eq(transactions.id, ticket.transactionId)).limit(1) : [];
         return this.view(ticket, {
-            messages: await this.messages(ticket.id),
+            messages: await this.messages(ticket.id, { team: true }),
             user: user ? { id: user.id, name: `${user.firstName} ${user.lastName}`.trim(), email: user.email } : null,
             transaction: tx ? { id: tx.id, reference: tx.reference, amount: tx.amount, currency: tx.currency, fromCurrency: tx.fromCurrency, status: tx.status, createdAt: tx.createdAt } : null,
             statuses: STATUSES[ticket.kind],

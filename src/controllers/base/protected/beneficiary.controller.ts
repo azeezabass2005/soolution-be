@@ -16,6 +16,7 @@ class BeneficiaryController extends BaseController {
         this.router.get("/", this.list.bind(this));
         this.router.post("/", MulterMiddleware.receipt("qrCode"), MulterMiddleware.handleError, this.create.bind(this));
         this.router.post("/:id/used", this.markUsed.bind(this));
+        this.router.put("/:id", MulterMiddleware.receipt("qrCode"), MulterMiddleware.handleError, this.update.bind(this));
         this.router.delete("/:id", this.remove.bind(this));
     }
 
@@ -44,6 +45,15 @@ class BeneficiaryController extends BaseController {
             const beneficiary = await beneficiaryService.getOwned(res.locals.userId, req.params.id);
             await beneficiaryService.markUsed(beneficiary.id);
             this.sendSuccess(res, { message: "Updated" });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    private async update(req: Request, res: Response, next: NextFunction) {
+        try {
+            const beneficiary = await beneficiaryService.update(res.locals.userId, req.params.id, req.body, req.file);
+            this.sendSuccess(res, { beneficiary, message: "Beneficiary updated" });
         } catch (error) {
             next(error);
         }
