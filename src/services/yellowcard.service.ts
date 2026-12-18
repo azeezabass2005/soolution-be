@@ -1,3 +1,4 @@
+import { receiveReturnUrl } from "../utils/return-url.utils";
 import { providerPayerName } from "../utils/payer-name.utils";
 import config from "../config/env.config";
 import crypto from "crypto";
@@ -746,6 +747,8 @@ class YellowCardService {
             networkId?: string;
         };
         forceAccept?: boolean;
+        /** Where YellowCard sends the payer back to on our platform; always sent (collections fail without it) */
+        redirectUrl?: string;
     }) {
         try {
             // YellowCard collections API uses "recipient" (who receives funds) and "source" (where funds come from)
@@ -762,6 +765,7 @@ class YellowCardService {
                 customerUID: params.sender.email,
                 recipient,
                 forceAccept: params.forceAccept ?? true,
+                redirectUrl: receiveReturnUrl({ redirectUrl: params.redirectUrl }),
             };
             if (params.amount != null) body.amount = params.amount;
             if (params.localAmount != null) body.localAmount = params.localAmount;

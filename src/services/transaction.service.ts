@@ -21,6 +21,7 @@ import RateUtils from "../utils/rate.utils";
 import BankAccountDetailsService from "./bank-account-details.service";
 import NotificationService from "../utils/notification.utils";
 import config from "../config/env.config";
+import { receiveReturnUrl } from "../utils/return-url.utils";
 import { StorageService } from "./storage.service";
 import logger from "../utils/logger.utils";
 import crypto from "crypto";
@@ -1643,6 +1644,8 @@ class TransactionService {
             payer?: { name?: string; email?: string; phone?: string };
             /** The user paying in from their own mobile money or bank (a top-up), not a payer */
             topUp?: boolean;
+            /** Where YellowCard sends the payer back to on our platform */
+            redirectUrl?: string;
         },
         userId: string,
     ) => {
@@ -1791,6 +1794,8 @@ class TransactionService {
                 sequenceId,
                 localAmount: amount,
                 sender: kycPerson,
+                // Always sent: YellowCard's mobile money collections fail without a return address
+                redirectUrl: receiveReturnUrl({ redirectUrl: params.redirectUrl, topUp }),
                 destination: destination ? {
                     accountName: destination.accountName,
                     accountNumber: destination.accountNumber,

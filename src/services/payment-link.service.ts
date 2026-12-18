@@ -551,6 +551,8 @@ class PaymentLinkService {
             },
             paymentLinkId,
             payer,
+            // YellowCard brings the payer back to this link's page
+            redirectUrl: `${config.FRONTEND_URL}/pay/${encodeURIComponent(link.slug)}`,
         }, owner.id);
     }
 

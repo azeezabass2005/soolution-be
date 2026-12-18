@@ -118,3 +118,25 @@ describe("which ways money moves, per direction", () => {
         get.mockRestore();
     });
 });
+
+describe("YellowCard collections always carry a return address", () => {
+    it("sends redirectUrl on every collection, keeps ours and replaces anyone else's", async () => {
+        const svc: any = yellowCardService;
+        const config = (await import("../src/config/env.config")).default;
+        const base = String(config.FRONTEND_URL).replace(/\/+$/, "");
+        const posted: any[] = [];
+        const post = vi.spyOn(svc, "post").mockImplementation(async (_path: any, body: any) => { posted.push(body); return { id: "c1" }; });
+        const send = (redirectUrl?: string) => yellowCardService.submitCollectionRequest({
+            channelType: "momo", country: "CM", currency: "XAF", sequenceId: "s1", localAmount: 1000,
+            sender: { name: "Ada Obi", email: "ada@example.test" } as any, redirectUrl,
+        });
+        await send();
+        await send(`${base}/pay/abc`);
+        await send("https://evil.example/steal");
+        expect(posted[0].redirectUrl).toBe(`${base}/dashboard/user/payments`);
+        expect(posted[1].redirectUrl).toBe(`${base}/pay/abc`);
+        expect(posted[2].redirectUrl).toBe(`${base}/dashboard/user/payments`);
+        expect(posted[0].channelType).toBe("momo");
+        post.mockRestore();
+    });
+});
