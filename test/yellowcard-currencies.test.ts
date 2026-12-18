@@ -45,8 +45,8 @@ describe("YellowCard currencies on offer", () => {
             ] };
         });
         const config = await yellowCardService.getCountryConfig("TZ", "TZS");
-        // Only bank and momo channels count: an EFT channel is ignored
-        expect(config).toMatchObject({ send: true, receive: false, sendMin: 1000, sendMax: 900000, channelTypes: ["momo", "bank"], channels: { send: ["momo", "bank"], receive: [] } });
+        // A live EFT channel means bank is available (YellowCard finds it when asked for "bank")
+        expect(config).toMatchObject({ send: true, receive: true, sendMin: 1000, sendMax: 900000, channelTypes: ["momo", "bank"], channels: { send: ["momo", "bank"], receive: ["bank"] } });
         get.mockRestore();
     });
 });
@@ -64,7 +64,7 @@ describe("when YellowCard money arrives", () => {
 });
 
 describe("which ways money moves, per direction", () => {
-    it("takes send and receive methods from the live channels, so a country can receive by bank but not send", async () => {
+    it("takes send methods from the live channels, and never receives ZAR through YellowCard", async () => {
         const svc: any = yellowCardService;
         const get = vi.spyOn(svc, "get").mockImplementation(async (path: any, params: any) => {
             if (path === "/country/config") return { currency: params.currency, send: "active", receive: "active", channelTypes: ["bank"] };
@@ -76,11 +76,11 @@ describe("which ways money moves, per direction", () => {
             ] };
         });
         const config = await yellowCardService.getCountryConfig("ZA", "ZAR");
-        expect(config).toMatchObject({ send: false, receive: true, channels: { send: [], receive: ["bank"] } });
+        expect(config).toMatchObject({ send: false, receive: false, channels: { send: [], receive: [] } });
         get.mockRestore();
     });
 
-    it("ignores South Africa's EFT channel and always asks YellowCard for plain bank", async () => {
+    it("counts South Africa's live EFT channel as bank for sending, but only ever asks YellowCard for bank", async () => {
         const svc: any = yellowCardService;
         const posted: any[] = [];
         const get = vi.spyOn(svc, "get").mockImplementation(async (path: any, params: any) => {
@@ -95,7 +95,7 @@ describe("which ways money moves, per direction", () => {
         const post = vi.spyOn(svc, "post").mockImplementation(async (_path: any, body: any) => { posted.push(body); return { id: "p1" }; });
         svc.countryConfigCache?.clear?.();
         const config = await yellowCardService.getCountryConfig("ZA", "ZAR");
-        expect(config).toMatchObject({ send: false, receive: true, channels: { send: [], receive: ["bank"] } });
+        expect(config).toMatchObject({ send: true, receive: false, channels: { send: ["bank"], receive: [] } });
         await yellowCardService.submitPaymentRequest({
             channelType: "bank", country: "ZA", currency: "ZAR", sequenceId: "s1", localAmount: 100,
             sender: { name: "Ada Obi", email: "ada@example.test" } as any,

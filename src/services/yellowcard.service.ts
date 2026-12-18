@@ -20,15 +20,26 @@ export interface YellowCardMarket {
     channels?: YellowCardChannelType[];
 }
 
+/** Currencies we never receive through YellowCard, whatever its channels say (shown greyed out) */
+export const YELLOWCARD_RECEIVE_OFF: readonly string[] = ["ZAR"];
+
+/** Our own rules on top of what YellowCard reports */
+const withHouseRules = (config: YellowCardCountryConfig): YellowCardCountryConfig =>
+    YELLOWCARD_RECEIVE_OFF.includes(String(config.currency).toUpperCase())
+        ? { ...config, receive: false, channels: { send: config.channels?.send ?? [], receive: [] } }
+        : config;
+
 const NETWORK_CACHE_MS = 30 * 60 * 1000;
 
 /**
- * YellowCard's channel types we pay through: only "bank" and "momo", in every
- * country. Others (eft, virtualbank, highvolumeotc, p2p…) are never used.
+ * YellowCard's channel types, as ours. We only ever ask YellowCard for "bank"
+ * or "momo". A live EFT channel (South Africa's bank transfers) counts as bank
+ * being available: YellowCard finds it when asked for "bank", the way "momo"
+ * also covers "p2pmomo". Others (virtualbank, highvolumeotc…) are ignored.
  */
 const ourChannelType = (raw: unknown): YellowCardChannelType | null => {
     const t = String(raw || "").toLowerCase();
-    if (t === "bank") return "bank";
+    if (t === "bank" || t === "eft") return "bank";
     if (t === "momo") return "momo";
     return null;
 };
@@ -404,13 +415,15 @@ class YellowCardService {
                 channelTypes: types,
             };
             value.arrival = rows ? this.arrivalFromRows(rows) : undefined;
-            this.countryConfigCache.set(key, { at: Date.now(), value });
-            return value;
+            const ruled = withHouseRules(value);
+            this.countryConfigCache.set(key, { at: Date.now(), value: ruled });
+            return ruled;
         } catch (error: any) {
             logger.error("YellowCard: getCountryConfig failed, trying the channel list", { country, currency, error: error?.ycError || error?.response?.data || error?.message });
             // Some accounts can't read /country/config; the channel list says the same thing
-            const value = await this.configFromChannels(country, currency).catch(() => null);
-            if (!value) throw error;
+            const found = await this.configFromChannels(country, currency).catch(() => null);
+            if (!found) throw error;
+            const value = withHouseRules(found);
             this.countryConfigCache.set(key, { at: Date.now(), value });
             return value;
         }
