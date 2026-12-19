@@ -330,6 +330,13 @@
       "when": 1797361345299,
       "tag": "0046_ghana_account_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797701384675,
+      "tag": "0047_terms_acceptance",
+      "breakpoints": true
     }
   ]
 }

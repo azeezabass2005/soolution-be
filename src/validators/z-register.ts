@@ -30,6 +30,8 @@ const ZRegister = z.object({
     // Older clients sent only phoneNumber, meaning the WhatsApp number. Optional so they still work.
     whatsappNumber: z.string().trim().regex(/^\+?[0-9 ()-]{7,20}$/, "Enter a valid WhatsApp number").optional(),
     phoneNumber: z.string().trim().regex(/^\+?[0-9 ()-]{7,20}$/, "Enter a valid phone number").optional(),
+    // The Terms of Service and Privacy Policy, accepted with the sign-up checkbox
+    acceptedTerms: z.literal(true, { errorMap: () => ({ message: "Accept the Terms of Service and Privacy Policy to create your account" }) }),
 }).superRefine((data, ctx) => {
     // Strong enough, and not built from the person's name or email
     const problem = passwordProblem(data.password, data);

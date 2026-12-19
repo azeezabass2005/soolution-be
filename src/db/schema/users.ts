@@ -117,6 +117,9 @@ export const users = pgTable(
         phoneNumber: text("phone_number"),
         /** WhatsApp number from sign-up (the phone number is asked separately; often the same) */
         whatsappNumber: text("whatsapp_number"),
+        /** When the user accepted the Terms of Service and Privacy Policy at sign-up, and which version (their date) */
+        termsAcceptedAt: timestamptz("terms_accepted_at"),
+        termsVersion: text("terms_version"),
         countryOfOrigin: text("country_of_origin"),
         countryOfResidence: text("country_of_residence"),
         purpose: text("purpose").$type<(typeof USER_PURPOSES)[number]>(),

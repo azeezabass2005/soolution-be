@@ -75,6 +75,7 @@ describe("HTTP API", () => {
             password: "correct-horse-battery",
             firstName: "Grace",
             lastName: "Hopper",
+            acceptedTerms: true,
         });
         expect(registered.status).toBe(201);
         // Sign-up stops at "check your email": no way into step 2 yet
@@ -105,15 +106,23 @@ describe("HTTP API", () => {
             ["Password123!", "That password is too easy to guess. Choose something less common."],
             ["Hopper#2024x", "Don't use your name or email in your password."],
         ]) {
-            const weak = await call("POST", "/public/auth/register", { email: "weak@example.test", password, firstName: "Grace", lastName: "Hopper" });
+            const weak = await call("POST", "/public/auth/register", { email: "weak@example.test", password, firstName: "Grace", lastName: "Hopper", acceptedTerms: true });
             expect(weak.status).toBe(400);
             expect(JSON.stringify(weak.body)).toContain(message);
         }
 
         const duplicate = await call("POST", "/public/auth/register", {
-            email: "GRACE@example.test", password: "correct-horse-battery", firstName: "Grace", lastName: "Hopper",
+            email: "GRACE@example.test", password: "correct-horse-battery", firstName: "Grace", lastName: "Hopper", acceptedTerms: true,
         });
         expect(duplicate.status).toBe(409);
+
+        // The Terms of Service and Privacy Policy must be accepted
+        const unaccepted = await call("POST", "/public/auth/register", { email: "terms@example.test", password: "correct-horse-battery", firstName: "Grace", lastName: "Hopper" });
+        expect(unaccepted.status).toBe(400);
+        expect(JSON.stringify(unaccepted.body)).toContain("Accept the Terms of Service and Privacy Policy");
+        const saved = await (await import("../src/repositories/user.repository")).default.findByEmail("grace@example.test");
+        expect(saved?.termsVersion).toBe("2026-12-16");
+        expect(saved?.termsAcceptedAt).toBeTruthy();
 
         const completed = await call("PATCH", "/public/auth/complete-registration", {
             registrationToken: registered.body.data.registrationToken,

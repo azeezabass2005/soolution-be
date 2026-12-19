@@ -1,3 +1,4 @@
+import { LEGAL_TERMS_VERSION } from "../../../common/legal";
 import userRepository from "../../../repositories/user.repository";
 import inboxService from "../../../services/inbox.service";
 import {NextFunction, Request, Response} from "express";
@@ -191,6 +192,9 @@ class AuthController extends BaseController {
                 isVerified: false,
                 ...(phone || whatsapp ? { phoneNumber: phone ?? whatsapp } : {}),
                 ...(whatsapp ? { whatsappNumber: whatsapp } : {}),
+                // Accepted with the sign-up checkbox (the validator requires it)
+                termsAcceptedAt: new Date(),
+                termsVersion: LEGAL_TERMS_VERSION,
             });
 
             // Every account starts with an NGN wallet. If this fails, the wallet
