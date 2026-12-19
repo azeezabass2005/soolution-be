@@ -102,7 +102,7 @@ describe("admin roles and permissions", () => {
         expect((await call("GET", "/protected/transactions/history-admin", cs)).status).toBe(403);
         expect((await call("GET", "/protected/admin/platform-settings", cs)).status).toBe(403);
         expect((await call("GET", "/protected/kyc", cs)).status).toBe(403);
-        // Never for staff: technical pages, profit, roles
+        // Not in the role either: technical pages, profit, roles
         expect((await call("GET", "/protected/admin/ledger/accounts", cs)).status).toBe(403);
         expect((await call("GET", "/protected/admin/insights/profit", cs)).status).toBe(403);
         expect((await call("GET", "/protected/admin/team/roles", cs)).status).toBe(403);
@@ -112,6 +112,27 @@ describe("admin roles and permissions", () => {
         // The super admin gets all of it
         expect((await call("GET", "/protected/admin/team/roles", superAdmin)).status).toBe(200);
         expect((await call("GET", "/protected/transactions/history-admin", superAdmin)).status).toBe(200);
+    });
+
+    it("opens Positions & Revenue, the Technical pages and Conversions to roles that have them, keeping money-moving actions back", async () => {
+        const { user: finance } = await staffWith("Finance", ["profit_balances"]);
+        expect((await call("GET", "/protected/admin/insights/profit", finance)).status).toBe(200);
+        expect((await call("GET", "/protected/admin/insights/balances", finance)).status).toBe(200);
+        expect((await call("GET", "/protected/admin/ledger/accounts", finance)).status).toBe(403);
+
+        const { user: engineer } = await staffWith("Engineer", ["technical"]);
+        for (const path of ["/protected/admin/ledger/accounts", "/protected/admin/reconciliation/reports", "/protected/admin/webhooks", "/protected/admin/suspense"]) {
+            expect((await call("GET", path, engineer)).status, path).toBe(200);
+        }
+        // Replaying a webhook or attributing a payment can credit a wallet: super admins only
+        expect((await call("POST", "/protected/admin/webhooks/00000000-0000-0000-0000-000000000000/replay", engineer)).status).toBe(403);
+        expect((await call("POST", "/protected/admin/suspense/00000000-0000-0000-0000-000000000000/attribute", engineer, {})).status).toBe(403);
+        expect((await call("GET", "/protected/admin/insights/profit", engineer)).status).toBe(403);
+
+        const { user: treasury } = await staffWith("Treasury viewer", ["treasury.moves"]);
+        expect((await call("GET", "/protected/admin/conversions", treasury)).status).toBe(200);
+        // Converting or releasing moves money: needs Move money
+        expect((await call("POST", "/protected/admin/conversions/00000000-0000-0000-0000-000000000000/release", treasury)).status).toBe(403);
     });
 
     it("hides the parts of a response a role doesn't cover", async () => {

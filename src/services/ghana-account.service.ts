@@ -106,6 +106,14 @@ class GhanaAccountService {
         return rows;
     }
 
+    /** One of our Ghana accounts by our own id */
+    async byId(id: string): Promise<ReceiveAccount | undefined> {
+        if (!isUuid(id)) return undefined;
+        const [row] = await exec().select().from(receiveAccounts)
+            .where(and(eq(receiveAccounts.provider, PROVIDER), eq(receiveAccounts.id, id))).limit(1);
+        return row;
+    }
+
     async byProviderAccount(providerAccountId: string): Promise<ReceiveAccount | undefined> {
         if (!providerAccountId) return undefined;
         const [row] = await exec().select().from(receiveAccounts)
@@ -169,7 +177,8 @@ class GhanaAccountService {
 
     /** Opens the provider's account for `name` and returns what it gave */
     private async openAtProvider(name: string) {
-        const account: any = await spotflowService.createStaticAccount("GHS", name);
+        // Swept into our main GHS balance automatically; customers are still credited from each payment
+        const account: any = await spotflowService.createStaticAccount("GHS", name, { autoSweep: true });
         const providerAccountId = String(account?.id || "");
         const accountNumber = String(account?.accountNumber || account?.accountDetails?.accountNumber || "");
         if (!providerAccountId || !accountNumber) throw new Error("No account was returned");

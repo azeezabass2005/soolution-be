@@ -20,7 +20,9 @@ class AdminConversionsController extends BaseController {
     }
 
     protected setupRoutes(): void {
-        this.router.use(RoleMiddleware.isAdmin);
+        // Treasury Ops → Conversions: viewing needs Liquidity Flow; converting or releasing moves money
+        this.router.use(RoleMiddleware.can("treasury.moves", "treasury.move_money"));
+        this.router.post(/.*/, RoleMiddleware.can("treasury.move_money"));
         this.router.get('/', this.list.bind(this));
         this.router.post('/:transactionId/convert', this.convert.bind(this));
         // Let the user withdraw this receipt's naira without waiting for the conversion

@@ -15,7 +15,8 @@ class AdminLedgerController extends BaseController {
     }
 
     protected setupRoutes(): void {
-        this.router.use(RoleMiddleware.isAdmin);
+        // Technical: admins whose role has it (not only super admins)
+        this.router.use(RoleMiddleware.can("technical"));
 
         // Chart of accounts (filterable by type / currency)
         this.router.get('/accounts', this.listAccounts.bind(this));

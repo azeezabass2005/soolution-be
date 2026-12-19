@@ -78,7 +78,8 @@ class ProviderRateService {
             direction, currency: cur, amount,
             providerRate: set.rate, userRate: set.rate,
             subtotalNgn, providerFee: 0, platformFee: fee, feeAmount: fee,
-            feeInFeeCurrency: fee, feeCurrency: "NGN",
+            // Shown in the currency moved (KES), as the other routes show it; the naira charged is feeAmount
+            feeInFeeCurrency: round2(fee / set.rate), feeCurrency: cur,
             feePercent: subtotalNgn > 0 ? Math.round((fee / subtotalNgn) * 100 * 10_000) / 10_000 : 0,
             totalNgn: direction === "send" ? round2(subtotalNgn + fee) : round2(subtotalNgn - fee),
             limits: (await this.rules(direction, cur, country, "spotflow"))?.limits ?? { ...NO_LIMITS },

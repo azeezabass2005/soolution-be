@@ -21,9 +21,6 @@ export type SpotflowCurrency = (typeof SPOTFLOW_CURRENCIES)[number];
 /** Currencies paid out through POST /transfers */
 export type SpotflowPayoutCurrency = SpotflowCurrency | "KES";
 
-/** Kenya's mobile money operators at Spotflow (its regions page), for when its list can't be read */
-const KES_MOMO_FALLBACK: Record<"mpesa" | "airtel", string> = { mpesa: "SAFKE", airtel: "AIRTELKE" };
-
 /** Which Kenyan operator a network name means: M-Pesa (Safaricom) or Airtel; null for others */
 export const kenyaOperator = (network: unknown): "mpesa" | "airtel" | null => {
     const n = String(network ?? "").toLowerCase().replace(/[^a-z]/g, "");
@@ -178,8 +175,13 @@ class SpotflowService {
         return { accountName: String(body?.accountName ?? "").trim() || null };
     }
 
-    /** Pays out from our Spotflow balance to a bank account (POST /transfers); `reference` makes a retry safe */
-    async transfer(input: { reference: string; currency: SpotflowPayoutCurrency; amount: number; bankCode: string; accountNumber: string; accountName: string; narration?: string }) {
+    /**
+     * Pays out to a bank or mobile money account (POST /transfers): from our main
+     * balance, or from one sub-account's own balance when `sourceAccountId` is
+     * given (Spotflow's `source.accountId`, per their team; not yet in the docs).
+     * `reference` makes a retry safe.
+     */
+    async transfer(input: { reference: string; currency: SpotflowPayoutCurrency; amount: number; bankCode: string; accountNumber: string; accountName: string; narration?: string; sourceAccountId?: string }) {
         return one(await this.request("post", "/transfers", {
             body: {
                 reference: input.reference,
@@ -187,6 +189,7 @@ class SpotflowService {
                 currency: input.currency,
                 destination: { accountNumber: input.accountNumber, accountName: input.accountName, bankCode: input.bankCode },
                 ...(input.narration ? { narration: input.narration } : {}),
+                ...(input.sourceAccountId ? { source: { accountId: input.sourceAccountId } } : {}),
             },
         }));
     }
@@ -204,9 +207,9 @@ class SpotflowService {
     private kesOperators: { at: number; codes: Partial<Record<"mpesa" | "airtel", string>> } | null = null;
 
     /**
-     * Spotflow's code for a Kenyan mobile money operator ("SAFKE" for M-Pesa),
-     * from its payout list (kept an hour), else its published codes. Throws for
-     * an operator it doesn't pay (Telkom…).
+     * Spotflow's code for a Kenyan mobile money operator (their codes look like
+     * "SPB-1234"), from its KES payout list (kept an hour). Throws for an operator
+     * it doesn't pay (Telkom…), or when the list can't be read: a code is never guessed.
      */
     async kesOperatorCode(network: unknown): Promise<string> {
         const operator = kenyaOperator(network);
@@ -219,11 +222,14 @@ class SpotflowService {
                     if (which && !codes[which]) codes[which] = b.code;
                 }
             } catch (error: any) {
-                logger.warn("Spotflow: couldn't read KES payout operators; using its published codes", { error: error?.message });
+                logger.warn("Spotflow: couldn't read KES payout operators", { error: error?.message });
             }
-            this.kesOperators = { at: Date.now(), codes };
+            // An empty or unread list isn't kept, so the next send asks again
+            this.kesOperators = Object.keys(codes).length ? { at: Date.now(), codes } : null;
         }
-        return this.kesOperators.codes[operator] ?? KES_MOMO_FALLBACK[operator];
+        const code = this.kesOperators?.codes[operator];
+        if (!code) throw new SpotflowError("This mobile money provider isn't available right now. Choose another provider.", 400);
+        return code;
     }
 
     /** Payments into our account (GET /payments), newest first */
@@ -304,9 +310,13 @@ class SpotflowService {
      * Permanent account with its own balance. Needs the feature switched on
      * by Spotflow support first. https://docs.spotflow.one/features/static-accounts
      */
-    async createStaticAccount(currency: SpotflowCurrency, accountName: string) {
+    /**
+     * `autoSweep`: payments into the account move to our main balance on their
+     * own (Spotflow's team; not yet in its docs), so they can be withdrawn from there.
+     */
+    async createStaticAccount(currency: SpotflowCurrency, accountName: string, options: { autoSweep?: boolean } = {}) {
         return this.once(`static:${currency}:${accountName.toLowerCase()}`, async () =>
-            one(await this.request("post", "/accounts", { body: { currency, accountName } })));
+            one(await this.request("post", "/accounts", { body: { currency, accountName, ...(options.autoSweep ? { autoSweep: true } : {}) } })));
     }
 
     /**

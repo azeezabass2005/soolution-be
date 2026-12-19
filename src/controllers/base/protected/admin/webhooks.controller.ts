@@ -28,11 +28,12 @@ class AdminWebhooksController extends BaseController {
     }
 
     protected setupRoutes(): void {
-        this.router.use(RoleMiddleware.isAdmin);
+        // Technical: admins whose role has it can look; replaying (which can credit wallets) stays with super admins
+        this.router.use(RoleMiddleware.can("technical"));
 
         this.router.get('/', this.list.bind(this));
         this.router.get('/:id', this.getOne.bind(this));
-        this.router.post('/:id/replay', this.replay.bind(this));
+        this.router.post('/:id/replay', RoleMiddleware.isAdmin, this.replay.bind(this));
     }
 
     private async list(req: Request, res: Response, next: NextFunction) {

@@ -11,7 +11,8 @@ class AdminReconciliationController extends BaseController {
     }
 
     protected setupRoutes(): void {
-        this.router.use(RoleMiddleware.isAdmin);
+        // Technical: admins whose role has it (not only super admins)
+        this.router.use(RoleMiddleware.can("technical"));
 
         this.router.get('/reports', this.listReports.bind(this));
         this.router.get('/reports/:id', this.getReport.bind(this));

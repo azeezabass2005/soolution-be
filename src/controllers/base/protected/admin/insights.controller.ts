@@ -32,7 +32,8 @@ class AdminInsightsController extends BaseController {
     }
 
     protected setupRoutes(): void {
-        this.router.use(RoleMiddleware.isAdmin);
+        // Positions & Revenue: admins whose role has it (not only super admins)
+        this.router.use(RoleMiddleware.can("profit_balances"));
         this.router.get("/profit", this.profit.bind(this));
         this.router.get("/balances", this.balances.bind(this));
         // Whether provider balances cover what's going out

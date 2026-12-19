@@ -16,10 +16,11 @@ class AdminSuspenseController extends BaseController {
     }
 
     protected setupRoutes(): void {
-        this.router.use(RoleMiddleware.isAdmin);
+        // Technical: admins whose role has it can look; attributing a payment (crediting a wallet) stays with super admins
+        this.router.use(RoleMiddleware.can("technical"));
 
         this.router.get('/', this.list.bind(this));
-        this.router.post('/:journalEntryId/attribute', this.attribute.bind(this));
+        this.router.post('/:journalEntryId/attribute', RoleMiddleware.isAdmin, this.attribute.bind(this));
     }
 
     /**

@@ -111,7 +111,8 @@ describe("a customer's own Ghana account number", () => {
         const user = await createUser({ betaTester: true } as any);
         opens("sf-acc-1", "7700000001", "Ama Stores");
         const account = await ghanaAccountService.create(user, "  Ama   Stores ");
-        expect(spotflowService.createStaticAccount).toHaveBeenCalledWith("GHS", "Ama Stores");
+        // Payments sweep into our main GHS balance on their own
+        expect(spotflowService.createStaticAccount).toHaveBeenCalledWith("GHS", "Ama Stores", { autoSweep: true });
         expect(account).toMatchObject({ accountNumber: "7700000001", accountName: "Ama Stores", bankName: "Test Bank Ghana" });
         expect(account).not.toHaveProperty("providerAccountId");
         await expect(ghanaAccountService.create(user, "Another Name")).rejects.toMatchObject({ response_code: 409 });

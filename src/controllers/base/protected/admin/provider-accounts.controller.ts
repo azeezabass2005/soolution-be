@@ -131,13 +131,24 @@ class AdminProviderAccountsController extends BaseController {
         // ─── Spotflow ───
         const spotflowCurrency = (v: unknown) => {
             const c = String(v ?? "NGN").toUpperCase();
-            if (c !== "NGN" && c !== "GHS") throw bad("Choose NGN or GHS");
-            return c as "NGN" | "GHS";
+            if (c !== "NGN" && c !== "GHS" && c !== "KES") throw bad("Choose NGN, GHS or KES");
+            return c as "NGN" | "GHS" | "KES";
+        };
+        /** Where Spotflow pays out in a currency (KES: its mobile money operators), from its own list */
+        const spotflowPayees = (currency: "NGN" | "GHS" | "KES") => spotflowService.transferBanks(currency);
+        /** A Kenyan mobile money number as Spotflow takes it (2547…); other currencies' account numbers as typed */
+        const spotflowAccountNumber = (currency: string, raw: unknown) => {
+            const digits = String(raw ?? "").replace(/\D/g, "");
+            if (currency !== "KES") return digits;
+            const local = digits.replace(/^254/, "").replace(/^0/, "");
+            if (!/^[17]\d{8}$/.test(local)) throw bad("Enter a valid Kenyan mobile money number");
+            return `254${local}`;
         };
         this.router.get("/spotflow/balances", this.handle(async () => ({ balances: await spotflowService.mainBalances() })));
-        this.router.get("/spotflow/banks", this.handle(async (req) => ({ banks: await spotflowService.transferBanks(spotflowCurrency(req.query.currency)) })));
+        this.router.get("/spotflow/banks", this.handle(async (req) => ({ banks: await spotflowPayees(spotflowCurrency(req.query.currency)) })));
         this.router.get("/spotflow/account-name", this.handle(async (req) => {
             const currency = spotflowCurrency(req.query.currency);
+            if (currency === "KES") throw bad("Names can't be looked up for mobile money; type the name");
             const bank = String(req.query.bank ?? "");
             const accountNumber = String(req.query.accountNumber ?? "").replace(/\D/g, "");
             if (!bank || accountNumber.length < 6) throw bad("Choose the bank and enter the account number");
@@ -145,14 +156,55 @@ class AdminProviderAccountsController extends BaseController {
         }));
         // Customers' Ghana account numbers: each one's own balance, and the total
         this.router.get("/spotflow/sub-accounts", this.handle(async () => this.subAccounts()));
+        // Withdraw the ticked Ghana accounts' balances straight to one of our GHS bank or mobile money accounts:
+        // one transfer per account, from its own balance (Spotflow's source.accountId)
+        this.router.post("/spotflow/sub-accounts/withdraw", this.handle(async (req, res) => {
+            const ids: string[] = Array.isArray(req.body?.accounts) ? [...new Set<string>(req.body.accounts.map(String))].slice(0, 100) : [];
+            if (!ids.length) throw bad("Tick the accounts to withdraw from");
+            const bank = String(req.body?.bank ?? "").trim();
+            const accountNumber = String(req.body?.accountNumber ?? "").replace(/\D/g, "");
+            const accountName = String(req.body?.accountName ?? "").trim();
+            if (!bank) throw bad("Choose the bank or mobile money network");
+            if (accountNumber.length < 6) throw bad("Enter the account or mobile money number");
+            if (accountName.length < 3) throw bad("Enter the name on the account");
+            if (req.body?.confirm !== true) throw bad("Confirm the withdrawal");
+            const results: Array<{ id: string; accountNumber?: string; amount: number; status: "sent" | "skipped" | "failed"; note?: string; reference?: string }> = [];
+            for (const id of ids) {
+                const account = await ghanaAccountService.byId(id);
+                if (!account) { results.push({ id, amount: 0, status: "skipped", note: "Not one of our Ghana accounts" }); continue; }
+                try {
+                    const balance: any = await spotflowService.accountBalance(account.providerAccountId);
+                    // Whole cedis only (Spotflow takes whole amounts); what's left stays in the account
+                    const amount = Math.floor(Number(balance?.availableBalance ?? balance?.balance ?? 0));
+                    if (!(amount >= 1)) { results.push({ id, accountNumber: account.accountNumber, amount: 0, status: "skipped", note: "Nothing to withdraw" }); continue; }
+                    const reference = crypto.randomUUID();
+                    const transfer: any = await spotflowService.transfer({ reference, currency: "GHS", amount, bankCode: bank, accountNumber, accountName, narration: "Withdrawal", sourceAccountId: account.providerAccountId });
+                    await treasuryMovesService.recordTransfer({
+                        provider: "spotflow", kind: "withdraw", amount, currency: "GHS",
+                        destination: `${accountName} ••••${accountNumber.slice(-4)} (from Ghana account ${account.accountNumber})`,
+                        providerReference: transfer?.reference ?? reference, status: transfer?.status, by: res.locals.user?.id,
+                    });
+                    results.push({ id, accountNumber: account.accountNumber, amount, status: "sent", reference: transfer?.reference ?? reference });
+                } catch (error: any) {
+                    results.push({ id, accountNumber: account.accountNumber, amount: 0, status: "failed", note: String(error?.message ?? "Spotflow refused it").slice(0, 200) });
+                }
+            }
+            this.logger.warn("Spotflow: Ghana account balances withdrawn by an admin", {
+                by: res.locals.user?.id, to: `••••${accountNumber.slice(-4)}`, bank,
+                sent: results.filter((r) => r.status === "sent").length, failed: results.filter((r) => r.status === "failed").length,
+            });
+            const sent = results.filter((r) => r.status === "sent");
+            return { results, sentCount: sent.length, sentTotal: sent.reduce((t, r) => t + r.amount, 0) };
+        }));
         this.router.get("/spotflow/history", this.handle(async (req) => spotflowService.listPayments(pageOf(req.query.page) - 1, 20)));
         this.router.post("/spotflow/withdraw", this.handle(async (req, res) => {
             const currency = spotflowCurrency(req.body?.currency);
             const amount = amountOf(req.body?.amount, currency === "NGN" ? 100 : 1);
+            if (currency === "KES" && !Number.isInteger(amount)) throw bad("KES withdrawals are in whole shillings");
             const bank = String(req.body?.bank ?? "").trim();
-            const accountNumber = String(req.body?.accountNumber ?? "").replace(/\D/g, "");
+            const accountNumber = spotflowAccountNumber(currency, req.body?.accountNumber);
             const accountName = String(req.body?.accountName ?? "").trim();
-            if (!bank) throw bad("Choose the bank");
+            if (!bank) throw bad(currency === "KES" ? "Choose M-Pesa or Airtel" : "Choose the bank");
             if (accountNumber.length < 6) throw bad("Enter the account number");
             if (accountName.length < 3) throw bad("Enter the name on the account");
             if (req.body?.confirm !== true) throw bad("Confirm the withdrawal");
@@ -226,7 +278,8 @@ class AdminProviderAccountsController extends BaseController {
 
     /** Each customer Ghana account's own balance at Spotflow, and the total */
     private async subAccounts() {
-        const rows = (await ghanaAccountService.balances(500)).map(({ id: _id, ...r }) => r);
+        // Each with our own id, so accounts can be ticked to withdraw from
+        const rows = await ghanaAccountService.balances(500);
         const sum = (k: "balance" | "available") => Math.round(rows.reduce((t, r) => t + (r[k] ?? 0), 0) * 100) / 100;
         return { currency: "GHS", total: sum("balance"), available: sum("available"), unreadable: rows.filter((r) => r.balance === null).length, accounts: rows.sort((x, y) => (y.balance ?? 0) - (x.balance ?? 0)) };
     }

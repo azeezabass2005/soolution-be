@@ -37,8 +37,8 @@ export const PERMISSIONS = [
     // Single units, super admin only
     { key: "platform_controls", group: "Platform controls", label: "Platform controls", description: "The platform controls page." },
     // Treasury Ops: its four tabs, each granted on its own
-    { key: "treasury.moves", group: "Treasury Ops", label: "Liquidity Flow", description: "Move money between our provider accounts and record moves with the transactions they cover. Approvals (closed days, edits, deletes, saved accounts) stay with super admins." },
-    { key: "treasury.move_money", group: "Treasury Ops", label: "Liquidity Flow · Move money", description: "Send money from our provider accounts (withdraw, convert, send to a whitelisted wallet). Changing saved accounts and wallets still needs a super admin's approval." },
+    { key: "treasury.moves", group: "Treasury Ops", label: "Liquidity Flow", description: "Move money between our provider accounts and record moves with the transactions they cover, and see Conversions. Approvals (closed days, edits, deletes, saved accounts) stay with super admins." },
+    { key: "treasury.move_money", group: "Treasury Ops", label: "Liquidity Flow · Move money", description: "Send money from our provider accounts (withdraw, convert, send to a whitelisted wallet), and convert or release received currencies under Conversions. Changing saved accounts and wallets still needs a super admin's approval." },
     { key: "treasury.transactions", group: "Treasury Ops", label: "User Transactions", description: "The transaction history, inside Treasury Ops (the Transactions page itself is separate)." },
     { key: "profit_balances", group: "Treasury Ops", label: "Positions & Revenue", description: "Profit, balances and our books." },
 
@@ -68,7 +68,7 @@ export const PERMISSIONS = [
     { key: "support", group: "Support", label: "Support channel", description: "Answering users' support conversations." },
     { key: "labs", group: "Labs", label: "Labs", description: "The provider test pages (Fincra, Spotflow, HyperRails)." },
 
-    { key: "technical", group: "Technical", label: "Technical", description: "Reconciliation, ledger, webhooks, suspense and GHS conversions." },
+    { key: "technical", group: "Technical", label: "Technical", description: "Reconciliation, ledger, webhooks and suspense (replaying webhooks and attributing payments stay with super admins)." },
     { key: "marketplace", group: "Marketplace", label: "Marketplace", description: "Marketplace administration." },
     { key: "roles", group: "Team & Roles", label: "Team & Roles", description: "Roles, staff and invitations, everyone's activity and sign-ins. Without it, an admin sees only their own (Monitoring)." },
 ] as const satisfies readonly PermissionInfo[];
