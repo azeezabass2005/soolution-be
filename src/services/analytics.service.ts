@@ -221,12 +221,12 @@ class AnalyticsService {
         };
     }
 
-    /** Sign-ups by country, Nigerian state, age band and gender (from the ID record, when known) */
+    /** Sign-ups by country, Nigerian state, age band, gender (from the ID record, when known), how they heard about us and why they opened the account */
     async signups() {
         const by = async (expr: ReturnType<typeof sql>) => (await rows(sql`
             select ${expr} as label, count(*) as count from users where role <> ${ADMIN} group by 1 order by count(*) desc
         `)).map((r) => ({ label: String(r.label ?? "Unknown"), count: n(r.count) }));
-        const [country, state, age, gender] = await Promise.all([
+        const [country, state, age, gender, hearAboutUs, purpose] = await Promise.all([
             by(sql`coalesce(nullif(country_of_residence, ''), 'Unknown')`),
             by(sql`coalesce(nullif(identity_address_parts->>'state', ''), 'Unknown')`),
             by(sql`case
@@ -237,12 +237,18 @@ class AnalyticsService {
                 when date_part('year', age(identity_dob::date)) < 55 then '45–54'
                 else '55+' end`),
             by(sql`coalesce(initcap(identity_gender), 'Unknown')`),
+            // Raw option keys ("instagram", "friends"…); the admin page names them
+            by(sql`coalesce(nullif(hear_about_us, ''), 'Unknown')`),
+            by(sql`coalesce(nullif(purpose, ''), 'Unknown')`),
         ]);
         const withShare = (list: { label: string; count: number }[]) => {
             const total = list.reduce((s, r) => s + r.count, 0);
             return list.map((r) => ({ ...r, share: pct(r.count, total) }));
         };
-        return { country: withShare(country), state: withShare(state), age: withShare(age), gender: withShare(gender) };
+        return {
+            country: withShare(country), state: withShare(state), age: withShare(age), gender: withShare(gender),
+            hearAboutUs: withShare(hearAboutUs), purpose: withShare(purpose),
+        };
     }
 
     /** The standard health numbers: activity, speed to first use, sizes, failures, retention, users drifting away */

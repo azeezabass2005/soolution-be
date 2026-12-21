@@ -39,7 +39,8 @@ const ZRegister = z.object({
 })
 
 export const SIGNUP_PURPOSES = ['business', 'personal', 'travel', 'investment', 'savings', 'others'] as const;
-export const HEAR_ABOUT_US_OPTIONS = ['friends', 'ads', 'search-engines', 'social-media', 'referrals', 'events', 'youtube', 'instagram', 'x-twitter', 'facebook', 'tiktok', 'google', 'others'] as const;
+/** What sign-up offers now; older answers (ads, referrals, events…) stay on existing users */
+export const HEAR_ABOUT_US_OPTIONS = ['reddit', 'influencers', 'facebook', 'instagram', 'tiktok', 'google', 'linkedin', 'youtube', 'x-twitter', 'whatsapp', 'friends', 'others'] as const;
 
 /**
  * The second sign-up step. It only asks what's needed to open a Tier 1 account;

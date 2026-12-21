@@ -71,6 +71,23 @@ describe("Stats & Analytics", () => {
         expect(all.health.retention.at(-1)).toMatchObject({ size: 1, months: [100, 0, 0, 0] });
     });
 
+    it("breaks sign-ups down by how they heard about us and their purpose; admins and blanks handled", async () => {
+        await createUser({ hearAboutUs: "instagram", purpose: "business" } as any);
+        await createUser({ hearAboutUs: "instagram", purpose: "personal" } as any);
+        await createUser({ hearAboutUs: "reddit", purpose: "business" } as any);
+        await createUser({});
+        await createUser({ role: ROLE_MAP.ADMIN as any, hearAboutUs: "reddit", purpose: "travel" } as any);
+        const s = await analyticsService.signups();
+        expect(s.hearAboutUs).toEqual([
+            { label: "instagram", count: 2, share: 50 },
+            expect.objectContaining({ count: 1, share: 25 }),
+            expect.objectContaining({ count: 1, share: 25 }),
+        ]);
+        expect(s.hearAboutUs.map((r) => r.label).sort()).toEqual(["Unknown", "instagram", "reddit"]);
+        expect(s.purpose.find((r) => r.label === "business")).toMatchObject({ count: 2, share: 50 });
+        expect(s.purpose.find((r) => r.label === "travel")).toBeUndefined();
+    });
+
     it("reports any dates picked: totals, the same stretch before, day by day", async () => {
         const user = await createUser();
         const [wallet] = await exec().select().from(wallets).where(eq(wallets.user, user.id));

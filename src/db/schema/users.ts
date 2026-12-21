@@ -10,6 +10,7 @@ export const USER_BUSINESS_TYPES = ["creators", "retail-sales", "software", "ser
 export const USER_HEAR_ABOUT_US = [
     "friends", "ads", "search-engines", "social-media", "referrals", "events", "youtube",
     "instagram", "x-twitter", "facebook", "tiktok", "google", "others",
+    "reddit", "influencers", "linkedin", "whatsapp",
 ] as const;
 /**
  * Staff roles a super admin creates (e.g. "Customer support"), each with the
