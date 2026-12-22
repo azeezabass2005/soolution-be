@@ -29,14 +29,20 @@ class CurrencyAccessService {
         }
     }
 
+    /** Routes shown greyed out to everyone: listed, but can't be used */
+    async greyed(): Promise<Set<string>> {
+        return new Set((await platformSettingsService.getOperations()).currencies.greyed ?? []);
+    }
+
     /**
-     * Throws (403) when this way of moving money is off: the currency, its
+     * Throws (403) when this way of moving money is off or greyed out: the currency, its
      * country (e.g. Burkina Faso for XOF), or sending / receiving it on its own.
      */
     async assertRouteOn(userId: string, direction: "send" | "receive", currency: string, country?: string | null): Promise<void> {
         const cur = String(currency || "").toUpperCase();
         if (!cur || cur === "NGN") return;
-        if (routeIsOff(await this.offFor(userId), direction, cur, country)) {
+        const [off, greyed] = await Promise.all([this.offFor(userId), this.greyed()]);
+        if (routeIsOff(off, direction, cur, country) || routeIsOff(greyed, direction, cur, country)) {
             const what = direction === "send" ? `Sending ${cur}` : `Receiving ${cur}`;
             throw errorResponseMessage.createError(403, `${what}${country ? ` (${country.toUpperCase()})` : ""} isn't available right now. Contact support if you need it.`, ErrorSeverity.LOW, { code: "CURRENCY_OFF", currency: cur, direction });
         }

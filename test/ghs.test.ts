@@ -724,8 +724,9 @@ describe("GHS through Fincra", () => {
                 currency: "GHS", amount: 100, usage: "reusable",
                 redirectUrl: "https://shop.example.test/thanks?order=42", collect: ["name", "email", "phone", "email"],
             });
-            expect(link).toMatchObject({ redirectUrl: "https://shop.example.test/thanks?order=42", collect: ["name", "email", "phone"] });
-            expect(await paymentLinkService.getPublic(link.slug)).toMatchObject({ collect: ["name", "email", "phone"], redirects: true });
+            // Email isn't a separate ask: the payment page always has an email field
+            expect(link).toMatchObject({ redirectUrl: "https://shop.example.test/thanks?order=42", collect: ["name", "phone"] });
+            expect(await paymentLinkService.getPublic(link.slug)).toMatchObject({ collect: ["name", "phone"], redirects: true });
 
             const momo = { method: "momo", momoNetwork: "MTN Momo", momoNumber: "0241234567", momoName: "Kwame Asante" };
             await expect(paymentLinkService.pay(link.slug, { ...momo, email: "kwame@example.test" }))
@@ -746,6 +747,47 @@ describe("GHS through Fincra", () => {
             const back = new URL(done.redirectUrl);
             expect(back.origin + back.pathname).toBe("https://shop.example.test/thanks");
             expect(Object.fromEntries(back.searchParams)).toEqual({ order: "42", reference: payment.reference, status: "completed" });
+        });
+
+        it("makes every link reusable, even one asked for as single-use", async () => {
+            const owner = await createUser();
+            const link = await paymentLinkService.create(owner.id, { currency: "GHS", amount: 100, usage: "single" });
+            expect(link).toMatchObject({ usage: "reusable", status: "active" });
+        });
+
+        it("lets the owner edit a link: amount, title, what it asks for and the thank-you page", async () => {
+            const owner = await createUser();
+            const link = await paymentLinkService.create(owner.id, { currency: "GHS", amount: 100, title: "Rice" });
+            const edited = await paymentLinkService.update(owner.id, link.id, {
+                amount: 250, title: "Beans", collect: ["phone", "email"], redirectUrl: "https://shop.example.test/done",
+            });
+            expect(edited).toMatchObject({ slug: link.slug, currency: "GHS", amount: 250, title: "Beans", collect: ["phone"], redirectUrl: "https://shop.example.test/done", active: true });
+            expect(await paymentLinkService.getPublic(link.slug)).toMatchObject({ amount: 250, title: "Beans", collect: ["phone"], redirects: true });
+
+            // Clearing: any amount, no title, no thank-you page
+            const cleared = await paymentLinkService.update(owner.id, link.id, { amount: null, title: "", redirectUrl: null });
+            expect(cleared).toMatchObject({ amount: null, title: null, redirectUrl: null });
+
+            // Same amount rules as creating; someone else's link isn't found
+            await expect(paymentLinkService.update(owner.id, link.id, { amount: 10.5 })).rejects.toMatchObject({ response_code: 400 });
+            await expect(paymentLinkService.update(owner.id, link.id, { redirectUrl: "javascript:alert(1)" })).rejects.toMatchObject({ response_code: 400 });
+            await expect(paymentLinkService.update(owner.id, link.id, {})).rejects.toMatchObject({ response_code: 400 });
+            const stranger = await createUser();
+            await expect(paymentLinkService.update(stranger.id, link.id, { title: "Mine" })).rejects.toMatchObject({ response_code: 404 });
+        });
+
+        it("stops a link whose country an admin greyed out for receiving, and refuses new ones there", async () => {
+            const owner = await createUser();
+            const link = await paymentLinkService.create(owner.id, { currency: "GHS", amount: 100 });
+            const { default: platformSettingsService } = await import("../src/services/platform-settings.service");
+            await platformSettingsService.updateSettings({ operations: { currencies: { greyed: ["RECEIVE:GHS"] } } }, "00000000-0000-4000-8000-000000000001");
+            try {
+                expect(await paymentLinkService.getPublic(link.slug)).toMatchObject({ available: false });
+                await expect(paymentLinkService.create(owner.id, { currency: "GHS" })).rejects.toMatchObject({ response_code: 403 });
+            } finally {
+                await platformSettingsService.updateSettings({ operations: { currencies: { greyed: [] } } }, "00000000-0000-4000-8000-000000000001");
+            }
+            expect(await paymentLinkService.getPublic(link.slug)).toMatchObject({ available: true });
         });
 
         it("only redirects to a real web address", async () => {

@@ -47,11 +47,12 @@ class PaymentLinkController extends BaseController {
         }
     }
 
-    /** Turn a link off (or back on) */
+    /** Turn a link off (or back on), or change its details */
     private async update(req: Request, res: Response, next: NextFunction) {
         try {
             const link = await paymentLinkService.update(res.locals.userId, req.params.id, req.body);
-            this.sendSuccess(res, { link, message: link.active ? "Link turned on" : "Link turned off" });
+            const toggled = req.body && typeof req.body === "object" && "active" in req.body;
+            this.sendSuccess(res, { link, message: toggled ? (link.active ? "Link turned on" : "Link turned off") : "Link updated" });
         } catch (error) {
             next(error);
         }

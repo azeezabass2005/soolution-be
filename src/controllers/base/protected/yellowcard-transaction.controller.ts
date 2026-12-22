@@ -115,16 +115,19 @@ class YellowCardTransactionController extends BaseController {
             // Currencies turned off for this user (or everyone) aren't offered; `off` lets the app hide GHS and RMB too
             // Sending to / receiving these currencies can also be off or beta-only for this user
             const user = res.locals.user;
-            const [flow, off, canSend, canReceive] = await Promise.all([
+            const [flow, off, greyed, canSend, canReceive] = await Promise.all([
                 yellowCardService.flowCurrencies(),
                 currencyAccessService.offFor(user?.id),
+                currencyAccessService.greyed(),
                 featuresService.has("african_sends", user ?? {}),
                 featuresService.has("african_receives", user ?? {}),
             ]);
             const { available, viaYellowCard } = await providerRoutesService.availableMarkets(flow.markets);
             const forUser = (markets: typeof flow.markets) => {
-                const send = markets.send.filter(({ currency, country }) => (canSend || !featuresService.sendFeatureFor(currency)) && !routeIsOff(off, "send", currency, country));
-                const receive = markets.receive.filter(({ currency, country }) => (canReceive || !featuresService.receiveFeatureFor(currency)) && !routeIsOff(off, "receive", currency, country));
+                // Greyed-out routes leave the usable lists too; the app shows them as unavailable from `greyed`
+                const usable = (way: "send" | "receive", currency: string, country?: string | null) => !routeIsOff(off, way, currency, country) && !routeIsOff(greyed, way, currency, country);
+                const send = markets.send.filter(({ currency, country }) => (canSend || !featuresService.sendFeatureFor(currency)) && usable("send", currency, country));
+                const receive = markets.receive.filter(({ currency, country }) => (canReceive || !featuresService.receiveFeatureFor(currency)) && usable("receive", currency, country));
                 return {
                     send: [...new Set(send.map(({ currency }) => currency))],
                     receive: [...new Set(receive.map(({ currency }) => currency))],
@@ -136,6 +139,8 @@ class YellowCardTransactionController extends BaseController {
                 unavailable: flow.unavailable,
                 available: forUser(available),
                 off: [...off],
+                /** Routes shown greyed out ("Unavailable right now"): same keys as `off` */
+                greyed: [...greyed],
             });
         } catch (error: any) {
             return next(error);

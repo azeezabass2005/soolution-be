@@ -33,7 +33,10 @@ export interface PauseConfig {
 
 /** Currencies a super admin has turned off for everyone (sending, receiving, links and exchanges) */
 export interface CurrenciesConfig {
+    /** Hidden from users and refused: a currency, a country of one, or one way ("SEND:KES") */
     off: string[];
+    /** Shown to users greyed out ("Unavailable right now") and refused; same keys as `off` */
+    greyed?: string[];
 }
 
 /** Large payouts wait for an admin: anything above this (NGN) is held; 0 = off */
@@ -141,7 +144,7 @@ export interface AdminDashboardConfig {
 export const DEFAULT_OPERATIONS: OperationsConfig = {
     manual: { rates: {}, days: [1, 2, 3, 4, 5], open: "08:00", close: "20:00", closedDates: [] },
     pause: { payments: false, logins: false, message: "" },
-    currencies: { off: [] },
+    currencies: { off: [], greyed: [] },
     approvals: { thresholdNgn: 500_000, receiveHoldNgn: 200_000 },
     liquidity: { yellowcardUsdMin: 0, yellowcardNgnMin: 0, fincraNgnMin: 0, yellowcardNgnMoveAbove: 500_000 },
     features: {},
@@ -200,7 +203,7 @@ export function withOperationDefaults(stored: unknown): OperationsConfig {
     return {
         manual: { ...DEFAULT_OPERATIONS.manual, ...(s.manual ?? {}) },
         pause: { ...DEFAULT_OPERATIONS.pause, ...(s.pause ?? {}) },
-        currencies: { off: Array.isArray(s.currencies?.off) ? [...s.currencies!.off] : [] },
+        currencies: { off: Array.isArray(s.currencies?.off) ? [...s.currencies!.off] : [], greyed: Array.isArray(s.currencies?.greyed) ? [...s.currencies!.greyed] : [] },
         approvals: { ...DEFAULT_OPERATIONS.approvals, ...(s.approvals ?? {}) },
         // The old USD alert level (YellowCard used to settle in dollars) doesn't carry over to naira
         liquidity: {
@@ -393,7 +396,7 @@ function mergeMoneyMovement(current: MoneyMovementConfig, patch: unknown): Money
 export function mergeOperations(current: OperationsConfig, patch: unknown): OperationsConfig {
     if (!patch || typeof patch !== "object") throw new OperationsError("Operations settings must be an object");
     const p = patch as { manual?: Partial<ManualConfig>; pause?: Partial<PauseConfig>; currencies?: Partial<CurrenciesConfig>; approvals?: Partial<ApprovalsConfig>; liquidity?: Partial<LiquidityConfig>; features?: Record<string, unknown>; alerts?: Partial<AlertsConfig>; routes?: unknown; methodSwitches?: unknown; moneyMovement?: unknown; ghanaAccount?: unknown; spotflowRates?: unknown; treasury?: unknown; adminDashboard?: unknown };
-    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) }, methodSwitches: { ...(current.methodSwitches ?? {}) }, moneyMovement: structuredClone(current.moneyMovement ?? DEFAULT_OPERATIONS.moneyMovement), ghanaAccount: structuredClone(current.ghanaAccount ?? DEFAULT_OPERATIONS.ghanaAccount), spotflowRates: structuredClone(current.spotflowRates ?? {}), treasury: structuredClone(current.treasury ?? DEFAULT_OPERATIONS.treasury), adminDashboard: structuredClone(current.adminDashboard ?? DEFAULT_OPERATIONS.adminDashboard) };
+    const next: OperationsConfig = { manual: { ...current.manual }, pause: { ...current.pause }, currencies: { off: [...current.currencies.off], greyed: [...(current.currencies.greyed ?? [])] }, approvals: { ...current.approvals }, liquidity: { ...current.liquidity }, features: { ...current.features }, alerts: { emails: [...(current.alerts?.emails ?? [])] }, routes: { ...(current.routes ?? {}) }, methodSwitches: { ...(current.methodSwitches ?? {}) }, moneyMovement: structuredClone(current.moneyMovement ?? DEFAULT_OPERATIONS.moneyMovement), ghanaAccount: structuredClone(current.ghanaAccount ?? DEFAULT_OPERATIONS.ghanaAccount), spotflowRates: structuredClone(current.spotflowRates ?? {}), treasury: structuredClone(current.treasury ?? DEFAULT_OPERATIONS.treasury), adminDashboard: structuredClone(current.adminDashboard ?? DEFAULT_OPERATIONS.adminDashboard) };
     if (p.treasury !== undefined) next.treasury = mergeTreasury(p.treasury, next.treasury);
     if (p.adminDashboard !== undefined) next.adminDashboard = mergeAdminDashboard(p.adminDashboard);
     if (p.moneyMovement !== undefined) next.moneyMovement = mergeMoneyMovement(next.moneyMovement, p.moneyMovement);
@@ -493,6 +496,9 @@ export function mergeOperations(current: OperationsConfig, patch: unknown): Oper
 
     if (p.currencies?.off !== undefined) {
         next.currencies.off = cleanCurrencyList(p.currencies.off);
+    }
+    if (p.currencies?.greyed !== undefined) {
+        next.currencies.greyed = cleanCurrencyList(p.currencies.greyed);
     }
 
     if (p.pause) {

@@ -45,6 +45,17 @@ class PaymentLinkRepository {
         return row ? stripNulls(row) : undefined;
     }
 
+    /** Changes the owner's link details; undefined when it isn't theirs or was deleted */
+    async edit(id: string, userId: string, changes: Partial<Pick<NewPaymentLink, "amount" | "title" | "description" | "redirectUrl" | "collectFields">>): Promise<PaymentLink | undefined> {
+        if (!isUuid(id) || !isUuid(userId)) return undefined;
+        const [row] = await exec()
+            .update(paymentLinks)
+            .set(changes)
+            .where(and(eq(paymentLinks.id, id), eq(paymentLinks.user, userId), isNull(paymentLinks.deletedAt)))
+            .returning();
+        return row ? stripNulls(row) : undefined;
+    }
+
     /** Marks the owner's link deleted (and off); undefined when it isn't theirs or is already gone */
     async softDelete(id: string, userId: string): Promise<PaymentLink | undefined> {
         if (!isUuid(id) || !isUuid(userId)) return undefined;

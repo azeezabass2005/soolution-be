@@ -47,6 +47,17 @@ export const ZUpdatePaymentLink = z.object({
     active: z.boolean({ required_error: "active is required", invalid_type_error: "active must be true or false" }),
 });
 
+/** Changes to a link's details (its currency and country stay as made). null clears a field. */
+export const ZEditPaymentLink = z.object({
+    amount: z.preprocess(
+        (v) => (v === "" ? null : v === null || v === undefined ? v : Number(v)),
+        z.number({ invalid_type_error: "Enter a valid amount" }).positive("Enter an amount above zero").max(1_000_000_000, "That amount is too large").nullable().optional(),
+    ),
+    title: z.string().trim().max(PAYMENT_LINK_TITLE_MAX).nullable().optional().transform((v) => (v === undefined ? undefined : v || null)),
+    redirectUrl: ZCreatePaymentLink.shape.redirectUrl.nullable().transform((v) => v ?? null).optional(),
+    collect: ZCreatePaymentLink.shape.collect.optional(),
+}).refine((d) => Object.values(d).some((v) => v !== undefined), { message: "Nothing to change" });
+
 /** What the payer fills in on the public link page */
 export const ZPayPaymentLink = z
     .object({

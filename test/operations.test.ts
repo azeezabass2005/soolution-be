@@ -73,6 +73,15 @@ describe("switching a country or one direction off", () => {
         expect(() => mergeOperations(DEFAULT_OPERATIONS, { currencies: { off: ["SEND:NGN"] } })).toThrow("Naira can't be turned off");
     });
 
+    it("keeps greyed-out routes apart from hidden ones, with the same keys", () => {
+        const next = mergeOperations(DEFAULT_OPERATIONS, { currencies: { greyed: ["send:xof-tg", "RECEIVE:KES"] } });
+        expect(next.currencies.greyed).toEqual(["RECEIVE:KES", "SEND:XOF-TG"]);
+        expect(next.currencies.off).toEqual([]);
+        // Saving one list leaves the other alone
+        expect(mergeOperations(next, { currencies: { off: ["ZAR"] } }).currencies.greyed).toEqual(["RECEIVE:KES", "SEND:XOF-TG"]);
+        expect(() => mergeOperations(DEFAULT_OPERATIONS, { currencies: { greyed: ["SEND:NGN"] } })).toThrow("Naira can't be turned off");
+    });
+
     it("blocks only what was switched off", () => {
         const off = ["KES", "XOF-BF", "SEND:ZAR", "RECEIVE:XAF-GA"];
         expect(routeIsOff(off, "send", "KES")).toBe(true);

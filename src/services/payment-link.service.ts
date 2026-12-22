@@ -27,7 +27,7 @@ import {
     PAYMENT_LINK_USAGE,
     PENDING_PAYMENT_WINDOW_MS,
 } from "../common/payment-link.constants";
-import { PayPaymentLinkInput, ZCreatePaymentLink, ZPayPaymentLink, ZUpdatePaymentLink } from "../validators/z-payment-link";
+import { PayPaymentLinkInput, ZCreatePaymentLink, ZEditPaymentLink, ZPayPaymentLink, ZUpdatePaymentLink } from "../validators/z-payment-link";
 import TransactionService from "./transaction.service";
 import transactionLimitService from "./transaction-limit.service";
 import identityService from "./identity.service";
@@ -39,6 +39,7 @@ import ghsRateService from "./ghs-rate.service";
 import { approvedBusinessName } from "./business-name.service";
 import { limitProblem } from "../common/pricing";
 import platformSettingsService from "./platform-settings.service";
+import { routeIsOff } from "../common/operations";
 import { pausedError } from "../middlewares/operations.middleware";
 import providerRateService from "./provider-rate.service";
 import providerRoutesService from "./provider-routes.service";
@@ -120,6 +121,9 @@ const withPaymentResult = (address: string, reference: string) => {
     }
 };
 
+/** The payment page always has an email field, so a link no longer asks for it separately */
+const withoutEmail = (fields: PaymentLinkCollectField[] = []) => fields.filter((f) => f !== "email");
+
 const ownerName = (user: Pick<IUser, "firstName" | "lastName">) => `${user.firstName || ""} ${user.lastName || ""}`.trim();
 
 class PaymentLinkService {
@@ -137,16 +141,8 @@ class PaymentLinkService {
         await featuresService.assertReceive((await userRepository.findById(userId)) ?? { id: userId }, data.currency);
         // YellowCard needs the owner's KYC details; Fincra's GHS checkout and OGateway don't
         const provider = await this.receiveProvider(data.currency, data.country);
-        const viaFincra = provider === "fincra" || provider === "spotflow";
         if (provider === "yellowcard") await identityService.assertTransferDetails(userId);
-        // Fincra's checkout takes whole amounts (cedis, shillings, francs…)
-        if (viaFincra && data.amount !== undefined && !Number.isInteger(data.amount)) {
-            throw badRequest(data.currency === "GHS" ? "GHS links are in whole cedis. Enter an amount without pesewas." : `${data.currency} links are in whole units. Enter an amount without decimals.`, { issues: [{ path: "amount", message: "Use a whole number" }] });
-        }
-        if (provider !== "yellowcard" && data.amount !== undefined) {
-            const problem = limitProblem(await this.receiveLimits(provider, data.currency, data.country), data.amount, data.currency);
-            if (problem) throw badRequest(problem, { issues: [{ path: "amount", message: problem }] });
-        }
+        await this.assertAmountFits(provider, data.currency, data.country, data.amount);
 
         const active = await paymentLinkRepository.countActive(userId);
         if (active >= MAX_ACTIVE_PAYMENT_LINKS) {
@@ -165,9 +161,10 @@ class PaymentLinkService {
                     amount: data.amount !== undefined ? round2(data.amount) : undefined,
                     // Older clients send the note as "description"; it becomes the title
                     title: data.title || data.description,
-                    usage: data.usage,
+                    // Every link takes payments until turned off or deleted (one-time links are gone)
+                    usage: PAYMENT_LINK_USAGE.REUSABLE,
                     redirectUrl: data.redirectUrl,
-                    collectFields: data.collect,
+                    collectFields: withoutEmail(data.collect),
                 });
                 return this.toOwnerView(link, { paid: 0, totalPaid: 0 });
             } catch (error: any) {
@@ -188,7 +185,9 @@ class PaymentLinkService {
         });
     }
 
+    /** Turns a link on or off (`{ active }`), or changes its details (amount, title, what it asks for, thank-you page) */
     async update(userId: string, id: string, body: unknown) {
+        if (!(body && typeof body === "object" && "active" in body)) return this.edit(userId, id, body);
         const { active } = parse<{ active: boolean }>(ZUpdatePaymentLink, body);
         if (active) {
             await transactionLimitService.assertCanTransact(userId);
@@ -205,6 +204,42 @@ class PaymentLinkService {
         if (!link) throw errorResponseMessage.resourceNotFound("Payment link");
         const stats = (await transactionRepository.paymentLinkStats([link.id])).get(link.id);
         return this.toOwnerView(link, { paid: stats?.paid || 0, totalPaid: round2(stats?.totalPaid || 0) });
+    }
+
+    /**
+     * Changes a link's details. Its currency and country stay as made: the
+     * payer's way of paying depends on them. A new amount must suit the
+     * provider the link is paid through now, the same checks as creating one.
+     */
+    private async edit(userId: string, id: string, body: unknown) {
+        const data = parse<{ amount?: number | null; title?: string | null; redirectUrl?: string | null; collect?: PaymentLinkCollectField[] }>(ZEditPaymentLink, body);
+        const existing = await paymentLinkRepository.findOwned(id, userId);
+        if (!existing) throw errorResponseMessage.resourceNotFound("Payment link");
+        if (data.amount !== undefined && data.amount !== null) {
+            await this.assertAmountFits(await this.receiveProvider(existing.currency, existing.country), existing.currency, existing.country, data.amount);
+        }
+        const link = await paymentLinkRepository.edit(id, userId, {
+            ...(data.amount !== undefined ? { amount: data.amount === null ? null : round2(data.amount) } : {}),
+            // The old free-text note is folded into the title, so it goes when the title changes
+            ...(data.title !== undefined ? { title: data.title, description: null } : {}),
+            ...(data.redirectUrl !== undefined ? { redirectUrl: data.redirectUrl } : {}),
+            ...(data.collect !== undefined ? { collectFields: withoutEmail(data.collect) } : {}),
+        } as any);
+        if (!link) throw errorResponseMessage.resourceNotFound("Payment link");
+        const stats = (await transactionRepository.paymentLinkStats([link.id])).get(link.id);
+        return this.toOwnerView(link, { paid: stats?.paid || 0, totalPaid: round2(stats?.totalPaid || 0) });
+    }
+
+    /** A fixed amount has to suit the provider: Fincra and Spotflow take whole units, within their per-payment range */
+    private async assertAmountFits(provider: string, currency: string, country: string | null | undefined, amount: number | undefined) {
+        if (amount === undefined) return;
+        if ((provider === "fincra" || provider === "spotflow") && !Number.isInteger(amount)) {
+            throw badRequest(currency === "GHS" ? "GHS links are in whole cedis. Enter an amount without pesewas." : `${currency} links are in whole units. Enter an amount without decimals.`, { issues: [{ path: "amount", message: "Use a whole number" }] });
+        }
+        if (provider !== "yellowcard") {
+            const problem = limitProblem(await this.receiveLimits(provider, currency, country), amount, currency);
+            if (problem) throw badRequest(problem, { issues: [{ path: "amount", message: problem }] });
+        }
     }
 
     /**
@@ -272,7 +307,10 @@ class PaymentLinkService {
      * open to them, even after they were taken off beta or the feature was turned off.
      */
     private async openToOwner(link: IPaymentLink, owner: IUser) {
-        if ((await currencyAccessService.offFor(owner.id)).has(link.currency)) return false;
+        // Receiving this currency (or its country) turned off or greyed out: the page says it can't be paid now
+        const [off, greyed] = await Promise.all([currencyAccessService.offFor(owner.id), currencyAccessService.greyed()]);
+        const country = ycCountryFor(link.currency, link.country) ?? null;
+        if (routeIsOff(off, "receive", link.currency, country) || routeIsOff(greyed, "receive", link.currency, country)) return false;
         if (!(await featuresService.has("payment_links", owner as any))) return false;
         const receive = featuresService.receiveFeatureFor(link.currency);
         return !receive || (await featuresService.has(receive, owner as any));
