@@ -280,7 +280,7 @@ class PaymentLinkService {
             active: link.active,
             usage: link.usage || PAYMENT_LINK_USAGE.REUSABLE,
             redirectUrl: link.redirectUrl ?? null,
-            collect: link.collectFields ?? [],
+            collect: withoutEmail(link.collectFields ?? []),
             /** "used": a single-use link that has been paid */
             status: link.usage === PAYMENT_LINK_USAGE.SINGLE && stats.paid > 0 ? "used" : link.active ? "active" : "off",
             createdAt: link.createdAt,
@@ -361,7 +361,7 @@ class PaymentLinkService {
             networksOff: (await this.methodSwitch(link.currency, link.country)).networksOff ?? [],
             usage: link.usage || PAYMENT_LINK_USAGE.REUSABLE,
             /** Details the payer must give */
-            collect: link.collectFields ?? [],
+            collect: withoutEmail(link.collectFields ?? []),
             /** Whether the payer is sent back to the owner's site after paying */
             redirects: !!link.redirectUrl,
             available: !used && payable,
@@ -421,10 +421,10 @@ class PaymentLinkService {
         }
         const input = parse<PayPaymentLinkInput>(ZPayPaymentLink, body);
         // The details the owner asked for
-        const wanted = link.collectFields ?? [];
+        // Older links may still list email: it's optional for every payer now
+        const wanted = withoutEmail(link.collectFields ?? []);
         const missing: Array<{ path: string; message: string }> = [];
         if (wanted.includes("name") && !input.payerName) missing.push({ path: "payerName", message: "Enter your full name" });
-        if (wanted.includes("email") && !input.email) missing.push({ path: "email", message: "Enter your email address" });
         if (wanted.includes("phone") && !input.payerPhone) missing.push({ path: "payerPhone", message: "Enter your phone number" });
         if (missing.length) throw badRequest(missing[0].message, { issues: missing });
         if (await this.isUsedUp(link)) {

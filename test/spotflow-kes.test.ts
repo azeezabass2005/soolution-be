@@ -100,6 +100,17 @@ describe("KES through Spotflow's checkout, at the admin's own rate", () => {
         expect((await transactionRepository.findById(second.id))?.status).toBe("failed");
     });
 
+    it("an edited KES link (Spotflow) takes whole shillings only and charges the new amount", async () => {
+        const owner = await createUser();
+        const link: any = await paymentLinkService.create(owner.id, { currency: "KES", amount: 2000, usage: "single" } as any);
+        expect(link.usage).toBe("reusable");
+        await expect(paymentLinkService.update(owner.id, link.id, { amount: 2500.5 })).rejects.toMatchObject({ response_code: 400 });
+        expect(await paymentLinkService.update(owner.id, link.id, { amount: 2500 })).toMatchObject({ amount: 2500 });
+        const init = opens();
+        await paymentLinkService.pay(link.slug, { method: "checkout", momoName: "Wanjiku Payer", momoNumber: "0712345678" } as any);
+        expect((init.mock.calls.at(-1)![0] as any).amount).toBe(2500);
+    });
+
     it("payment links in KES are paid on Spotflow's page, mobile money only", async () => {
         const owner = await createUser();
         const link: any = await paymentLinkService.create(owner.id, { currency: "KES", amount: 2000, usage: "reusable" } as any);

@@ -87,6 +87,24 @@ describe("payment links paid on Fincra's page (XOF, KES, XAF…)", () => {
         return paymentLinkService.create(owner.id, { currency, amount: 5000, usage: "reusable", ...(country ? { country } : {}) } as any);
     };
 
+    for (const [currency, country] of [["XOF", "CI"], ["KES", null], ["XAF", "CM"]] as const) {
+        it(`${currency}${country ? ` (${country})` : ""}: an edited link charges the new amount, asks for the new details, and is reusable`, async () => {
+            const link: any = await linkFor(currency, country);
+            expect(link.usage).toBe("reusable");
+            const { default: links } = await import("../src/repositories/payment-link.repository");
+            const stored = await links.findBySlug(link.slug);
+            await expect(paymentLinkService.update(stored!.user, link.id, { amount: 7000.5 })).rejects.toMatchObject({ response_code: 400 });
+            const edited: any = await paymentLinkService.update(stored!.user, link.id, { amount: 7000, title: "New price", collect: ["phone", "email"] });
+            expect(edited).toMatchObject({ amount: 7000, title: "New price", collect: ["phone"], currency, country: country ?? null });
+            expect(await paymentLinkService.getPublic(link.slug)).toMatchObject({ amount: 7000, collect: ["phone"] });
+            fincra.createCheckout.mockResolvedValue({ link: "https://checkout.fincra.com/pay/x", reference: "fcr-2" });
+            const pay = { method: "checkout", momoNetwork: "mtn", momoName: "Ama Payer", momoNumber: "0712345678" } as any;
+            await expect(paymentLinkService.pay(link.slug, pay)).rejects.toMatchObject({ response_code: 400 });
+            await paymentLinkService.pay(link.slug, { ...pay, payerPhone: "+233241234567" });
+            expect(fincra.createCheckout).toHaveBeenLastCalledWith(expect.objectContaining({ currency, amount: 7000 }));
+        });
+    }
+
     for (const [currency, country, typed, expected] of [["XOF", "CI", "07 12 34 56 78", "+2250712345678"], ["XOF", null, "77 123 45 67", "+221771234567"], ["XOF", "SN", "771234567", "+221771234567"], ["KES", null, "0712345678", "+254712345678"], ["XAF", "CM", "+237 6 71 23 45 67", "+237671234567"]] as const) {
         it(`${currency}: takes the payer's mobile money details here, like the Ghana link, and hands them to Fincra`, async () => {
             const link = await linkFor(currency, country);
