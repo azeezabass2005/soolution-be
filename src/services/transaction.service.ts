@@ -286,6 +286,9 @@ import { isLowBalanceError } from "../utils/provider-errors";
 const isHeldPayout = (status: TransactionStatus) =>
     status === TRANSACTION_STATUS.WAITING_FOR_FUNDS || status === TRANSACTION_STATUS.AWAITING_APPROVAL;
 
+/** A payment the team was already alerted about (it needs a person): later checks leave it alone */
+const FLAGGED_FOR_TEAM = ['amount_mismatch', 'paid_after_close'];
+
 class TransactionService {
     /** The admin's per-transaction limits for a Fincra currency, as a 400 the user can act on */
     private async checkFincraLimits(currency: string, amount: number, country?: string | null): Promise<void> {
@@ -3167,6 +3170,8 @@ class TransactionService {
         const transaction = await transactionRepository.findById(detail.transactionId);
         if (!transaction) return { outcome: 'ignored', note: 'transaction missing' };
         if (transaction.status === TRANSACTION_STATUS.COMPLETED) return { outcome: 'ignored', note: 'already credited' };
+        // Already flagged for the team (wrong amount or currency, or paid after it closed): told once, not on every check
+        if (FLAGGED_FOR_TEAM.includes(String(detail.providerStatus))) return { outcome: 'ignored', note: 'already flagged' };
 
         const payment = await spotflowService.verifyPayment(providerReference);
         if (!payment) return { outcome: 'ignored', note: 'not found at Spotflow yet' };
@@ -4019,6 +4024,7 @@ class TransactionService {
         const transaction = await transactionRepository.findById(detail.transactionId);
         if (!transaction) return { outcome: 'ignored', note: 'transaction missing' };
         if (transaction.status === TRANSACTION_STATUS.COMPLETED) return { outcome: 'ignored', note: 'already credited' };
+        if (FLAGGED_FOR_TEAM.includes(String(detail.providerStatus))) return { outcome: 'ignored', note: 'already flagged' };
 
         const record = { lastCredit: data, receivedAt: new Date().toISOString() };
         const payload = { ...((detail.providerPayload as any) || {}), ...record };

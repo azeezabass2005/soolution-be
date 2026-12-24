@@ -91,6 +91,11 @@ describe("KES through Spotflow's checkout, at the admin's own rate", () => {
         const first = (init.mock.calls[0][0] as any).reference;
         vi.spyOn(spotflowService, "verifyPayment").mockResolvedValueOnce({ reference: first, status: "successful", amount: 50, currency: "KES" });
         expect(await service.handleSpotflowPayment(first)).toMatchObject({ outcome: "ignored", note: "amount mismatch" });
+        // Flagged once: later checks (every sweep) don't ask Spotflow again or alert the team again
+        const verify = vi.spyOn(spotflowService, "verifyPayment");
+        verify.mockClear();
+        expect(await service.handleSpotflowPayment(first)).toMatchObject({ outcome: "ignored", note: "already flagged" });
+        expect(verify).not.toHaveBeenCalled();
         expect(await walletBalance(user.id)).toBe(0);
 
         const second: any = await service.collectThroughRoute("spotflow", { fromCurrency: "KES", amount: 700, topUp: true }, user.id);
