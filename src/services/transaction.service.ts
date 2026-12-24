@@ -288,7 +288,7 @@ const isHeldPayout = (status: TransactionStatus) =>
     status === TRANSACTION_STATUS.WAITING_FOR_FUNDS || status === TRANSACTION_STATUS.AWAITING_APPROVAL;
 
 /** A payment the team was already alerted about (it needs a person): later checks leave it alone */
-const FLAGGED_FOR_TEAM = ['amount_mismatch', 'paid_after_close'];
+const FLAGGED_FOR_TEAM = ['amount_mismatch', 'paid_after_close', 'not_found'];
 
 class TransactionService {
     /** The admin's per-transaction limits for a Fincra currency, as a 400 the user can act on */
@@ -3175,7 +3175,18 @@ class TransactionService {
         if (FLAGGED_FOR_TEAM.includes(String(detail.providerStatus))) return { outcome: 'ignored', note: 'already flagged' };
 
         const payment = await spotflowService.verifyPayment(providerReference);
-        if (!payment) return { outcome: 'ignored', note: 'not found at Spotflow yet' };
+        if (!payment) {
+            // Still unknown to Spotflow two days on: it was never paid. Closed (if still open) and not asked about again
+            const ageMs = Date.now() - new Date(transaction.initiatedAt ?? transaction.createdAt).getTime();
+            if (ageMs > SPOTFLOW_LATE_PAYMENT_WINDOW_MS) {
+                if (transaction.status === TRANSACTION_STATUS.PENDING || transaction.status === TRANSACTION_STATUS.PROCESSING) {
+                    await this.claimStatus(transaction, TRANSACTION_STATUS.FAILED as TransactionStatus, { failedAt: new Date(), providerMessage: 'Spotflow has no record of this payment' });
+                }
+                await transactionDetailRepository.update(detail.id, { providerStatus: 'not_found' });
+                return { outcome: 'ignored', note: 'never paid' };
+            }
+            return { outcome: 'ignored', note: 'not found at Spotflow yet' };
+        }
         const status = String(payment.status || '').toLowerCase();
         const payload = { ...((detail.providerPayload as any) || {}), verified: payment, checkedAt: new Date().toISOString() };
         const currency = String(payment.currency || '').toUpperCase();

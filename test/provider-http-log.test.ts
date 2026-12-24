@@ -8,7 +8,25 @@ describe("provider call logging", () => {
         expect(out.apiKey).toBe("[redacted]");
         expect(out.sender.idNumber).toBe("[redacted]");
         expect(out.sender.dob).toBe("[redacted]");
-        expect(out.sender.name).toBe("Ade");
+        // A person's name is masked to initials
+        expect(out.sender.name).toBe("A•••");
+    });
+
+    it("masks customers' names, phones, account numbers, emails and addresses; keeps bank and network names", () => {
+        const out = printable({
+            recipient: { name: "Test Payee", phone: "+2348000001234", email: "pay@example.test", address: "1 Example Road, Testville" },
+            source: { accountName: "Sample Sender", accountNumber: "10000005678" },
+            bankInfo: { name: "Access Bank", accountNumber: "9000000004321" },
+            customer: { name: "Demo Customer", phoneNumber: "0100009876" },
+            network: { name: "MTN" },
+            amount: 100,
+        }) as any;
+        expect(out.recipient).toEqual({ name: "T••• P•••", phone: "••••1234", email: "p•••@example.test", address: "[address]" });
+        expect(out.source).toEqual({ accountName: "S••• S•••", accountNumber: "••••5678" });
+        expect(out.bankInfo.name).toBe("Access Bank");
+        expect(out.customer).toEqual({ name: "D••• C•••", phoneNumber: "••••9876" });
+        expect(out.network.name).toBe("MTN");
+        expect(out.amount).toBe(100);
     });
 
     it("squeezes an HTML answer and cuts long bodies short", () => {

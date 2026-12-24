@@ -1,5 +1,4 @@
 import { Client, LocalAuth, MessageMedia } from 'whatsapp-web.js';
-import qrcode from 'qrcode-terminal';
 import QRCode from 'qrcode';
 import fs from 'fs';
 import path from 'path';
@@ -64,6 +63,9 @@ class WhatsAppService {
 
     /** Last QR code that was sent via email */
     private lastSentQRCode: string | null = null;
+    /** The code to scan while WhatsApp isn't linked (memory only, never logged) */
+    private latestQr: string | null = null;
+    private latestQrAt: Date | null = null;
 
     /** Flag to track if we're in a connection session */
     private isConnectionSessionActive: boolean = false;
@@ -116,8 +118,12 @@ class WhatsAppService {
         if (!this.client) return;
 
         this.client.on('qr', async (qr) => {
-            console.log('QR Code received. Scan this with your WhatsApp app:');
-            qrcode.generate(qr, { small: true });
+            // Kept in memory only, for a super admin to scan in Platform controls. Never printed:
+            // anyone who can read the logs could otherwise link their own phone as our sender
+            const first = !this.latestQr;
+            this.latestQr = qr;
+            this.latestQrAt = new Date();
+            if (first) console.log('WhatsApp is waiting to be linked: scan the code in Admin → Platform controls → WhatsApp');
             
             // Mark that we're in an active connection session
             this.isConnectionSessionActive = true;
@@ -133,6 +139,7 @@ class WhatsAppService {
         this.client.on('ready', () => {
             console.log('WhatsApp Web client is ready!');
             this.isReady = true;
+            this.latestQr = null;
             // Reset QR code tracking when connected
             this.lastSentQRCode = null;
             this.isConnectionSessionActive = false;
@@ -618,6 +625,12 @@ ${data.appName || 'Team'}
             console.error('Error generating or sending QR code to admins:', error);
             throw error;
         }
+    }
+
+    /** Linked or not, and (when not) the code to scan as an image, for the admin page */
+    public async linkStatus(): Promise<{ ready: boolean; qr: string | null; qrAt: string | null }> {
+        if (this.isReady || !this.latestQr) return { ready: this.isReady, qr: null, qrAt: null };
+        return { ready: false, qr: await QRCode.toDataURL(this.latestQr, { margin: 1, width: 280 }), qrAt: this.latestQrAt?.toISOString() ?? null };
     }
 
     /**

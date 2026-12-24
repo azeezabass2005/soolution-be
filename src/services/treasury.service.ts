@@ -1,4 +1,5 @@
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import providerRoutesService from "./provider-routes.service";
 import z from "zod";
 import { accounts, fxConversions, payoutHolds, transactionDetails, transactions, treasuryExpenses, walletTransactions } from "../db/schema";
 import { exec, isUuid } from "../repositories/utils";
@@ -232,7 +233,8 @@ class TreasuryService {
         };
         // OGateway pays GHS and KES from our prefunded wallets there, and collections land in them
         const ogLines: LiquidityLine[] = [];
-        if (config.OGATEWAY_API_KEY) {
+        // Only while a route still uses OGateway (it has stopped trading): no balance calls that can only fail
+        if (config.OGATEWAY_API_KEY && (await providerRoutesService.inUse("ogateway"))) {
             let ogLive: Array<{ currency: string; available: number }> | null = null;
             try {
                 ogLive = await ogatewayService.getBalances();

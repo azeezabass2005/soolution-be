@@ -22,6 +22,7 @@ import adminWebhooksController from "../../controllers/base/protected/admin/webh
 import adminEventsController from "../../controllers/base/protected/admin/events.controller";
 import adminSuspenseController from "../../controllers/base/protected/admin/suspense.controller";
 import adminPlatformSettingsController from "../../controllers/base/protected/admin/platform-settings.controller";
+import adminWhatsAppController from "../../controllers/base/protected/admin/whatsapp.controller";
 import adminFincraController from "../../controllers/base/protected/admin/fincra.controller";
 import adminOGatewayController from "../../controllers/base/protected/admin/ogateway.controller";
 import adminConversionsController from "../../controllers/base/protected/admin/conversions.controller";
@@ -99,6 +100,7 @@ protectedRouter.use(`${path}/admin/webhooks`, adminWebhooksController);
 protectedRouter.use(`${path}/admin/events`, adminEventsController);
 protectedRouter.use(`${path}/admin/suspense`, adminSuspenseController);
 protectedRouter.use(`${path}/admin/platform-settings`, adminPlatformSettingsController);
+protectedRouter.use(`${path}/admin/whatsapp`, adminWhatsAppController);
 protectedRouter.use(`${path}/admin/fincra`, adminFincraController);
 protectedRouter.use(`${path}/admin/ogateway`, adminOGatewayController);
 protectedRouter.use(`${path}/admin/conversions`, adminConversionsController);

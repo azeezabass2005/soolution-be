@@ -18,6 +18,12 @@ interface NotificationConfig {
  * Unified notification service that sends both email and WhatsApp messages
  * Centralizes notification logic for easier management
  */
+/** "+2348000001234" → "••••1234", for logs */
+const maskPhone = (phone?: string | null) => {
+    const digits = String(phone ?? "").replace(/\D/g, "");
+    return digits.length > 4 ? `••••${digits.slice(-4)}` : "••••";
+};
+
 /** Admin alerts sent in the last day, by type, title and message */
 const RECENT_ADMIN_ALERTS = new Map<string, number>();
 const ADMIN_ALERT_REPEAT_MS = 24 * 60 * 60 * 1000;
@@ -133,7 +139,7 @@ class NotificationService {
                 console.warn(`User ${user.id} has no phone number for WhatsApp notification`);
             }
         } catch (error) {
-            console.error(`Failed to send WhatsApp to ${user.phoneNumber}:`, error);
+            console.error(`Failed to send WhatsApp to ${maskPhone(user.phoneNumber)}: ${(error as any)?.message ?? error}`);
         }
 
         return results;
@@ -272,7 +278,7 @@ class NotificationService {
             await this.whatsappService.sendTextMessage(phoneNumber, whatsappMessage);
             console.log(`WhatsApp message sent to ${phoneNumber}`);
         } catch (error) {
-            console.error(`Failed to send WhatsApp to ${phoneNumber}:`, error);
+            console.error(`Failed to send WhatsApp to ${maskPhone(phoneNumber)}: ${(error as any)?.message ?? error}`);
         }
     }
 
@@ -306,7 +312,7 @@ class NotificationService {
                 appName,
                 expiryTime: '10 minutes',
             });
-            console.log(`Verification code WhatsApp sent to ${phoneNumber}`);
+            console.log(`Verification code WhatsApp sent to ${maskPhone(phoneNumber)}`);
         } catch (error) {
             console.error(`Failed to send verification code to ${phoneNumber}:`, error);
         }

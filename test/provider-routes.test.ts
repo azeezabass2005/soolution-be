@@ -70,6 +70,21 @@ describe("provider routes (saved)", () => {
         expect(catalog.rows.find((r) => r.key === "send:GHS")?.chosen).toEqual({ main: "y" });
     });
 
+    it("knows whether any route still uses a provider (so background checks of an unused one are skipped)", async () => {
+        const { default: config } = await import("../src/config/env.config");
+        const before = config.OGATEWAY_API_KEY;
+        Object.assign(config, { OGATEWAY_API_KEY: "test_key" });
+        try {
+            expect(await providerRoutesService.inUse("ogateway")).toBe(false);
+            await platformSettingsService.updateSettings({ operations: { routes: { "send:KES": { main: "fincra", backup: "ogateway" } } } } as any, adminId);
+            expect(await providerRoutesService.inUse("ogateway")).toBe(true);
+            await platformSettingsService.updateSettings({ operations: { routes: { "send:KES": { main: "fincra" } } } } as any, adminId);
+            expect(await providerRoutesService.inUse("ogateway")).toBe(false);
+        } finally {
+            Object.assign(config, { OGATEWAY_API_KEY: before });
+        }
+    });
+
     it("sends new payments to the backup while the main is short of funds, and only when a backup is set", async () => {
         await platformSettingsService.updateSettings({ operations: { routes: { "send:KES": { main: "y", backup: "f" } } } }, adminId);
         expect((await providerRoutesService.table())["send:KES"]).toBe("y");

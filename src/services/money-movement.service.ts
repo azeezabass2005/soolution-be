@@ -1,4 +1,5 @@
 import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import providerRoutesService from "./provider-routes.service";
 import { moneyMoves, rateSamples, transactionDetails, transactions } from "../db/schema";
 import { exec } from "../repositories/utils";
 import platformSettingsService from "./platform-settings.service";
@@ -84,7 +85,8 @@ class MoneyMovementService {
         } catch (error: any) {
             logger.debug("Money movement: YellowCard rates unavailable for sampling", { error: error?.message });
         }
-        if (config.OGATEWAY_API_KEY) {
+        // OGateway's own rates, only while a route still uses it (it has stopped trading)
+        if (config.OGATEWAY_API_KEY && (await providerRoutesService.inUse("ogateway"))) {
             for (const currency of OG_CURRENCIES) {
                 try {
                     rows.push({ key: `${currency}@o`, ngnPer: await ogatewayService.ngnPerUnit(currency, "send"), at: now });

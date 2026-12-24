@@ -14,13 +14,43 @@ const MAX_CHARS = 4_000;
 /** Identity and card fields, on top of the usual log redaction */
 const IDENTITY = /idnumber|id_number|additionalidnumber|cardnumber|card_number|^pan$|^dob$|dateofbirth|accountpassword/i;
 
-const blank = (value: unknown, depth = 0): unknown => {
+/** Customers' details: masked so the logs can still be matched up, without showing who they are */
+const PERSON_NAME = /^(accountname|account_name|accountholdername|holdername|firstname|first_name|lastname|last_name|middlename|middle_name|fullname|full_name|customername|payername|sendername|momoname|beneficiaryname)$/i;
+const PHONE = /phone|msisdn|^mobile(number)?$/i;
+const ACCOUNT_NUMBER = /^(accountnumber|account_number|momonumber|iban|walletnumber)$/i;
+const EMAIL = /email/i;
+const ADDRESS = /^(address|street|addressline\d?)$/i;
+/** Objects describing a person, where a bare "name" is theirs (not a bank's or a network's) */
+const PERSON_PARENT = /^(recipient|sender|customer|beneficiary|source|payer|destination|user|owner|kyc|customerdetails)$/i;
+
+const lastFour = (v: string) => {
+    const digits = v.replace(/\s+/g, "");
+    return digits.length > 4 ? `••••${digits.slice(-4)}` : "••••";
+};
+const initials = (v: string) => v.split(/\s+/).filter(Boolean).map((w) => `${w[0]}•••`).join(" ");
+const maskEmail = (v: string) => {
+    const [local, domain] = v.split("@");
+    return domain ? `${local?.[0] ?? ""}•••@${domain}` : "•••";
+};
+
+const mask = (key: string, v: unknown, parent: string): unknown => {
+    if (typeof v !== "string" || !v) return undefined;
+    if (PERSON_NAME.test(key) || (key.toLowerCase() === "name" && PERSON_PARENT.test(parent))) return initials(v);
+    if (PHONE.test(key) || ACCOUNT_NUMBER.test(key)) return lastFour(v);
+    if (EMAIL.test(key)) return maskEmail(v);
+    if (ADDRESS.test(key)) return "[address]";
+    return undefined;
+};
+
+const blank = (value: unknown, depth = 0, parent = ""): unknown => {
     if (value === null || typeof value !== "object") return value;
     if (depth > 6) return "[nested]";
-    if (Array.isArray(value)) return value.slice(0, 50).map((v) => blank(v, depth + 1));
+    if (Array.isArray(value)) return value.slice(0, 50).map((v) => blank(v, depth + 1, parent));
     const out: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
-        out[key] = IDENTITY.test(key) && v !== undefined && v !== null && v !== "" ? "[redacted]" : blank(v, depth + 1);
+        if (IDENTITY.test(key) && v !== undefined && v !== null && v !== "") { out[key] = "[redacted]"; continue; }
+        const masked = mask(key, v, parent);
+        out[key] = masked !== undefined ? masked : blank(v, depth + 1, key);
     }
     return out;
 };

@@ -23,6 +23,7 @@ import TransactionService from "../src/services/transaction.service";
 import providerRateService from "../src/services/provider-rate.service";
 import platformSettingsService from "../src/services/platform-settings.service";
 import paymentLinkService from "../src/services/payment-link.service";
+import transactionDetailRepository from "../src/repositories/transaction-detail.repository";
 import transactionRepository from "../src/repositories/transaction.repository";
 import { mergeRoutes } from "../src/common/provider-routes";
 import { resetTestDatabase, startTestDatabase, stopTestDatabase } from "./helpers/db";
@@ -104,6 +105,22 @@ describe("KES through Spotflow's checkout, at the admin's own rate", () => {
         expect(await walletBalance(user.id)).toBe(10_890);
         expect(await accountBalance(spotflowCashCode("KES"))).toBe(11_000);
         expect((await transactionRepository.findById(tx.id))?.status).toBe("completed");
+    });
+
+    it("stops asking Spotflow about a checkout it still has no record of after two days", async () => {
+        const user = await createUser();
+        opens();
+        const created: any = await service.collectThroughRoute("spotflow", { fromCurrency: "KES", amount: 500, topUp: true }, user.id);
+        const detail = await transactionDetailRepository.findByTransactionId(created.id);
+        const verify = vi.spyOn(spotflowService, "verifyPayment").mockResolvedValue(null);
+        // Recent: maybe not there yet
+        expect(await service.handleSpotflowPayment(detail!.providerReference!)).toMatchObject({ note: "not found at Spotflow yet" });
+        await transactionRepository.update(created.id, { initiatedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000) } as any);
+        expect(await service.handleSpotflowPayment(detail!.providerReference!)).toMatchObject({ note: "never paid" });
+        expect((await transactionRepository.findById(created.id))?.status).toBe("failed");
+        verify.mockClear();
+        expect(await service.handleSpotflowPayment(detail!.providerReference!)).toMatchObject({ note: "already flagged" });
+        expect(verify).not.toHaveBeenCalled();
     });
 
     it("a different amount is left for a person; a failed payment is marked failed", async () => {

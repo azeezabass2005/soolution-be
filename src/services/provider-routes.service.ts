@@ -40,6 +40,17 @@ class ProviderRoutesService {
         return pickRoute(routes ?? {}, direction, currency, ycCountryFor(currency, country), (p) => this.usable(p) && !providerHealthService.pausedUntil(p, direction, currency));
     }
 
+    /**
+     * Whether any route uses this provider, as main or backup (set by an admin
+     * or by default). Background checks of a provider nobody routes to are skipped.
+     */
+    async inUse(provider: Provider): Promise<boolean> {
+        if (!this.usable(provider)) return false;
+        const { routes } = await platformSettingsService.getOperations();
+        if (Object.values(routes ?? {}).some((r: any) => r?.main === provider || r?.backup === provider)) return true;
+        return Object.values(await this.table()).includes(PROVIDER_CODE[provider]);
+    }
+
     /** The provider a new payment should use */
     async providerFor(direction: Direction, currency: string, country?: string | null): Promise<Provider | null> {
         return (await this.resolve(direction, currency, country)).main;
