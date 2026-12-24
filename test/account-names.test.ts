@@ -1,8 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/services/ogateway.service", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("../src/services/ogateway.service")>();
-    return { ...actual, default: { accountName: vi.fn(async () => ({ accountName: "KOFI  MENSAH" })) } };
+vi.mock("../src/services/fincra.service", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("../src/services/fincra.service")>();
+    return { ...actual, default: {
+        resolveAccount: vi.fn(async () => ({ accountName: "KOFI  MENSAH" })),
+        ghsMobileMoneyCode: vi.fn(async () => "MTN"),
+        mobileMoneyCode: vi.fn(async () => "MPESA"),
+    } };
 });
 
 import { resetTestDatabase, startTestDatabase, stopTestDatabase } from "./helpers/db";
@@ -11,9 +15,9 @@ import { eq } from "drizzle-orm";
 import { exec } from "../src/repositories/utils";
 import { transactionDetails, transactions } from "../src/db/schema";
 import accountNamesService, { normalizeAccountNumber } from "../src/services/account-names.service";
-import ogatewayService from "../src/services/ogateway.service";
+import fincraService from "../src/services/fincra.service";
 
-const og = ogatewayService as unknown as Record<string, ReturnType<typeof vi.fn>>;
+const fincra = fincraService as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
 const payment = async (userId: string, status: string, detail: Record<string, unknown>) => {
     const [t] = await exec().insert(transactions).values({
@@ -48,11 +52,16 @@ describe("names on accounts", () => {
         expect(await accountNamesService.lookup({ currency: "KES", number: "+254 700 000 001" })).toEqual({ accountName: "Wanjiku Kamau", source: "history" });
     });
 
-    it("asks OGateway for a Ghana wallet it hasn't seen", async () => {
+    it("asks Fincra for a wallet it hasn't seen: Ghana, Kenya and the other countries it names", async () => {
         expect(await accountNamesService.lookup({ currency: "GHS", number: "0244123456", network: "MTN Mobile Money" })).toEqual({ accountName: "KOFI MENSAH", source: "provider" });
-        expect(og.accountName).toHaveBeenCalledWith({ currency: "GHS", accountCode: "MTN", accountNumber: "233244123456" });
-        // Not for currencies it doesn't name
-        expect(await accountNamesService.lookup({ currency: "KES", number: "0711111111", network: "Mpesa" })).toBeNull();
+        expect(fincra.resolveAccount).toHaveBeenCalledWith({ currency: "GHS", accountNumber: "233244123456", mobileMoneyCode: "MTN" });
+        expect(await accountNamesService.lookup({ currency: "KES", number: "0711111111", network: "Mpesa" })).toEqual({ accountName: "KOFI MENSAH", source: "provider" });
+        expect(fincra.resolveAccount).toHaveBeenLastCalledWith({ currency: "KES", accountNumber: "254711111111", mobileMoneyCode: "MPESA" });
+        // Fincra can't name it: nothing (the user types the name), never an error
+        fincra.resolveAccount.mockRejectedValueOnce(new Error("Fincra couldn't confirm this account"));
+        expect(await accountNamesService.lookup({ currency: "XAF", number: "671234567", network: "MTN", country: "CM" })).toBeNull();
+        // Not where Fincra doesn't name wallets
+        expect(await accountNamesService.lookup({ currency: "ZAR", number: "0711111111", network: "x" })).toBeNull();
     });
 });
 

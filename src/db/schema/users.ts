@@ -10,7 +10,7 @@ export const USER_BUSINESS_TYPES = ["creators", "retail-sales", "software", "ser
 export const USER_HEAR_ABOUT_US = [
     "friends", "ads", "search-engines", "social-media", "referrals", "events", "youtube",
     "instagram", "x-twitter", "facebook", "tiktok", "google", "others",
-    "reddit", "influencers", "linkedin", "whatsapp",
+    "reddit", "influencers", "linkedin", "whatsapp", "ai", "trustpilot",
 ] as const;
 /**
  * Staff roles a super admin creates (e.g. "Customer support"), each with the
@@ -111,6 +111,8 @@ export const users = pgTable(
         approvalThresholdNgn: decimal("approval_threshold_ngn"),
         /** Currencies a super admin turned off for this user (on top of any turned off for everyone) */
         disabledCurrencies: text("disabled_currencies").array().notNull().default(sql`'{}'::text[]`),
+        /** Rate changes an admin set for this customer (see common/user-rates.ts) */
+        rateAdjustments: jsonb("rate_adjustments").$type<import("../../common/user-rates").RateAdjustment[]>().notNull().default([]),
         /** A daily limit (NGN) for this user that replaces their tier's; null = the tier's */
         dailyLimitOverrideNgn: decimal("daily_limit_override_ngn"),
         sessionsValidAfter: timestamptz("sessions_valid_after"),

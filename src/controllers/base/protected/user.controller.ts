@@ -1,4 +1,5 @@
 import ledgerService from "../../../services/ledger.service";
+import { cleanAdjustments, type RateAdjustment } from "../../../common/user-rates";
 import inboxService from "../../../services/inbox.service";
 import adminActionCodesService, { type AdminAction } from "../../../services/admin-action-codes.service";
 import paymentLinkService from "../../../services/payment-link.service";
@@ -87,6 +88,8 @@ class UserController extends BaseController {
         this.router.patch("/:id/controls", RoleMiddleware.can("users.account_controls", "users.daily_limit"), this.updateControls.bind(this));
         // Currencies turned off for one user (super admins: platform controls)
         this.router.put("/:id/currencies", RoleMiddleware.can("platform_controls"), this.setUserCurrencies.bind(this));
+        // A customer's own rates: send / receive, one country or all, moved by a percentage
+        this.router.put("/:id/rates", RoleMiddleware.can("platform_controls"), this.setUserRates.bind(this));
         // Destructive actions need a code emailed to the admin first: ask for it here
         this.router.post("/:id/action-code", RoleMiddleware.isStaff, this.requestActionCode.bind(this));
         // Take money out of a user's naira wallet (with a reason and the emailed code)
@@ -226,11 +229,14 @@ class UserController extends BaseController {
                     role: this.getRoleString(user.role),
                     freeze: user.freeze ?? "none",
                     identityStatus: user.identity?.status ?? "unverified",
+                    /** When their KYC (BVN / ID) was verified */
+                    kycAt: user.identity?.verifiedAt ?? null,
                     hasProofOfAddress: !!user.identity?.proofOfAddress,
                     kyc: kyc.get(user.id) ?? null,
                     stats: stats.get(user.id) ?? null,
                     duplicateCount: duplicates.get(user.id)?.length ?? 0,
                     disabledCurrencies: user.disabledCurrencies ?? [],
+                    rateAdjustments: user.rateAdjustments ?? [],
                     approvalExempt: user.approvalExempt ?? false,
                     approvalThresholdNgn: user.approvalThresholdNgn ?? null,
                 });
@@ -239,13 +245,13 @@ class UserController extends BaseController {
             // Each admin gets only the columns their role covers
             const visible = cleanUsers.map((u: any) => {
                 const row = { ...u };
-                if (!seesIdentity) { delete row.identityStatus; delete row.hasProofOfAddress; row.kyc = null; delete row.kycRejectionReason; }
+                if (!seesIdentity) { delete row.identityStatus; delete row.kycAt; delete row.hasProofOfAddress; row.kyc = null; delete row.kycRejectionReason; }
                 if (!can("users.cards") && !can("users.balances")) row.stats = null;
                 else if (row.stats && !can("users.balances")) row.stats = { ...row.stats, balanceNgn: null };
                 else if (row.stats && !can("users.cards")) row.stats = { balanceNgn: row.stats.balanceNgn };
                 if (!can("users.repeat_signups")) delete row.duplicateCount;
                 if (!can("users.account_controls")) { delete row.freeze; }
-                if (!can("platform_controls")) { delete row.disabledCurrencies; delete row.approvalExempt; delete row.approvalThresholdNgn; }
+                if (!can("platform_controls")) { delete row.rateAdjustments; delete row.disabledCurrencies; delete row.approvalExempt; delete row.approvalThresholdNgn; }
                 return row;
             });
 
@@ -346,6 +352,24 @@ class UserController extends BaseController {
             await userRepository.update(target.id, { disabledCurrencies: off });
             logger.info("Admin changed a user's currencies", { adminId: res.locals.user?.id, userId: target.id, before: target.disabledCurrencies ?? [], after: off });
             return this.sendSuccess(res, { id: target.id, off, message: off.length ? `Turned off for this user: ${off.join(", ")}` : "Every currency is on for this user" });
+        } catch (error) {
+            return next(error);
+        }
+    }
+
+    private async setUserRates(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const target = await userRepository.findById(String(req.params.id));
+            if (!target) return next(errorResponseMessage.resourceNotFound("User"));
+            let adjustments: RateAdjustment[];
+            try {
+                adjustments = cleanAdjustments(req.body?.adjustments ?? []);
+            } catch (error: any) {
+                return next(errorResponseMessage.createError(400, error.message, ErrorSeverity.LOW));
+            }
+            await userRepository.update(target.id, { rateAdjustments: adjustments } as any);
+            logger.info("Admin changed a user's rates", { adminId: res.locals.user?.id, userId: target.id, before: target.rateAdjustments ?? [], after: adjustments });
+            return this.sendSuccess(res, { id: target.id, adjustments, message: adjustments.length ? "Their rates are saved." : "They're back on the standard rates." });
         } catch (error) {
             return next(error);
         }

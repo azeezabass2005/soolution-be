@@ -567,8 +567,12 @@ class FincraService {
         return match.code;
     }
 
-    /** The account holder's name for an account number (NGN bank, GHS bank or mobile money) */
-    async resolveAccount(input: { currency: "NGN" | "GHS"; accountNumber: string; bankCode?: string; bankSwiftCode?: string; mobileMoneyCode?: string }) {
+    /**
+     * The account holder's name for an account number: NGN banks, GHS banks (by
+     * SWIFT code) and mobile money (Ghana, and the other countries Fincra names
+     * wallets in, such as Kenya and Cameroon).
+     */
+    async resolveAccount(input: { currency: string; accountNumber: string; bankCode?: string; bankSwiftCode?: string; mobileMoneyCode?: string }) {
         const body: Record<string, string> = { accountNumber: input.accountNumber, currency: input.currency };
         if (input.mobileMoneyCode) Object.assign(body, { type: "mobile_money", mobileMoneyCode: input.mobileMoneyCode });
         else if (input.currency === "NGN") Object.assign(body, { type: "nuban", bankCode: input.bankCode || "" });

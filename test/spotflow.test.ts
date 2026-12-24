@@ -100,7 +100,8 @@ describe("GHS by bank transfer (Spotflow one-time accounts)", () => {
     it("credits nothing for the wrong amount, currency or an unknown account", async () => {
         const { owner, accountId } = await open(100);
         expect((await transactionService.handleSpotflowCredit(credit(accountId, 60))).note).toBe("amount mismatch");
-        expect((await transactionService.handleSpotflowCredit(credit(accountId, 100, { currency: "NGN" }))).note).toBe("amount mismatch");
+        // Flagged once for the team: another credit to it isn't alerted on again
+        expect((await transactionService.handleSpotflowCredit(credit(accountId, 100, { currency: "NGN" }))).note).toBe("already flagged");
         expect((await transactionService.handleSpotflowCredit(credit(crypto.randomUUID(), 100))).outcome).toBe("ignored");
         expect((await transactionService.handleSpotflowCredit(credit(accountId, 100, { status: "pending" }))).outcome).toBe("ignored");
         expect(await walletBalance(owner.id)).toBe(0);

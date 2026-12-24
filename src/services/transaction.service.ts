@@ -1,4 +1,5 @@
 import { paymentReasonOf, yellowCardReasonOf } from "../common/payment-reasons";
+import { withUserRates, type RateAdjustment } from "../common/user-rates";
 import userNoticesService from "./user-notices.service";
 import accountNamesService from "./account-names.service";
 import { canonicalBankKey } from '../common/ghana-banks.constants';
@@ -4112,11 +4113,14 @@ class TransactionService {
             return { outcome: 'ignored', note: 'unexpected currency or amount' };
         }
 
-        let price = await ghanaAccountService.price(paid);
+        // At the account owner's rate, including any rate change an admin set for them
+        const accountOwner = await userRepository.findById(account.user);
+        const ownerRates = accountOwner?.rateAdjustments as RateAdjustment[] | undefined;
+        let price = await withUserRates(ownerRates, () => ghanaAccountService.price(paid));
         let rateNote: string | null = null;
         if (!(price.rate > 0)) {
             // No rate set (it was cleared after the account opened): the live GHS receive rate, and the team is told
-            const live = await ghsRateService.price('receive', paid);
+            const live = await withUserRates(ownerRates, () => ghsRateService.price('receive', paid));
             const grossNgn = Math.round(paid * live.userRate * 100) / 100;
             const feeNgn = applyFeeRule(price.fee, grossNgn);
             price = { ...price, rate: live.userRate, grossNgn, feeNgn, netNgn: Math.round((grossNgn - feeNgn) * 100) / 100 };

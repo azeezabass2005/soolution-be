@@ -1,4 +1,5 @@
 import yellowCardService from "./yellowcard.service";
+import { adjustUserRate } from "../common/user-rates";
 import platformSettingsService, { type RateDirection } from "./platform-settings.service";
 import { pairFees } from "./ghs-rate.service";
 import { NO_LIMITS, applyRateRule, limitProblem, type FxPricing, type TxLimits, type UsdPricing, rulesForAmount } from "../common/pricing";
@@ -126,7 +127,8 @@ class YcRateService {
     /** The user's rate, with the provider's: NGN per 1 unit */
     async userRate(direction: RateDirection, currency: string, country?: string | null): Promise<{ providerRate: number; userRate: number }> {
         const [{ rate }, rules] = await Promise.all([this.providerRate(direction, currency), this.rules(direction, currency, country)]);
-        return { providerRate: rate, userRate: applyRateRule(rules?.rate, rate, direction) };
+        // The customer's own rate change (set by an admin), if any
+        return { providerRate: rate, userRate: adjustUserRate(applyRateRule(rules?.rate, rate, direction), direction, currency, country) };
     }
 
     async limits(direction: RateDirection, currency: string, country?: string | null): Promise<TxLimits> {
@@ -145,7 +147,7 @@ class YcRateService {
         const [{ rate: providerRate, usdSource, ngnPerUsd }, pairRules] = await Promise.all([this.providerRate(direction, cur), this.rules(direction, cur, country)]);
         // The admin's band for this amount, if there is one
         const rules = rulesForAmount(pairRules, amount);
-        const userRate = applyRateRule(rules?.rate, providerRate, direction);
+        const userRate = adjustUserRate(applyRateRule(rules?.rate, providerRate, direction), direction, cur, country);
         const fees = pairFees(rules, amount, userRate);
         const pct = (n: number) => (fees.subtotalNgn > 0 ? Math.round((n / fees.subtotalNgn) * 100 * 10_000) / 10_000 : 0);
         return {

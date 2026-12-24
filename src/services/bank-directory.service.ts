@@ -6,15 +6,7 @@ import WalletService from "./wallet.service";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
 import { ycCountryFor } from "../common/payment-link.constants";
 import logger from "../utils/logger.utils";
-import { GHANA_BANKS } from "../common/ghana-banks.constants";
-import ogatewayService from "./ogateway.service";
-import config from "../config/env.config";
-
-/** A bank's name reduced to what tells it apart ("GCB Bank Limited" → "gcb") */
-const bankKey = (name: string) => String(name || "").toLowerCase()
-    .replace(/\(.*?\)/g, " ")
-    .replace(/\b(bank|ghana|gh|limited|ltd|plc|company|co|of|the|and|savings|loans?|s&l)\b/g, " ")
-    .replace(/[^a-z0-9]+/g, "");
+import { GHANA_BANKS, bankNameKey as canonicalGhKey } from "../common/ghana-banks.constants";
 
 /**
  * One list of banks per currency, from whichever provider pays out there,
@@ -57,7 +49,8 @@ class BankDirectoryService {
         const country = ycCountryFor(currency, rawCountry);
         // Banks come from whichever provider pays this currency out (GHS: Fincra by default; the rest: YellowCard)
         const provider = currency === "NGN" ? null : await providerRoutesService.providerFor("send", currency, currency === "GHS" ? null : country);
-        const ghsViaFincra = currency === "GHS" && provider !== "yellowcard";
+        // Ghana banks always come from Fincra's list (it has the banks the others miss, such as Affinity)
+        const ghsViaFincra = currency === "GHS";
         const otherViaFincra = currency !== "GHS" && currency !== "NGN" && provider === "fincra";
         const cacheKey = `${currency}:${country || ""}:${provider ?? ""}`;
         const cached = this.cache.get(cacheKey);
@@ -82,8 +75,8 @@ class BankDirectoryService {
             }
             // The provider's list can be empty (or down): people still pick from a list
             if (!banks.length) banks = GHANA_BANKS.map((name) => ({ code: name, name }));
-            // Names come from OGateway's account lookup
-            value = { currency, banks, canResolve: !!config.OGATEWAY_API_KEY };
+            // Names come from Fincra's account lookup
+            value = { currency, banks, canResolve: true };
         } else if (otherViaFincra) {
             let banks: BankOption[] = [];
             try {
@@ -136,11 +129,13 @@ class BankDirectoryService {
                 return { accountName: result.accountName, accountNumber: number, bankCode };
             }
             const via = await providerRoutesService.providerFor("send", currency, currency === "GHS" ? null : ycCountryFor(currency, rawCountry));
-            // Ghana banks (listed from Fincra): OGateway's account lookup, with its own code for the bank
-            if (currency === "GHS" && via !== "yellowcard" && config.OGATEWAY_API_KEY) {
-                const code = await this.ogatewayGhanaBank(bankCode);
-                if (!code) throw errorResponseMessage.createError(400, "We can't look up accounts at that bank. Enter the name on the account.", ErrorSeverity.LOW);
-                const result = await ogatewayService.accountName({ currency: "GHS", accountCode: code, accountNumber: number });
+            // Ghana banks (listed from Fincra): Fincra's lookup, by the bank's SWIFT code
+            if (currency === "GHS") {
+                const banks = await fincraService.listBanks("GH", "GHS", "bank_account").catch(() => []);
+                const key = canonicalGhKey(bankCode);
+                const bank = banks.find((b) => b.code === bankCode || b.swiftCode === bankCode) ?? banks.find((b) => canonicalGhKey(b.name) === key);
+                if (!bank) throw errorResponseMessage.createError(400, "We can't look up accounts at that bank. Enter the name on the account.", ErrorSeverity.LOW);
+                const result = await fincraService.resolveAccount({ currency: "GHS", accountNumber: number, ...(bank.swiftCode ? { bankSwiftCode: bank.swiftCode } : { bankCode: bank.code }) });
                 const name = String(result?.accountName ?? "").replace(/\s+/g, " ").trim();
                 if (!name) throw notFound();
                 return { accountName: name, accountNumber: number, bankCode };
@@ -157,24 +152,6 @@ class BankDirectoryService {
             throw notFound();
         }
         throw errorResponseMessage.createError(400, `We can't look up ${currency} accounts. Enter the name on the account.`, ErrorSeverity.LOW);
-    }
-
-    private ogBanks: { at: number; banks: Array<{ code: string; name: string }> } | null = null;
-
-    /** OGateway's code for a Ghana bank picked from our list (by its code, else its name) */
-    private async ogatewayGhanaBank(bankCode: string): Promise<string | null> {
-        if (!this.ogBanks || Date.now() - this.ogBanks.at > CACHE_MS) {
-            this.ogBanks = { at: Date.now(), banks: await ogatewayService.payoutBanks("GHS") };
-        }
-        const banks = this.ogBanks.banks;
-        const byCode = banks.find((b) => b.code === bankCode);
-        if (byCode) return byCode.code;
-        const listed = (await this.list("GHS")).banks.find((b) => b.code === bankCode);
-        const key = bankKey(listed?.name || bankCode);
-        if (!key) return null;
-        const match = banks.find((b) => bankKey(b.name) === key)
-            ?? banks.find((b) => { const k = bankKey(b.name); return k.length >= 3 && (k.startsWith(key) || key.startsWith(k)); });
-        return match?.code ?? null;
     }
 
     private dedupeAndSort(banks: BankOption[]) {

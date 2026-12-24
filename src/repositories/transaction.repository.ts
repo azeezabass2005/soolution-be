@@ -449,17 +449,20 @@ class TransactionRepository {
         const [detailRows, ownerRows, linkRows] = await Promise.all([
             exec(tx).select().from(transactionDetails).where(inArray(transactionDetails.transactionId, ids)),
             exec(tx).select().from(users).where(inArray(users.id, ownerIds)),
-            linkIds.length ? exec(tx).select({ id: paymentLinks.id, title: paymentLinks.title }).from(paymentLinks).where(inArray(paymentLinks.id, linkIds)) : Promise.resolve([] as Array<{ id: string; title: string | null }>),
+            linkIds.length ? exec(tx).select({ id: paymentLinks.id, title: paymentLinks.title, slug: paymentLinks.slug }).from(paymentLinks).where(inArray(paymentLinks.id, linkIds)) : Promise.resolve([] as Array<{ id: string; title: string | null; slug: string }>),
         ]);
         const details = new Map(detailRows.map((row) => [row.transactionId, stripNulls(row) as TransactionDetail]));
         const owners = new Map<string, PublicUser>(ownerRows.map((row) => [row.id, toPublicUser(toUser(row))]));
         // What a payment link was for, so receipts and details can say it
         const linkTitles = new Map(linkRows.map((l) => [l.id, l.title]));
+        const linkSlugs = new Map(linkRows.map((l) => [l.id, l.slug]));
         return rows.map((row) => ({
             ...row,
             user: owners.get(row.user) ?? row.user,
             details: details.get(row.id),
             ...(row.paymentLink && linkTitles.get(row.paymentLink) ? { paymentLinkTitle: linkTitles.get(row.paymentLink) } : {}),
+            // Which link it came through (admins see it on the transaction)
+            ...(row.paymentLink && linkSlugs.get(row.paymentLink) ? { paymentLinkSlug: linkSlugs.get(row.paymentLink) } : {}),
         }));
     }
 

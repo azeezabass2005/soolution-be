@@ -2,12 +2,14 @@ import { and, eq, sql } from "drizzle-orm";
 import { knownAccounts, transactionDetails, transactions } from "../db/schema";
 import { exec } from "../repositories/utils";
 import { COUNTRY_DIAL_CODE, CURRENCY_COUNTRY } from "../common/payment-link.constants";
-import ogatewayService from "./ogateway.service";
+import fincraService from "./fincra.service";
 import logger from "../utils/logger.utils";
 
 export type AccountKind = "momo" | "bank";
 
-/** Ghana mobile money networks as OGateway's account query names them */
+/** Where Fincra names mobile money wallets (Ghana; Kenya and the CFA countries as it adds them) */
+const FINCRA_MOMO_NAMES = new Set(["GHS", "KES", "XAF", "XOF", "UGX", "ZMW", "RWF", "TZS"]);
+/** Our Ghana network codes as people may send them */
 const GH_NETWORK: Array<[RegExp, string]> = [[/mtn/i, "MTN"], [/vod|telecel/i, "VOD"], [/airtel|tigo|^atm$/i, "ATM"]];
 
 /**
@@ -32,7 +34,7 @@ const cleanName = (name: unknown) => String(name ?? "").replace(/\s+/g, " ").tri
 /**
  * The name on a mobile money wallet (or bank account) when it's typed:
  * first from accounts paid or paid from successfully before, then from
- * OGateway's account lookup where it offers one (Ghana mobile money). The
+ * Fincra's account lookup where it offers one (mobile money). The
  * app fills the name in and lets the user change it.
  */
 class AccountNamesService {
@@ -47,17 +49,19 @@ class AccountNamesService {
             .limit(1);
         if (known) return { accountName: known.accountName, source: "history" };
 
-        // OGateway names Ghana mobile money wallets (its account query; it lists GHS and NGN)
-        if (kind === "momo" && currency === "GHS" && input.network) {
-            const code = GH_NETWORK.find(([pattern]) => pattern.test(input.network!))?.[1];
-            if (!code) return null;
+        // Fincra names mobile money wallets (OGateway, which did Ghana, has stopped trading)
+        if (kind === "momo" && FINCRA_MOMO_NAMES.has(currency) && input.network) {
             try {
-                const result = await ogatewayService.accountName({ currency, accountCode: code, accountNumber });
+                const country = (input.country || CURRENCY_COUNTRY[currency] || "").toUpperCase();
+                const mobileMoneyCode = currency === "GHS"
+                    ? await fincraService.ghsMobileMoneyCode(GH_NETWORK.find(([pattern]) => pattern.test(input.network!))?.[1] ?? input.network)
+                    : await fincraService.mobileMoneyCode(country, currency, input.network);
+                const result = await fincraService.resolveAccount({ currency, accountNumber, mobileMoneyCode });
                 const name = cleanName(result?.accountName);
                 if (name) return { accountName: name, source: "provider" };
             } catch (error: any) {
-                // Not found, rate-limited or not set up: the user types the name
-                logger.info("Account name lookup: none from OGateway", { currency, status: error?.status, error: error?.message });
+                // Not found or not offered there: the user types the name
+                logger.info("Account name lookup: none from Fincra", { currency, status: error?.status, error: error?.message });
             }
         }
         return null;

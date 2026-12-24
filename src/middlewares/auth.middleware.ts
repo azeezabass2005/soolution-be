@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from "express";
+import { withUserRates } from "../common/user-rates";
 import TokenBuilder from "../utils/token.utils";
 import { TokenType } from "../utils/interface";
 import UserService from "../services/user.service";
@@ -83,7 +84,8 @@ class AuthMiddleware {
                 return;
             }
 
-            next();
+            // Prices worked out for this request use the customer's own rate changes, if an admin set any
+            withUserRates(res.locals.user?.rateAdjustments, () => next());
             return;
         } catch (error) {
             console.error("Authorization error:", error);

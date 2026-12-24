@@ -1,4 +1,5 @@
 import receiptService from "./receipt.service";
+import { withUserRates, type RateAdjustment } from "../common/user-rates";
 import featuresService from "./features.service";
 import crypto from "crypto";
 import currencyAccessService from "./currency-access.service";
@@ -413,6 +414,12 @@ class PaymentLinkService {
 
     /** The payer submits their details; starts the collection under the owner's account */
     async pay(slug: string, body: unknown) {
+        const { owner } = await this.findPayable(slug);
+        // Priced at the link owner's rate, including any rate change an admin set for them
+        return withUserRates(owner.rateAdjustments as RateAdjustment[] | undefined, () => this.payAsOwner(slug, body));
+    }
+
+    private async payAsOwner(slug: string, body: unknown) {
         const { link, owner } = await this.findPayable(slug);
         const { pause } = await platformSettingsService.getOperations();
         if (pause.payments) throw pausedError(pause.message);

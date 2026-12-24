@@ -1,4 +1,5 @@
 import { and, desc, eq, sql } from "drizzle-orm";
+import { adjustUserRate } from "../common/user-rates";
 import { accountNameRequests, ghanaAccountRequests, receiveAccounts, users } from "../db/schema";
 import { INDUSTRIES } from "../common/kyc.constants";
 import { exec, isUuid } from "../repositories/utils";
@@ -130,9 +131,11 @@ class GhanaAccountService {
     /** The naira one payment of `ghs` cedis brings in, at today's settings */
     async price(ghs: number) {
         const { ghanaAccount } = await platformSettingsService.getOperations();
-        const grossNgn = r2(ghs * ghanaAccount.rate);
+        // The account owner's own rate change, when the credit is worked out for them
+        const rate = adjustUserRate(ghanaAccount.rate, "receive", "GHS");
+        const grossNgn = r2(ghs * rate);
         const feeNgn = applyFeeRule(ghanaAccount.fee, grossNgn);
-        return { rate: ghanaAccount.rate, grossNgn, feeNgn, netNgn: r2(grossNgn - feeNgn), fee: ghanaAccount.fee };
+        return { rate, grossNgn, feeNgn, netNgn: r2(grossNgn - feeNgn), fee: ghanaAccount.fee };
     }
 
     /** For the customer's page */

@@ -63,6 +63,28 @@ describe("KES through Spotflow's checkout, at the admin's own rate", () => {
         await expect(providerRateService.price("receive", "KES", 1000, null, "spotflow")).rejects.toThrow(/isn't set/);
     });
 
+    it("prices a customer at their own rate when an admin moved it, and everyone else at the standard rate", async () => {
+        const { withUserRates } = await import("../src/common/user-rates");
+        // +10% on KES receives for this customer: ₦12.10 a shilling instead of ₦11
+        const better = await withUserRates([{ direction: "receive", market: "KES", percent: 10 }], () => providerRateService.price("receive", "KES", 1000, null, "spotflow"));
+        expect(better).toMatchObject({ userRate: 12.1, subtotalNgn: 12_100, feeAmount: 121, totalNgn: 11_979 });
+        // A send change doesn't touch receives; nothing set is the standard rate
+        expect((await withUserRates([{ direction: "send", market: "*", percent: 10 }], () => providerRateService.price("receive", "KES", 1000, null, "spotflow"))).userRate).toBe(11);
+        expect((await providerRateService.price("receive", "KES", 1000, null, "spotflow")).userRate).toBe(11);
+    });
+
+    it("a payment link is priced at its owner's rate", async () => {
+        const { default: userRepository } = await import("../src/repositories/user.repository");
+        const owner = await createUser();
+        await userRepository.update(owner.id, { rateAdjustments: [{ direction: "both", market: "*", percent: -5 }] } as any);
+        const link: any = await paymentLinkService.create(owner.id, { currency: "KES", amount: 1000 } as any);
+        opens();
+        const payment: any = await paymentLinkService.pay(link.slug, { method: "checkout", momoName: "Wanjiku Payer", momoNumber: "0712345678" } as any);
+        const stored: any = await transactionRepository.findByReference(payment.reference);
+        // ₦11 less 5% = ₦10.45 a shilling
+        expect(Number(stored.lockedRate)).toBeCloseTo(10.45, 6);
+    });
+
     it("a top-up opens Spotflow's page and credits the wallet once Spotflow confirms the full amount", async () => {
         const user = await createUser();
         const init = opens();

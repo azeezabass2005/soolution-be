@@ -221,6 +221,29 @@ class AnalyticsService {
         };
     }
 
+    /** How people who signed up between two dates (Lagos time) heard about us, and why they opened the account */
+    async sources(from?: string, to?: string) {
+        const day = /^\d{4}-\d{2}-\d{2}$/;
+        if ((from && !day.test(from)) || (to && !day.test(to))) throw new RangeError("Pick dates like 2026-12-01");
+        const end = to || from;
+        if (from && end && end < from) throw new RangeError("The end date must be on or after the start date");
+        const within = from && end
+            ? sql`and (created_at at time zone ${TZ})::date >= ${from}::date and (created_at at time zone ${TZ})::date <= ${end}::date`
+            : sql``;
+        const by = async (expr: ReturnType<typeof sql>) => (await rows(sql`
+            select ${expr} as label, count(*) as count from users where role <> ${ADMIN} ${within} group by 1 order by count(*) desc
+        `)).map((r) => ({ label: String(r.label ?? "Unknown"), count: n(r.count) }));
+        const [hearAboutUs, purpose] = await Promise.all([
+            by(sql`coalesce(nullif(hear_about_us, ''), 'Unknown')`),
+            by(sql`coalesce(nullif(purpose, ''), 'Unknown')`),
+        ]);
+        const withShare = (list: { label: string; count: number }[]) => {
+            const total = list.reduce((sum, r) => sum + r.count, 0);
+            return list.map((r) => ({ ...r, share: pct(r.count, total) }));
+        };
+        return { from: from ?? null, to: end ?? null, hearAboutUs: withShare(hearAboutUs), purpose: withShare(purpose) };
+    }
+
     /** Sign-ups by country, Nigerian state, age band, gender (from the ID record, when known), how they heard about us and why they opened the account */
     async signups() {
         const by = async (expr: ReturnType<typeof sql>) => (await rows(sql`

@@ -1,4 +1,5 @@
 import fincraService from "./fincra.service";
+import { adjustUserRate } from "../common/user-rates";
 import ogatewayService from "./ogateway.service";
 import platformSettingsService, { type RateDirection } from "./platform-settings.service";
 import { NO_LIMITS, applyFeeRule, applyRateRule, limitProblem, rulesForAmount, type TxLimits } from "../common/pricing";
@@ -72,14 +73,15 @@ class ProviderRateService {
     private async manualPrice(direction: RateDirection, cur: string, amount: number, country?: string | null): Promise<FincraPrice> {
         const set = (await platformSettingsService.getOperations()).spotflowRates?.[cur]?.[direction];
         if (!set || !(set.rate > 0)) throw new ManualRateMissingError(`Spotflow's ${cur} ${direction} rate isn't set`);
-        const subtotalNgn = round2(amount * set.rate);
+        const userRate = adjustUserRate(set.rate, direction, cur, country);
+        const subtotalNgn = round2(amount * userRate);
         const fee = round2(Math.min(applyFeeRule(set.fee, subtotalNgn), subtotalNgn));
         return {
             direction, currency: cur, amount,
-            providerRate: set.rate, userRate: set.rate,
+            providerRate: set.rate, userRate,
             subtotalNgn, providerFee: 0, platformFee: fee, feeAmount: fee,
             // Shown in the currency moved (KES), as the other routes show it; the naira charged is feeAmount
-            feeInFeeCurrency: round2(fee / set.rate), feeCurrency: cur,
+            feeInFeeCurrency: round2(fee / userRate), feeCurrency: cur,
             feePercent: subtotalNgn > 0 ? Math.round((fee / subtotalNgn) * 100 * 10_000) / 10_000 : 0,
             totalNgn: direction === "send" ? round2(subtotalNgn + fee) : round2(subtotalNgn - fee),
             limits: (await this.rules(direction, cur, country, "spotflow"))?.limits ?? { ...NO_LIMITS },
@@ -92,7 +94,7 @@ class ProviderRateService {
         const providerRate = await this.providerRate(provider, direction, cur);
         // The admin's band for this amount, if there is one (its fees, and its buffer when set)
         const rules = rulesForAmount(await this.rules(direction, cur, country, provider), amount);
-        const userRate = applyRateRule(rules?.rate, providerRate, direction);
+        const userRate = adjustUserRate(applyRateRule(rules?.rate, providerRate, direction), direction, cur, country);
         const fees = pairFees(rules, amount, userRate);
         return {
             direction,

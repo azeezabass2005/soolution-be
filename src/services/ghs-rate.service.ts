@@ -1,4 +1,5 @@
 import fincraService from "./fincra.service";
+import { adjustUserRate } from "../common/user-rates";
 import platformSettingsService, { type RateDirection } from "./platform-settings.service";
 import { NO_LIMITS, applyRateRule, limitProblem, priceFees, rulesForAmount, type FxPricing, type TxLimits } from "../common/pricing";
 
@@ -102,7 +103,7 @@ class GhsRateService {
         const pairRules = await platformSettingsService.pairPricing(direction, ghsPair(direction), null, "fincra");
         // The band for this amount (in GHS: for naira in, roughly what it buys at the pair's own rate)
         const rules = rulesForAmount(pairRules, source === "GHS" ? amount : amount / baseRate);
-        const userRate = applyRateRule(rules?.rate, providerRate, direction);
+        const userRate = adjustUserRate(applyRateRule(rules?.rate, providerRate, direction), direction, "GHS");
         // The GHS side of the conversion: what's paid in (receive) or what the NGN buys (send)
         const ghsAmount = source === "GHS" ? amount : round2(amount / userRate);
         const fees = source === "GHS" ? pairFees(rules, ghsAmount, userRate) : pairFees(rules, amount / userRate, userRate);

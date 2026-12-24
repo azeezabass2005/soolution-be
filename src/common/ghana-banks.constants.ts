@@ -6,6 +6,7 @@
 export const GHANA_BANKS: string[] = [
     "Absa Bank Ghana",
     "Access Bank Ghana",
+    "Affinity Bank (Savings & Loans)",
     "Agricultural Development Bank",
     "ARB Apex Bank",
     "Bank of Africa Ghana",

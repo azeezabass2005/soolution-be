@@ -10,7 +10,7 @@ vi.mock("../src/utils/notification.utils", () => ({
     },
 }));
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { resetTestDatabase, startTestDatabase, stopTestDatabase } from "./helpers/db";
 import { bootstrapLedger, createUser } from "./helpers/fixtures";
 import analyticsService from "../src/services/analytics.service";
@@ -86,6 +86,19 @@ describe("Stats & Analytics", () => {
         expect(s.hearAboutUs.map((r) => r.label).sort()).toEqual(["Unknown", "instagram", "reddit"]);
         expect(s.purpose.find((r) => r.label === "business")).toMatchObject({ count: 2, share: 50 });
         expect(s.purpose.find((r) => r.label === "travel")).toBeUndefined();
+    });
+
+    it("counts how people heard about us between the dates picked", async () => {
+        const old = await createUser({ hearAboutUs: "reddit" } as any);
+        await exec().execute(sql`update users set created_at = '2026-01-10T12:00:00Z' where id = ${old.id}`);
+        await createUser({ hearAboutUs: "ai" } as any);
+        const today = new Date(Date.now() + 3_600_000).toISOString().slice(0, 10);
+        const recent = await analyticsService.sources(today, today);
+        expect(recent.hearAboutUs).toEqual([{ label: "ai", count: 1, share: 100 }]);
+        const january = await analyticsService.sources("2026-01-01", "2026-01-31");
+        expect(january.hearAboutUs).toEqual([{ label: "reddit", count: 1, share: 100 }]);
+        expect((await analyticsService.sources()).hearAboutUs).toHaveLength(2);
+        await expect(analyticsService.sources("2026-02-01", "2026-01-01")).rejects.toThrow(RangeError);
     });
 
     it("reports any dates picked: totals, the same stretch before, day by day", async () => {

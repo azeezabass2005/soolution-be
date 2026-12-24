@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "rate_adjustments" jsonb DEFAULT '[]'::jsonb NOT NULL;
