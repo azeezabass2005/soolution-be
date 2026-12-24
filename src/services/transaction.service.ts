@@ -3195,11 +3195,11 @@ class TransactionService {
             logger.error("CRITICAL: Spotflow checkout paid a different amount; not credited, reconcile manually", { reference: transaction.reference, expected: transaction.amount, paid, currency });
             await transactionDetailRepository.update(detail.id, { providerStatus: 'amount_mismatch', providerPayload: payload });
             Promise.resolve().then(() => this.notificationService.notifyAdmins(config.ADMIN_EMAILS, {
-                title: 'Spotflow payment of the wrong amount',
+                title: currency !== String(transaction.fromCurrency).toUpperCase() ? 'Spotflow payment in the wrong currency' : 'Spotflow payment of the wrong amount',
                 type: 'reconciliation.alert',
                 permission: 'technical',
                 actionUrl: `${config.FRONTEND_URL}/dashboard/admin/reconciliation`,
-                message: `Transaction ${transaction.reference} expected ${transaction.fromCurrency} ${transaction.amount} but Spotflow reports ${currency} ${paid}. Nothing was credited; please reconcile it by hand.`,
+                message: `Transaction ${transaction.reference} expected ${transaction.fromCurrency} ${transaction.amount} but Spotflow reports ${currency} ${paid}${payment.channel ? ` (paid by ${String(payment.channel).replace(/_/g, ' ')}${payment.region ? ` in ${payment.region}` : ''})` : ''}. Nothing was credited; please reconcile it by hand. You'll get this alert once.`,
             } as any, config.ADMIN_PHONE_NUMBERS)).catch(() => undefined);
             return { outcome: 'ignored', note: 'amount mismatch' };
         }

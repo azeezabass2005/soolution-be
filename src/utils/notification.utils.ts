@@ -18,6 +18,10 @@ interface NotificationConfig {
  * Unified notification service that sends both email and WhatsApp messages
  * Centralizes notification logic for easier management
  */
+/** Admin alerts sent in the last day, by type, title and message */
+const RECENT_ADMIN_ALERTS = new Map<string, number>();
+const ADMIN_ALERT_REPEAT_MS = 24 * 60 * 60 * 1000;
+
 class NotificationService {
     public emailService: EmailService;
     private whatsappService: WhatsAppService;
@@ -157,6 +161,19 @@ class NotificationService {
             caption?: string;
         }>
     ): Promise<void> {
+        // The same alert (same type, title and message) goes out once a day at most, so nothing that
+        // re-checks on a timer can flood the team's inboxes, notifications and the mail quota
+        if (!attachments?.length) {
+            const key = `${config.type ?? ""}|${config.title}|${config.message}`;
+            const now = Date.now();
+            for (const [k, at] of RECENT_ADMIN_ALERTS) if (now - at > ADMIN_ALERT_REPEAT_MS) RECENT_ADMIN_ALERTS.delete(k);
+            if (RECENT_ADMIN_ALERTS.has(key)) {
+                console.log("Admin alert already sent today; not repeated:", config.title);
+                return;
+            }
+            RECENT_ADMIN_ALERTS.set(key, now);
+        }
+
         // In-app too, for every admin whose role covers it (config.permission; transactions by default)
         await inboxService.toTeam((config.permission as Permission | undefined) ?? "transactions", {
             type: String(config.type ?? "admin.notice"),
