@@ -293,9 +293,17 @@ class YellowCardTransactionController extends BaseController {
      * Poll YellowCard for the current payment status and sync it to our local transaction.
      * This is used when webhooks aren't available (e.g. localhost development).
      */
+    /** Only the transaction's owner can check it (anyone else gets "not found") */
+    private async assertOwn(transactionId: string, res: Response) {
+        const view: any = await this.transactionService.findView(transactionId);
+        const owner = typeof view?.user === "string" ? view.user : view?.user?.id;
+        if (!view || owner !== res.locals.user?.id) throw errorResponseMessage.resourceNotFound("Transaction");
+    }
+
     private async pollAndSyncStatus(req: Request, res: Response, next: NextFunction) {
         try {
             const { transactionId } = req.params;
+            await this.assertOwn(transactionId, res);
             const result = await this.transactionService.pollYellowCardStatus(transactionId);
             return this.sendSuccess(res, result);
         } catch (error: any) {
@@ -327,6 +335,7 @@ class YellowCardTransactionController extends BaseController {
     private async pollCollectionStatus(req: Request, res: Response, next: NextFunction) {
         try {
             const { transactionId } = req.params;
+            await this.assertOwn(transactionId, res);
             const result = await this.transactionService.pollYellowCardCollectionStatus(transactionId);
             return this.sendSuccess(res, result);
         } catch (error: any) {

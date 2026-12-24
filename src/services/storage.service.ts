@@ -5,6 +5,13 @@ import { UploadResult } from '../types/file.types';
 import axios from 'axios';
 import https from 'https';
 
+/** Photo types that are safe to show in the browser (no script inside) */
+const INLINE_SAFE_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif', 'image/heic', 'image/heif']);
+/** Other types we store as they are, always as a download */
+const SAFE_DOWNLOAD_TYPES = new Set(['application/pdf']);
+/** A file name that can't break out of the Content-Disposition header */
+const cleanFileName = (name: string) => String(name || 'file').replace(/[\r\n"\\]/g, '').replace(/[^\x20-\x7E]/g, '_').slice(0, 150) || 'file';
+
 export class StorageService {
     private s3Client = R2Config.getInstance();
     private bucketName: string;
@@ -27,20 +34,23 @@ export class StorageService {
             try {
                 // R2 doesn't support ACL parameter - public access is configured at bucket level
                 // For images, use 'inline' instead of 'attachment' so they display in browser
-                const isImage = mimeType.startsWith('image/');
-                const contentDisposition = isImage 
-                    ? `inline; filename="${originalName}"`
-                    : `attachment; filename="${originalName}"`;
+                // Only plain photo types open in the browser. Anything that can carry script (SVG, HTML,
+                // XML…), or claims a type we don't expect, is stored as a download of unknown type
+                const type = String(mimeType || '').toLowerCase().split(';')[0].trim();
+                const inline = INLINE_SAFE_TYPES.has(type);
+                const storedType = inline || SAFE_DOWNLOAD_TYPES.has(type) ? type : 'application/octet-stream';
+                const safeName = cleanFileName(originalName);
+                const contentDisposition = `${inline ? 'inline' : 'attachment'}; filename="${safeName}"`;
 
                 const command = new PutObjectCommand({
                     Bucket: this.bucketName,
                     Key: key,
                     Body: buffer,
-                    ContentType: mimeType,
+                    ContentType: storedType,
                     ContentDisposition: contentDisposition,
                     // Note: R2 doesn't support ACL - public access must be configured at bucket level
                     Metadata: {
-                        originalName: originalName,
+                        originalName: safeName,
                         uploadedAt: new Date().toISOString(),
                     },
                 });

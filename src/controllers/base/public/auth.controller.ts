@@ -87,8 +87,16 @@ class AuthController extends BaseController {
      * @protected
      */
     protected setupRoutes(): void {
-        // Registration route
-        this.router.post("/register", registerValidate, this.register.bind(this));
+        // Registration route: limited per address, so a script can't create accounts or send
+        // verification emails without end (each sign-up emails a code)
+        const registerLimiter = rateLimit({
+            windowMs: 60 * 60 * 1000,
+            max: 20,
+            standardHeaders: true,
+            legacyHeaders: false,
+            message: { message: "Too many sign-ups from here. Please try again in an hour." },
+        });
+        this.router.post("/register", registerLimiter, registerValidate, this.register.bind(this));
 
         // Complete Registration route
         this.router.patch("/complete-registration", postRegisterValidate, this.completeRegistration.bind(this))

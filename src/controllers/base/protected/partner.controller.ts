@@ -1,4 +1,5 @@
 import BaseController from "../base-controller";
+import RoleMiddleware from "../../../middlewares/role.middleware";
 import PartnerService from "../../../services/partner.service";
 import {Request, Response, NextFunction} from "express";
 import errorResponseMessage from "../../../common/messages/error-response-message";
@@ -27,9 +28,11 @@ class PartnerController extends BaseController {
      */
     protected setupRoutes(): void {
         this.router.get("/", this.getPartners.bind(this));
-        this.router.post("/", MulterMiddleware.single('profileImage'), MulterMiddleware.handleError, validateCreatePartner, this.createPartner.bind(this));
-        this.router.patch("/:id", MulterMiddleware.single('profileImage'), MulterMiddleware.handleError, validateUpdatePartner, this.updatePartner.bind(this));
-        this.router.patch("/update-status/:id", this.updatePartner.bind(this));
+        // Adding and changing partners is marketplace administration: staff with that permission only
+        // (checked before the upload is read, so customers can't push files here either)
+        this.router.post("/", RoleMiddleware.can("marketplace"), MulterMiddleware.single('profileImage'), MulterMiddleware.handleError, validateCreatePartner, this.createPartner.bind(this));
+        this.router.patch("/:id", RoleMiddleware.can("marketplace"), MulterMiddleware.single('profileImage'), MulterMiddleware.handleError, validateUpdatePartner, this.updatePartner.bind(this));
+        this.router.patch("/update-status/:id", RoleMiddleware.can("marketplace"), this.updatePartner.bind(this));
     }
 
     /**
