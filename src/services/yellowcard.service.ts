@@ -123,6 +123,33 @@ export interface KycPerson {
 /** Env values pasted into a dashboard often keep their quotes or a stray space */
 const clean = (value?: string): string => (value || "").trim().replace(/^["']|["']$/g, "").trim();
 
+/** Longest address we send to Yellow Card: it rejects longer ones and doesn't say its limit (104 has been accepted) */
+export const YC_ADDRESS_MAX = 100;
+
+/**
+ * An address short enough for Yellow Card: repeated parts (the same state
+ * twice), the LGA and the country code go first, then whole parts from the
+ * end, never cutting a word unless the street alone is too long.
+ */
+export function shortAddress(address?: string | null, max = YC_ADDRESS_MAX): string {
+    const clean = String(address ?? "").replace(/\s+/g, " ").trim();
+    if (clean.length <= max) return clean;
+    let parts = clean.split(",").map((p) => p.trim()).filter(Boolean);
+    // The same part twice (e.g. "Lagos" as city and state)
+    parts = parts.filter((p, i) => parts.findIndex((q) => q.toLowerCase() === p.toLowerCase()) === i);
+    const join = () => parts.join(", ");
+    // Then the LGA and a bare country code
+    for (const drop of [(p: string) => /\bLGA$/i.test(p), (p: string) => /^[A-Z]{2}$/.test(p)]) {
+        if (join().length <= max) break;
+        const at = parts.findIndex(drop);
+        if (at > 0) parts.splice(at, 1);
+    }
+    // Then middle parts, keeping the street (first) and the state (last)
+    while (join().length > max && parts.length > 2) parts.splice(parts.length - 2, 1);
+    const out = join();
+    return out.length <= max ? out : out.slice(0, max).replace(/[\s,]+\S*$/, "").trim() || out.slice(0, max);
+}
+
 class YellowCardService {
 
     private client: AxiosInstance;
@@ -168,7 +195,8 @@ class YellowCardService {
             name: person.name,
             country: person.country,
             phone: person.phone,
-            address: person.address || 'N/A',
+            // Yellow Card refuses long addresses ("address is too long"); a short form still identifies them
+            address: shortAddress(person.address) || 'N/A',
             dob,
             email: person.email,
             idNumber: person.idNumber || '0000',
