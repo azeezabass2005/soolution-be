@@ -1,4 +1,13 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+// No real emails or WhatsApp messages from these tests (they'd wait on the network)
+vi.mock("../src/utils/notification.utils", () => ({
+    default: class {
+        sendNotification = vi.fn(async () => undefined);
+        notifyAdmins = vi.fn(async () => undefined);
+        emailService = { sendNotificationEmail: vi.fn(async () => undefined) };
+    },
+}));
 import { readFileSync } from "node:fs";
 import { ROLE_MAP } from "../src/common/constant";
 import { sql } from "drizzle-orm";
