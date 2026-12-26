@@ -3,6 +3,7 @@ import logger from '../utils/logger.utils';
 import reconciliationService from '../services/reconciliation.service';
 import { runStaleTransactionSweep } from './sweeper.job';
 import { runExpiredRecordCleanup } from './cleanup.job';
+import marketingService from '../services/marketing.service';
 
 const ONE_MINUTE = 60_000;
 const ONE_HOUR = 60 * ONE_MINUTE;
@@ -59,6 +60,9 @@ export function registerJobs(): void {
 
     // Expired idempotency keys, FX quotes and limit locks (Postgres has no TTL index) — hourly.
     timers.push(setInterval(safe('expired-record-cleanup', runExpiredRecordCleanup), ONE_HOUR));
+
+    // Scheduled campaigns that are due, and the sign-up sequence's follow-ups — every 5 minutes.
+    timers.push(setInterval(safe('marketing', async () => { await marketingService.sendDue(); await marketingService.runSequence(); }), 5 * ONE_MINUTE));
 
     logger.info('Background jobs scheduled', {
         sweepIntervalMs: 5 * ONE_MINUTE,

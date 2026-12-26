@@ -19,6 +19,19 @@ class AdminAnalyticsController extends BaseController {
         this.router.get("/range", RoleMiddleware.can("analytics"), this.range.bind(this));
         // How sign-ups heard about us and why they joined, optionally between dates: ?from=…&to=…
         this.router.get("/sources", RoleMiddleware.can("analytics"), this.sources.bind(this));
+        // When transactions happen (weekday × hour, day of month, month), optionally between dates
+        this.router.get("/timing", RoleMiddleware.can("analytics"), this.timing.bind(this));
+    }
+
+    private async timing(req: Request, res: Response, next: NextFunction) {
+        try {
+            const from = req.query.from ? String(req.query.from) : undefined;
+            const to = req.query.to ? String(req.query.to) : undefined;
+            this.sendSuccess(res, await analyticsService.timing(from, to));
+        } catch (error) {
+            if (error instanceof RangeError) return next(errorResponseMessage.createError(400, error.message, ErrorSeverity.LOW));
+            next(error);
+        }
     }
 
     private async sources(req: Request, res: Response, next: NextFunction) {

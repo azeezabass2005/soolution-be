@@ -62,7 +62,7 @@ const ZPostRegister = z.object({
     hearAboutUs: z.enum(HEAR_ABOUT_US_OPTIONS, {
         errorMap: () => ({message: "Please select a valid option for how you heard about us"})
     }),
-    hearAboutUsOther: z.string().trim().max(200, "Please keep this under 200 characters").optional(),
+    hearAboutUsOther: z.string().trim().max(30, "Please keep this to 30 characters").optional(),
     countryOfOrigin: z.string().trim().min(2).max(56).optional(),
     typeOfBusiness: z.enum(['creators', 'retail-sales', 'software', 'services', 'entertainment', 'media', 'payments', 'others']).optional(),
     monthlyVolume: z.string().trim().max(60).optional(),

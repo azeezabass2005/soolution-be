@@ -185,6 +185,31 @@ export const adminActivity = pgTable(
 );
 
 /**
+ * What a customer did or tried in the app (a send, a receive, a withdrawal, a
+ * quote, an account check…), with the outcome and, when refused, the reason
+ * they were shown. Kept 90 days; admins see it on the user's profile.
+ */
+export const userActivity = pgTable(
+    "user_activity",
+    {
+        id: id(),
+        userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+        method: text("method").notNull(),
+        path: text("path").notNull(),
+        /** What it was, in words, when we know the route */
+        action: text("action"),
+        status: integer("status").notNull(),
+        /** The message the user got back when it was refused or failed */
+        message: text("message"),
+        /** Amounts, currencies, country, method… (account numbers masked, secrets never) */
+        details: jsonb("details"),
+        platform: text("platform"),
+        createdAt: timestamptz("created_at").notNull().defaultNow(),
+    },
+    (t) => [index("user_activity_user_idx").on(t.userId, t.createdAt), index("user_activity_created_idx").on(t.createdAt)]
+);
+
+/**
  * Warnings and errors from the backend, kept 90 days (the console logs are
  * lost on every restart). Searchable by super admins under Technical → Events.
  * `context` is the log's details with secrets and ID numbers removed.

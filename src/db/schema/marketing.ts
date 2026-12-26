@@ -1,4 +1,5 @@
-import { index, integer, jsonb, pgTable, text, uuid } from "drizzle-orm/pg-core";
+import { boolean, index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import { id, timestamps, timestamptz } from "../columns";
 import { users } from "./users";
 
@@ -17,9 +18,55 @@ export const marketingCampaigns = pgTable(
         sentBy: uuid("sent_by").references(() => users.id, { onDelete: "set null" }),
         recipients: integer("recipients").notNull().default(0),
         emailed: integer("emailed").notNull().default(0),
+        /** sent, scheduled (goes out at scheduledFor), sending, cancelled */
+        status: text("status").$type<"sent" | "scheduled" | "sending" | "cancelled">().notNull().default("sent"),
+        scheduledFor: timestamptz("scheduled_for"),
+        sentAt: timestamptz("sent_at"),
         ...timestamps(),
     },
-    (t) => [index("marketing_campaigns_created_idx").on(t.createdAt)]
+    (t) => [index("marketing_campaigns_created_idx").on(t.createdAt), index("marketing_campaigns_due_idx").on(t.status, t.scheduledFor)]
+);
+
+/**
+ * A follow-up email in the sign-up sequence: sent to each customer
+ * `delayDays` after they sign up (after the welcome email), optionally only
+ * while they're still in a group (e.g. not verified yet). Customers who
+ * signed up before a step existed don't get it backdated.
+ */
+export const marketingSequenceSteps = pgTable(
+    "marketing_sequence_steps",
+    {
+        id: id(),
+        title: text("title").notNull(),
+        body: text("body").notNull(),
+        link: text("link"),
+        delayDays: integer("delay_days").notNull(),
+        /** Only while they're in this group (a segment key); null for everyone */
+        onlyIf: text("only_if"),
+        channels: jsonb("channels").$type<Array<"email" | "inapp">>().notNull(),
+        active: boolean("active").notNull().default(true),
+        createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+        ...timestamps(),
+    },
+    (t) => [index("marketing_sequence_steps_active_idx").on(t.active)]
+);
+
+/** Every marketing message a customer got (a campaign or a sequence step), so no one gets a step twice and the team can see who hears from us */
+export const marketingSends = pgTable(
+    "marketing_sends",
+    {
+        id: id(),
+        userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+        campaignId: uuid("campaign_id").references(() => marketingCampaigns.id, { onDelete: "set null" }),
+        stepId: uuid("step_id").references(() => marketingSequenceSteps.id, { onDelete: "set null" }),
+        /** Whether an email went (false: in the app only, or opted out of email) */
+        emailed: boolean("emailed").notNull().default(false),
+        createdAt: timestamptz("created_at").notNull().defaultNow(),
+    },
+    (t) => [
+        index("marketing_sends_user_idx").on(t.userId, t.createdAt),
+        uniqueIndex("marketing_sends_step_user_key").on(t.stepId, t.userId).where(sql`${t.stepId} is not null`),
+    ]
 );
 
 /** One contact a staff member made with a customer (a call, a WhatsApp, an email), its outcome and any follow-up */

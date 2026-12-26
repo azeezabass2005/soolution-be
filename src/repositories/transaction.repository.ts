@@ -99,6 +99,39 @@ function fundingStatuses(status?: string): WalletTransactionStatus[] | undefined
     return (map[status] ?? []) as WalletTransactionStatus[];
 }
 
+/** A wallet's balance either side of one movement a transaction made (a debit, a credit or a refund) */
+export type WalletBalanceMove = { currency: string; type: string; amount: number; before: number; after: number; at: Date };
+
+/**
+ * The wallet movements of each transaction, oldest first: a send's debit (and
+ * any refund), a receive's credit, an exchange's two sides.
+ */
+async function walletBalancesFor(transactionIds: string[]): Promise<Map<string, WalletBalanceMove[]>> {
+    const out = new Map<string, WalletBalanceMove[]>();
+    if (!transactionIds.length) return out;
+    const rows = await exec()
+        .select({
+            transactionId: walletTransactions.transactionId,
+            type: walletTransactions.type,
+            amount: walletTransactions.amount,
+            before: walletTransactions.balanceBefore,
+            after: walletTransactions.balanceAfter,
+            currency: sql<string>`coalesce(${walletTransactions.currency}, ${wallets.currency})`,
+            at: walletTransactions.createdAt,
+        })
+        .from(walletTransactions)
+        .innerJoin(wallets, eq(wallets.id, walletTransactions.wallet))
+        .where(and(inArray(walletTransactions.transactionId, transactionIds), ne(walletTransactions.status, "failed")))
+        .orderBy(walletTransactions.createdAt);
+    for (const r of rows) {
+        if (!r.transactionId) continue;
+        const list = out.get(r.transactionId) ?? [];
+        list.push({ currency: r.currency || "NGN", type: r.type, amount: toNumber(r.amount as any), before: toNumber(r.before as any), after: toNumber(r.after as any), at: r.at });
+        out.set(r.transactionId, list);
+    }
+    return out;
+}
+
 /** One row of the history page: a transaction, or a wallet funding shaped like one */
 export type HistoryRow = TransactionView | (Record<string, unknown> & { isFunding: true });
 
@@ -113,7 +146,8 @@ function fundingAsRow(row: WalletTransaction): HistoryRow {
         amount: toNumber(row.amount as any),
         detailType: "funding",
         details: stripNulls({ type: "funding", description: row.description ?? null, // The whole fee the person paid; older deposits only stored our share, so they show none
-            fee: (row as any).customerFee != null ? toNumber((row as any).customerFee) : null, balanceAfter: toNumber(row.balanceAfter as any) }),
+            fee: (row as any).customerFee != null ? toNumber((row as any).customerFee) : null,
+            balanceBefore: toNumber(row.balanceBefore as any), balanceAfter: toNumber(row.balanceAfter as any) }),
         status,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
@@ -139,6 +173,7 @@ function withdrawalAsRow(row: WalletTransaction): HistoryRow {
             bankName: row.recipientBankName ?? null,
             fee: (row as any).fee != null ? toNumber((row as any).fee) : null,
             failureReason: row.failureReason ?? null,
+            balanceBefore: toNumber(row.balanceBefore as any),
             balanceAfter: toNumber(row.balanceAfter as any),
         }),
         status,
@@ -537,7 +572,11 @@ class TransactionRepository {
             transactionIds.length ? exec().select().from(transactions).where(inArray(transactions.id, transactionIds)) : Promise.resolve([]),
             fundingIds.length ? exec().select().from(walletTransactions).where(inArray(walletTransactions.id, fundingIds)) : Promise.resolve([]),
         ]);
-        const views = new Map((await this.toViews(transactionRows.map(toTransaction))).map((v) => [v.id, v as HistoryRow]));
+        const balances = await walletBalancesFor(transactionIds);
+        const views = new Map((await this.toViews(transactionRows.map(toTransaction))).map((v) => [
+            v.id,
+            (balances.has(v.id) ? { ...v, walletBalances: balances.get(v.id) } : v) as HistoryRow,
+        ]));
         // Everyone's list: say whose deposit each one is
         const fundingOwners = !filter.user && fundingRows.length
             ? new Map((await exec().select().from(users).where(inArray(users.id, [...new Set(fundingRows.map((r) => r.user))]))).map((row) => [row.id, toPublicUser(toUser(row))]))

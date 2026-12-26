@@ -1,4 +1,5 @@
 import ledgerService from "../../../services/ledger.service";
+import userActivityService from "../../../services/user-activity.service";
 import { cleanAdjustments, type RateAdjustment } from "../../../common/user-rates";
 import inboxService from "../../../services/inbox.service";
 import adminActionCodesService, { type AdminAction } from "../../../services/admin-action-codes.service";
@@ -75,6 +76,14 @@ class UserController extends BaseController {
         this.router.patch("/:id", RoleMiddleware.can("users.account_controls"), userUpdateValidate,  this.updateUser.bind(this));
         // One user's money, wallets, activity and possible repeat sign-ups
         this.router.get("/:id/overview", RoleMiddleware.can("users.directory"), this.getOverview.bind(this));
+        // What the customer did and tried (refused sends, failed checks, sign-ins…), newest first
+        this.router.get("/:id/activity", RoleMiddleware.can("users.directory"), async (req: Request, res: Response, next: NextFunction) => {
+            try {
+                this.sendSuccess(res, await userActivityService.timeline(String(req.params.id), Number(req.query.limit) || 200));
+            } catch (error) {
+                next(error);
+            }
+        });
         // The payment links a user has made (admins)
         this.router.get("/:id/payment-links", RoleMiddleware.can("users.payment_links"), async (req: Request, res: Response, next: NextFunction) => {
             try {

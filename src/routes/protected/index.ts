@@ -3,6 +3,7 @@ import authMiddleware from "../../middlewares/auth.middleware";
 import { moneyGuard } from "../../middlewares/operations.middleware";
 import { featureGuard } from "../../middlewares/features.middleware";
 import { adminActivityLogger } from "../../middlewares/admin-activity.middleware";
+import { userActivityLogger } from "../../middlewares/user-activity.middleware";
 import featuresController from "../../controllers/base/protected/features.controller";
 import exchangeRateController from "../../controllers/base/protected/exchange-rate-controller";
 import logsController from "../../controllers/base/protected/logs.controller";
@@ -65,6 +66,8 @@ protectedRouter.use(path, async (req: Request, res: Response, next: NextFunction
     }
 });
 
+// What customers do and try (with the outcome), before anything can refuse them
+protectedRouter.use(path, userActivityLogger);
 // Pause switch and per-user freezes, in front of every route that moves money
 protectedRouter.use(path, moneyGuard);
 // Features an admin has turned off or kept to beta users

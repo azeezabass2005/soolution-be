@@ -23,6 +23,14 @@ class AdminMarketingController extends BaseController {
         this.router.get("/segments/:segment/people", this.handle((req) => marketingService.people(segmentOf(req.params.segment))));
         this.router.get("/campaigns", this.handle(() => marketingService.campaigns()));
         this.router.post("/campaigns", this.handle((req, res) => marketingService.send(res.locals.user, req.body ?? {})));
+        this.router.post("/campaigns/:id/cancel", this.handle((req) => marketingService.cancelScheduled(String(req.params.id))));
+        // The sign-up sequence: follow-ups N days after sign-up
+        this.router.get("/sequence", this.handle(() => marketingService.steps()));
+        this.router.post("/sequence", this.handle((req, res) => marketingService.addStep(res.locals.user, req.body ?? {})));
+        this.router.patch("/sequence/:id", this.handle((req) => marketingService.updateStep(String(req.params.id), req.body ?? {})));
+        this.router.delete("/sequence/:id", this.handle((req) => marketingService.deleteStep(String(req.params.id))));
+        // Who heard from us fewer than twice in the last 7 days, and what's scheduled
+        this.router.get("/coverage", this.handle(() => marketingService.coverage()));
         this.router.post("/outreach", this.handle((req, res) => marketingService.log(res.locals.user.id, req.body ?? {})));
         this.router.get("/outreach/:customerId", this.handle((req) => marketingService.history(req.params.customerId)));
         this.router.get("/follow-ups", this.handle((req, res) => marketingService.followUps(req.query.mine === "1" ? res.locals.user.id : undefined)));

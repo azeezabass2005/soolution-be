@@ -244,6 +244,49 @@ class AnalyticsService {
         return { from: from ?? null, to: end ?? null, hearAboutUs: withShare(hearAboutUs), purpose: withShare(purpose) };
     }
 
+    /**
+     * When people transact (Lagos time), optionally between dates: a weekday ×
+     * hour grid, each day of the month, and each month, with counts and naira
+     * volume. Transactions are the successful wallet movements (deposits,
+     * receives, sends, withdrawals, exchanges).
+     */
+    async timing(from?: string, to?: string) {
+        const day = /^\d{4}-\d{2}-\d{2}$/;
+        if ((from && !day.test(from)) || (to && !day.test(to))) throw new RangeError("Pick dates like 2026-12-01");
+        const end = to || from;
+        if (from && end && end < from) throw new RangeError("The end date must be on or after the start date");
+        const within = from && end
+            ? sql`where (created_at at time zone ${TZ})::date >= ${from}::date and (created_at at time zone ${TZ})::date <= ${end}::date`
+            : sql``;
+        const grouped = (expr: ReturnType<typeof sql>) => rows(sql`
+            with ev as (${EVENTS})
+            select ${expr} as k, count(*) as count, coalesce(sum(amount), 0) as volume from ev ${within} group by 1
+        `);
+        const [grid, dom, months] = await Promise.all([
+            rows(sql`
+                with ev as (${EVENTS})
+                select extract(isodow from created_at at time zone ${TZ})::int as dow, extract(hour from created_at at time zone ${TZ})::int as hour,
+                    count(*) as count, coalesce(sum(amount), 0) as volume
+                from ev ${within} group by 1, 2
+            `),
+            grouped(sql`extract(day from created_at at time zone ${TZ})::int`),
+            grouped(sql`extract(month from created_at at time zone ${TZ})::int`),
+        ]);
+        return {
+            from: from ?? null, to: end ?? null, timezone: TZ,
+            // dow: 1 = Monday … 7 = Sunday
+            hourly: grid.map((r) => ({ dow: n(r.dow), hour: n(r.hour), count: n(r.count), volume: n(r.volume) })),
+            dayOfMonth: Array.from({ length: 31 }, (_, i) => {
+                const r = dom.find((x) => n(x.k) === i + 1);
+                return { day: i + 1, count: n(r?.count), volume: n(r?.volume) };
+            }),
+            month: Array.from({ length: 12 }, (_, i) => {
+                const r = months.find((x) => n(x.k) === i + 1);
+                return { month: i + 1, count: n(r?.count), volume: n(r?.volume) };
+            }),
+        };
+    }
+
     /** Sign-ups by country, Nigerian state, age band, gender (from the ID record, when known), how they heard about us and why they opened the account */
     async signups() {
         const by = async (expr: ReturnType<typeof sql>) => (await rows(sql`

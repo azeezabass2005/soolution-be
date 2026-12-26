@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { and, desc, eq, isNotNull, isNull, lte, sql } from "drizzle-orm";
-import { marketingCampaigns, outreachLogs, users } from "../db/schema";
+import { marketingCampaigns, marketingSends, marketingSequenceSteps, outreachLogs, users } from "../db/schema";
 import { exec, isUuid } from "../repositories/utils";
 import { ROLE_MAP } from "../common/constant";
 import config from "../config/env.config";
@@ -105,28 +105,76 @@ class MarketingService {
         }));
     }
 
-    /** Sends a campaign to a group: in the app to everyone, by email to those who haven't opted out */
-    async send(admin: { id: string }, input: { title?: unknown; body?: unknown; link?: unknown; segment?: unknown; channels?: unknown }) {
+    /** Checks a message an admin wrote (a campaign or a sequence step) */
+    private message(input: { title?: unknown; body?: unknown; link?: unknown; channels?: unknown }) {
         const title = String(input.title ?? "").trim().slice(0, 140);
         const body = String(input.body ?? "").trim().slice(0, 2000);
-        const segment = String(input.segment ?? "") as Segment;
         const channels = (Array.isArray(input.channels) ? input.channels : []).filter((c): c is "email" | "inapp" => c === "email" || c === "inapp");
         const link = typeof input.link === "string" && input.link.startsWith("/") ? input.link.slice(0, 200) : null;
         if (title.length < 3) throw errorResponseMessage.createError(400, "Give it a title", ErrorSeverity.LOW);
         if (body.length < 3) throw errorResponseMessage.createError(400, "Write the message", ErrorSeverity.LOW);
-        if (!(segment in SEGMENTS)) throw errorResponseMessage.createError(400, "Pick who it goes to", ErrorSeverity.LOW);
         if (!channels.length) throw errorResponseMessage.createError(400, "Pick in-app, email or both", ErrorSeverity.LOW);
+        return { title, body, link, channels };
+    }
 
-        const people = await rows(sql`select id, email, first_name, marketing_opt_out_at from (${this.base(segment)}) s`);
-        const toEmail = channels.includes("email") ? people.filter((p) => !p.marketing_opt_out_at) : [];
-        const [campaign] = await exec().insert(marketingCampaigns).values({
-            title, body, link, segment, channels, sentBy: admin.id, recipients: people.length, emailed: toEmail.length,
-        }).returning();
+    /**
+     * Sends a campaign to a group now, or schedules it (scheduledFor, at least
+     * a few minutes ahead): in the app to everyone, by email to those who
+     * haven't opted out.
+     */
+    async send(admin: { id: string }, input: { title?: unknown; body?: unknown; link?: unknown; segment?: unknown; channels?: unknown; scheduledFor?: unknown }) {
+        const { title, body, link, channels } = this.message(input);
+        const segment = String(input.segment ?? "") as Segment;
+        if (!(segment in SEGMENTS)) throw errorResponseMessage.createError(400, "Pick who it goes to", ErrorSeverity.LOW);
 
-        if (channels.includes("inapp")) {
-            await inboxService.toUsers(people.map((p) => String(p.id)), { type: "marketing", title, body, link: link ?? undefined, data: { campaignId: campaign.id } });
+        if (input.scheduledFor) {
+            const when = new Date(String(input.scheduledFor));
+            if (isNaN(when.getTime())) throw errorResponseMessage.createError(400, "Pick when it goes out", ErrorSeverity.LOW);
+            if (when.getTime() < Date.now() + 60_000) throw errorResponseMessage.createError(400, "Pick a time in the future", ErrorSeverity.LOW);
+            if (when.getTime() > Date.now() + 180 * 24 * 3600_000) throw errorResponseMessage.createError(400, "Pick a time within 6 months", ErrorSeverity.LOW);
+            const [campaign] = await exec().insert(marketingCampaigns).values({
+                title, body, link, segment, channels, sentBy: admin.id, status: "scheduled", scheduledFor: when,
+            }).returning();
+            logger.info("Campaign scheduled", { campaignId: campaign.id, segment, channels, scheduledFor: when, by: admin.id });
+            return campaign;
         }
-        // Emails go out in the background, a few at a time, each with its own unsubscribe link
+
+        const [campaign] = await exec().insert(marketingCampaigns).values({
+            title, body, link, segment, channels, sentBy: admin.id, status: "sending",
+        }).returning();
+        return this.deliverCampaign(campaign);
+    }
+
+    /** Sends a campaign that's been claimed (status sending) to its group and marks it sent */
+    private async deliverCampaign(campaign: typeof marketingCampaigns.$inferSelect) {
+        const people = await rows(sql`select id, email, first_name, marketing_opt_out_at from (${this.base(campaign.segment as Segment)}) s`);
+        const emailed = await this.deliver(people, campaign, { campaignId: campaign.id });
+        const [done] = await exec().update(marketingCampaigns)
+            .set({ status: "sent", sentAt: new Date(), recipients: people.length, emailed })
+            .where(eq(marketingCampaigns.id, campaign.id)).returning();
+        logger.info("Campaign sent", { campaignId: campaign.id, segment: campaign.segment, channels: campaign.channels, recipients: people.length });
+        return done;
+    }
+
+    /**
+     * Delivers one message to people: in the app, and by email (in the
+     * background, a few at a time, each with its own unsubscribe link) to
+     * those who haven't opted out. Records who got it. Returns how many emails
+     * are going out.
+     */
+    private async deliver(
+        people: Row[],
+        msg: { title: string; body: string; link: string | null; channels: Array<"email" | "inapp"> },
+        source: { campaignId?: string; stepId?: string },
+    ) {
+        if (!people.length) return 0;
+        const toEmail = msg.channels.includes("email") ? people.filter((p) => !p.marketing_opt_out_at) : [];
+        const emailing = new Set(toEmail.map((p) => String(p.id)));
+        await exec().insert(marketingSends).values(people.map((p) => ({ userId: String(p.id), ...source, emailed: emailing.has(String(p.id)) })))
+            .onConflictDoNothing();
+        if (msg.channels.includes("inapp")) {
+            await inboxService.toUsers(people.map((p) => String(p.id)), { type: "marketing", title: msg.title, body: msg.body, link: msg.link ?? undefined, data: source });
+        }
         if (toEmail.length) {
             void (async () => {
                 let sent = 0;
@@ -135,24 +183,144 @@ class MarketingService {
                         const unsubscribe = `${config.FRONTEND_URL}/unsubscribe?u=${p.id}&t=${unsubscribeToken(String(p.id))}`;
                         try {
                             await this.email.sendNotificationEmail(String(p.email), {
-                                title, name: p.first_name || "there",
+                                title: msg.title, name: p.first_name || "there",
                                 // The unsubscribe line is part of the message, so every template shows it
-                                message: `${body}\n\nYou're getting this because you have a SolutionPay account. Don't want updates like this? Unsubscribe: ${unsubscribe}`,
-                                ...(link ? { actionUrl: `${config.FRONTEND_URL}${link}`, buttonText: "Open SolutionPay" } : {}),
+                                message: `${msg.body}\n\nYou're getting this because you have a SolutionPay account. Don't want updates like this? Unsubscribe: ${unsubscribe}`,
+                                ...(msg.link ? { actionUrl: `${config.FRONTEND_URL}${msg.link}`, buttonText: "Open SolutionPay" } : {}),
                                 unsubscribeUrl: unsubscribe,
                                 type: "marketing",
                             } as any);
                             sent += 1;
                         } catch (error: any) {
-                            logger.warn("Campaign email failed", { campaignId: campaign.id, error: error?.message });
+                            logger.warn("Marketing email failed", { ...source, error: error?.message });
                         }
                     }));
                 }
-                logger.info("Campaign emails sent", { campaignId: campaign.id, sent, of: toEmail.length });
+                logger.info("Marketing emails sent", { ...source, sent, of: toEmail.length });
             })();
         }
-        logger.info("Campaign sent", { campaignId: campaign.id, segment, channels, recipients: people.length, by: admin.id });
-        return campaign;
+        return toEmail.length;
+    }
+
+    /** Calls off a scheduled campaign that hasn't gone out */
+    async cancelScheduled(id: string) {
+        if (!isUuid(id)) throw errorResponseMessage.resourceNotFound("Campaign");
+        const [row] = await exec().update(marketingCampaigns).set({ status: "cancelled" })
+            .where(and(eq(marketingCampaigns.id, id), eq(marketingCampaigns.status, "scheduled"))).returning();
+        if (!row) throw errorResponseMessage.createError(400, "Only a scheduled campaign that hasn't gone out can be cancelled", ErrorSeverity.LOW);
+        return row;
+    }
+
+    /** Sends the scheduled campaigns that are due (each claimed once, even with several servers) */
+    async sendDue() {
+        const due = await exec().update(marketingCampaigns).set({ status: "sending" })
+            .where(and(eq(marketingCampaigns.status, "scheduled"), lte(marketingCampaigns.scheduledFor, new Date()))).returning();
+        for (const campaign of due) {
+            try {
+                await this.deliverCampaign(campaign);
+            } catch (error: any) {
+                logger.error("Scheduled campaign failed", { campaignId: campaign.id, error: error?.message });
+                await exec().update(marketingCampaigns).set({ status: "scheduled" }).where(eq(marketingCampaigns.id, campaign.id));
+            }
+        }
+        return due.length;
+    }
+
+    // ---- Sign-up sequence ----
+
+    async steps() {
+        const list = await exec().select().from(marketingSequenceSteps).orderBy(marketingSequenceSteps.delayDays, marketingSequenceSteps.createdAt);
+        const counts = await rows(sql`select step_id, count(*) as n from marketing_sends where step_id is not null group by step_id`);
+        const sent = new Map(counts.map((r) => [String(r.step_id), Number(r.n)]));
+        return list.map((step) => ({ ...step, sent: sent.get(step.id) ?? 0, onlyIfLabel: step.onlyIf ? SEGMENTS[step.onlyIf as Segment] ?? step.onlyIf : null }));
+    }
+
+    private stepInput(input: { delayDays?: unknown; onlyIf?: unknown; active?: unknown }) {
+        const delayDays = Math.round(Number(input.delayDays));
+        if (!Number.isFinite(delayDays) || delayDays < 0 || delayDays > 365) throw errorResponseMessage.createError(400, "Pick how many days after sign-up (0–365)", ErrorSeverity.LOW);
+        const onlyIf = input.onlyIf ? String(input.onlyIf) : null;
+        if (onlyIf && (!(onlyIf in SEGMENTS) || onlyIf === "everyone")) throw errorResponseMessage.createError(400, "Pick a group, or everyone", ErrorSeverity.LOW);
+        return { delayDays, onlyIf, ...(typeof input.active === "boolean" ? { active: input.active } : {}) };
+    }
+
+    async addStep(admin: { id: string }, input: Record<string, unknown>) {
+        const [row] = await exec().insert(marketingSequenceSteps).values({ ...this.message(input), ...this.stepInput(input), createdBy: admin.id }).returning();
+        return row;
+    }
+
+    async updateStep(id: string, input: Record<string, unknown>) {
+        if (!isUuid(id)) throw errorResponseMessage.resourceNotFound("Step");
+        const onlyActive = Object.keys(input).length === 1 && typeof input.active === "boolean";
+        const patch = onlyActive ? { active: input.active as boolean } : { ...this.message(input), ...this.stepInput(input) };
+        const [row] = await exec().update(marketingSequenceSteps).set({ ...patch, updatedAt: new Date() }).where(eq(marketingSequenceSteps.id, id)).returning();
+        if (!row) throw errorResponseMessage.resourceNotFound("Step");
+        return row;
+    }
+
+    async deleteStep(id: string) {
+        if (!isUuid(id)) throw errorResponseMessage.resourceNotFound("Step");
+        const [row] = await exec().delete(marketingSequenceSteps).where(eq(marketingSequenceSteps.id, id)).returning();
+        if (!row) throw errorResponseMessage.resourceNotFound("Step");
+        return { deleted: true };
+    }
+
+    /**
+     * Sends each active step to the customers it's due for: signed up at
+     * least delayDays ago, whose due time came after the step was made (no
+     * backdating to older customers), not sent it before, still in its group
+     * when it has one. At most 500 per step per run.
+     */
+    async runSequence() {
+        const steps = await exec().select().from(marketingSequenceSteps).where(eq(marketingSequenceSteps.active, true));
+        let total = 0;
+        for (const step of steps) {
+            const group = (step.onlyIf && step.onlyIf in SEGMENTS ? step.onlyIf : "everyone") as Segment;
+            const people = await rows(sql`
+                select s.id, s.email, s.first_name, s.marketing_opt_out_at from (${this.base(group)}) s
+                where s.created_at + make_interval(days => ${step.delayDays}) <= now()
+                  and s.created_at + make_interval(days => ${step.delayDays}) >= ${step.createdAt}
+                  and not exists (select 1 from marketing_sends m where m.step_id = ${step.id} and m.user_id = s.id)
+                limit 500
+            `);
+            if (!people.length) continue;
+            await this.deliver(people, step, { stepId: step.id });
+            total += people.length;
+        }
+        if (total) logger.info("Sign-up sequence sent", { people: total });
+        return total;
+    }
+
+    /**
+     * Whether everyone hears from us at least twice a week: active customers
+     * by how many marketing messages (campaigns and sequence emails) reached
+     * them in the last 7 days, and what's scheduled for the next 7.
+     */
+    async coverage() {
+        const [r] = await rows(sql`
+            with heard as (
+                select user_id, count(*) as n from marketing_sends where created_at >= now() - interval '7 days' group by user_id
+            )
+            select count(*) as customers,
+                count(*) filter (where coalesce(h.n, 0) = 0) as none,
+                count(*) filter (where coalesce(h.n, 0) = 1) as once,
+                count(*) filter (where coalesce(h.n, 0) >= 2) as twice
+            from users u left join heard h on h.user_id = u.id
+            where u.role <> ${ADMIN} and u.status = 'active'
+        `);
+        const upcoming = await exec().select({ id: marketingCampaigns.id, title: marketingCampaigns.title, segment: marketingCampaigns.segment, scheduledFor: marketingCampaigns.scheduledFor })
+            .from(marketingCampaigns)
+            .where(and(eq(marketingCampaigns.status, "scheduled"), lte(marketingCampaigns.scheduledFor, new Date(Date.now() + 7 * 24 * 3600_000))))
+            .orderBy(marketingCampaigns.scheduledFor);
+        const toEveryone = upcoming.filter((c) => c.segment === "everyone").length;
+        return {
+            customers: Number(r?.customers ?? 0),
+            heardNone: Number(r?.none ?? 0),
+            heardOnce: Number(r?.once ?? 0),
+            heardTwiceOrMore: Number(r?.twice ?? 0),
+            upcoming: upcoming.map((c) => ({ ...c, segmentLabel: SEGMENTS[c.segment as Segment] ?? c.segment })),
+            // Two to everyone in the next 7 days keeps the twice-a-week promise
+            nextWeekOnTrack: toEveryone >= 2,
+        };
     }
 
     async campaigns(limit = 50) {

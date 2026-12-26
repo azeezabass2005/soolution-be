@@ -72,7 +72,7 @@ export const HELP_ARTICLES: HelpArticle[] = [
     {
         id: "pending",
         title: "A payment is still in progress",
-        answer: "Most finish within minutes. Bank payments in some countries can take until the same or next day; the payment shows when to expect it. If it's been much longer than that, open it in Transaction history and raise a dispute, or talk to us.",
+        answer: "Most finish within minutes. Bank payments in some countries can take 1–2 days; the payment shows when to expect it. If it's been much longer than that, open it in Transaction history and raise a dispute, or talk to us.",
         keywords: ["pending", "in progress", "processing", "stuck", "not received", "hasn't arrived", "still waiting", "where is my money"],
         link: { label: "Transaction history", href: "/dashboard/user/transactions" },
     },
