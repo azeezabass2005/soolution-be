@@ -212,6 +212,79 @@ export const isNonAttemptFailure = sql`(${transactions.status} in ('failed', 'ca
 /** Paid into a customer's own Ghana account number (crediting stores the provider reference as SFA:<ref>) */
 const isGhanaAccount = sql`exists (select 1 from transaction_details d where d.transaction_id = "transactions"."id" and d.provider_reference like 'SFA:%')`;
 
+/**
+ * What a search box term can mean: a reference, the customer (name either way
+ * round, email, phone), the recipient or payer (name, account or phone
+ * number, bank, email), a provider reference or an amount ("5000" finds
+ * 5,000.00–5,000.99; "5,000.50" that exact amount). Phone and account numbers
+ * match on their last 9 digits, so 0803… finds +234803….
+ */
+export function searchTerms(raw: string) {
+    const term = raw.trim();
+    const like = `%${escapeLike(term)}%`;
+    const digits = term.replace(/\D/g, "");
+    const numberish = /^[\d\s()+-]+$/.test(term) && digits.length >= 6;
+    const numberLike = numberish ? `%${digits.slice(-9)}%` : like;
+    const plain = term.replace(/,/g, "");
+    const amount = /^\d+(\.\d{1,2})?$/.test(plain) ? Number(plain) : null;
+    const amountStep = plain.includes(".") ? 0.01 : 1;
+    return { like, numberLike, amount, amountStep };
+}
+
+/** Customers matching a term (for "who is it" in everyone's lists) */
+const userMatches = (userCol: SQL, t: ReturnType<typeof searchTerms>) => sql`exists (select 1 from users u where u.id = ${userCol} and (
+    u.email ilike ${t.like}
+    or (coalesce(u.first_name, '') || ' ' || coalesce(u.last_name, '')) ilike ${t.like}
+    or (coalesce(u.last_name, '') || ' ' || coalesce(u.first_name, '')) ilike ${t.like}
+    or coalesce(u.phone_number, '') ilike ${t.numberLike}
+    or coalesce(u.whatsapp_number, '') ilike ${t.numberLike}
+))`;
+
+const amountMatches = (col: SQL, t: ReturnType<typeof searchTerms>) =>
+    t.amount === null ? sql`false` : sql`(${col} >= ${t.amount} and ${col} < ${t.amount + t.amountStep})`;
+
+/** Transactions a search term matches */
+export function transactionSearch(raw: string): SQL {
+    const t = searchTerms(raw);
+    return sql`(
+        ${transactions.reference} ilike ${t.like}
+        or coalesce(${transactions.payerName}, '') ilike ${t.like}
+        or coalesce(${transactions.payerEmail}, '') ilike ${t.like}
+        or coalesce(${transactions.payerPhone}, '') ilike ${t.numberLike}
+        or coalesce(${transactions.narration}, '') ilike ${t.like}
+        or ${amountMatches(sql`${transactions.amount}`, t)}
+        or exists (select 1 from transaction_details d where d.transaction_id = "transactions"."id" and (
+            coalesce(d.account_name, '') ilike ${t.like}
+            or coalesce(d.account_number, '') ilike ${t.numberLike}
+            or coalesce(d.momo_name, '') ilike ${t.like}
+            or coalesce(d.momo_number, '') ilike ${t.numberLike}
+            or coalesce(d.alipay_name, '') ilike ${t.like}
+            or coalesce(d.alipay_no, '') ilike ${t.like}
+            or coalesce(d.bank_name, '') ilike ${t.like}
+            or coalesce(d.provider_reference, '') ilike ${t.like}
+            or coalesce(d.yc_sequence_id, '') ilike ${t.like}
+            or coalesce(d.bank_account_details::text, '') ilike ${t.like}
+            or ${amountMatches(sql`d.from_amount`, t)}
+        ))
+        or ${userMatches(sql`"transactions"."user_id"`, t)}
+    )`;
+}
+
+/** Deposits and withdrawals a search term matches */
+export function walletEntrySearch(raw: string): SQL {
+    const t = searchTerms(raw);
+    return sql`(
+        ${walletTransactions.reference} ilike ${t.like}
+        or coalesce(${walletTransactions.paystackReference}, '') ilike ${t.like}
+        or coalesce(${walletTransactions.description}, '') ilike ${t.like}
+        or coalesce(${walletTransactions.recipientAccountName}, '') ilike ${t.like}
+        or coalesce(${walletTransactions.recipientAccountNumber}, '') ilike ${t.numberLike}
+        or coalesce(${walletTransactions.recipientBankName}, '') ilike ${t.like}
+        or ${amountMatches(sql`${walletTransactions.amount}`, t)}
+        or ${userMatches(sql`"wallet_transactions"."user_id"`, t)}
+    )`;
+}
+
 /** Which transactions are of a kind; undefined for any kind */
 function kindWhere(kind?: HistoryKind): SQL | undefined {
     switch (kind) {
@@ -251,7 +324,7 @@ function listWhere(filter: TransactionListFilter): SQL | undefined {
     else if (filter.status) where.push(eq(transactions.status, filter.status as TransactionStatus));
     if (filter.createdFrom) where.push(gte(transactions.createdAt, filter.createdFrom));
     if (filter.createdTo) where.push(lte(transactions.createdAt, filter.createdTo));
-    if (filter.search) where.push(ilike(transactions.reference, `%${escapeLike(filter.search)}%`));
+    if (filter.search) where.push(transactionSearch(filter.search));
     if (filter.hideFailedReceives) where.push(sql`not (${transactions.status} in ('failed', 'cancelled') and ${isReceive})`);
     // The user's own lists: a payment rerouted to the backup provider shows only as the backup's payment
     if (filter.hideFailedReceives) where.push(sql`coalesce(${transactions.cancelReason}, '') <> ${REROUTED_REASON}`);
@@ -546,7 +619,7 @@ class TransactionRepository {
         if (statuses) fundingWhere.push(statuses.length ? inArray(walletTransactions.status, statuses) : sql`false`);
         if (filter.createdFrom) fundingWhere.push(gte(walletTransactions.createdAt, filter.createdFrom));
         if (filter.createdTo) fundingWhere.push(lte(walletTransactions.createdAt, filter.createdTo));
-        if (filter.search) fundingWhere.push(ilike(walletTransactions.reference, `%${escapeLike(filter.search)}%`));
+        if (filter.search) fundingWhere.push(walletEntrySearch(filter.search));
         const fundings = and(...fundingWhere);
         const own = listWhere(filter);
 

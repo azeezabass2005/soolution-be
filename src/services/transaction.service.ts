@@ -4962,7 +4962,7 @@ class TransactionService {
 
     /**
      * Transactions with their details and owner, newest first. `searchTerm`
-     * matches the reference (partial, case-insensitive).
+     * matches the reference, customer, recipient or payer, or amount (see transactionSearch).
      */
     public async listTransactions(filter: TransactionListFilter, page: PageRequest, searchTerm?: string): Promise<Paginated<TransactionView>> {
         const search = searchTerm?.trim();

@@ -78,7 +78,7 @@ class MarketingService {
     }
 
     /** The people in a group, with the last time someone from the team reached out and any follow-up due */
-    async people(segment: Segment, limit = 300) {
+    async people(segment: Segment, limit = 2000) {
         const list = await rows(sql`
             select s.*, lc.channel as last_channel, lc.outcome as last_outcome, lc.created_at as last_contact_at,
                 trim(coalesce(st.first_name, '') || ' ' || coalesce(st.last_name, '')) as last_contact_by,
@@ -87,7 +87,7 @@ class MarketingService {
             left join lateral (select * from outreach_logs o where o.customer_id = s.id order by o.created_at desc limit 1) lc on true
             left join users st on st.id = lc.staff_id
             order by lc.created_at asc nulls first, s.created_at desc
-            limit ${Math.min(Math.max(limit, 1), 1000)}
+            limit ${Math.min(Math.max(limit, 1), 2000)}
         `);
         return list.map((r) => ({
             id: String(r.id),

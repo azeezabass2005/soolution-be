@@ -264,8 +264,10 @@ class UserRepository {
     }
 
     /** Admin list, newest first */
-    async listAll(limit = 300): Promise<User[]> {
-        const rows = await exec().select().from(users).orderBy(desc(users.createdAt)).limit(limit);
+    /** Every user, newest first (the admin list, Platform controls and repeat sign-up checks need all of them, not the latest few) */
+    async listAll(limit?: number): Promise<User[]> {
+        const query = exec().select().from(users).orderBy(desc(users.createdAt));
+        const rows = limit ? await query.limit(limit) : await query;
         return rows.map((row) => toUser(row));
     }
 
