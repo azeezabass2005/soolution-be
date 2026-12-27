@@ -319,6 +319,11 @@ class SpotflowService {
             one(await this.request("post", "/accounts", { body: { currency, accountName, ...(options.autoSweep ? { autoSweep: true } : {}) } })));
     }
 
+    /** One permanent account by its id (GET /accounts/{id}) */
+    async getStaticAccount(accountId: string) {
+        return one(await this.request("get", `/accounts/${encodeURIComponent(accountId)}`));
+    }
+
     /**
      * One-off account for a set amount, paid straight into the main account;
      * expires after 30 minutes by default. https://docs.spotflow.one/features/dynamic-accounts

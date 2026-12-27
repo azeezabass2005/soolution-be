@@ -190,10 +190,22 @@ class GhanaAccountService {
     /** Opens the provider's account for `name` and returns what it gave */
     private async openAtProvider(name: string) {
         // Swept into our main GHS balance automatically; customers are still credited from each payment
-        const account: any = await spotflowService.createStaticAccount("GHS", name, { autoSweep: true });
+        let account: any = await spotflowService.createStaticAccount("GHS", name, { autoSweep: true });
         const providerAccountId = String(account?.id || "");
-        const accountNumber = String(account?.accountNumber || account?.accountDetails?.accountNumber || "");
-        if (!providerAccountId || !accountNumber) throw new Error("No account was returned");
+        const numberOf = (a: any) => String(a?.accountNumber || a?.accountDetails?.accountNumber || "");
+        // Since 27 Dec Spotflow can answer the create without the number; it
+        // may be issued moments later, so ask for the account a few times
+        for (let attempt = 0; providerAccountId && !numberOf(account) && attempt < 3; attempt++) {
+            await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+            try {
+                account = { ...account, ...(await spotflowService.getStaticAccount(providerAccountId)) };
+            } catch (error: any) {
+                logger.warn("Spotflow account lookup failed", { providerAccountId, error: error?.message });
+            }
+        }
+        const accountNumber = numberOf(account);
+        if (!providerAccountId) throw new Error("No account was returned");
+        if (!accountNumber) throw new Error(`Spotflow opened account ${providerAccountId} but gave no account number`);
         return {
             providerAccountId,
             accountNumber,

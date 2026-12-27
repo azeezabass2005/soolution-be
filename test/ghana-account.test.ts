@@ -228,4 +228,21 @@ describe("a customer's own Ghana account number", () => {
         await expect(ghanaAccountService.decide(request.id, true, admin)).rejects.toMatchObject({ response_code: 503 });
         expect((await ghanaAccountService.status(user)).nameRequest).toMatchObject({ status: "pending" });
     });
+    it("fetches the account by id when Spotflow's create reply has no number (27 Dec)", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout"] });
+        try {
+            const user = await createUser({ betaTester: true } as any);
+            vi.spyOn(spotflowService, "createStaticAccount").mockResolvedValueOnce({ id: "sf-acc-9", accountName: "Kofi Ventures", currency: "GHS", status: "active" });
+            const lookup = vi.spyOn(spotflowService, "getStaticAccount")
+                .mockResolvedValueOnce({ id: "sf-acc-9", status: "active" })
+                .mockResolvedValueOnce({ id: "sf-acc-9", accountNumber: "7700000009", accountDetails: { accountName: "Kofi Ventures", accountNumber: "7700000009", bankName: "Test Bank Ghana" } });
+            const opening = ghanaAccountService.create(user, "Kofi Ventures");
+            await vi.runAllTimersAsync();
+            const account: any = await opening;
+            expect(lookup).toHaveBeenCalledTimes(2);
+            expect(JSON.stringify(account)).toContain("7700000009");
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });
