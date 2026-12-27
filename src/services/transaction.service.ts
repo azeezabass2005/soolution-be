@@ -100,6 +100,10 @@ import { BASE_WALLET_CURRENCY, MANUAL_GHS_SEND, MANUAL_PAYOUT_CURRENCIES, MANUAL
 import PinService from "./pin.service";
 import ledgerService from "./ledger.service";
 import { pickYellowCardNetwork } from "../utils/momo-network.utils";
+
+/** What the user sees when the mobile money network they chose is down */
+const networkUnavailable = (network: string) =>
+    `${/^[0-9a-f-]{36}$/i.test(network) ? 'This network' : network} isn't available for this country right now. Please choose another network or try again later. Nothing has been charged.`;
 import identityService from "./identity.service";
 import { COUNTRY_DIAL_CODE, CURRENCY_COUNTRY, ycCountryFor } from "../common/payment-link.constants";
 import ycRateService, { type YcPrice } from "./yc-rate.service";
@@ -1154,6 +1158,10 @@ class TransactionService {
 
         const allNetworks = networksData?.networks || networksData || [];
         const network = pickYellowCardNetwork(allNetworks, { accountType: targetType, provider: destination.network });
+        if (!network && destination.network && targetType === 'momo') {
+            logger.warn("YellowCard: chosen network unavailable, send refused", { destCountry, toCurrency, network: destination.network });
+            throw errorResponseMessage.createError(400, networkUnavailable(destination.network), ErrorSeverity.LOW, { code: "NETWORK_UNAVAILABLE" });
+        }
         if (!network) {
             throw errorResponseMessage.createError(
                 400,
@@ -1731,6 +1739,10 @@ class TransactionService {
 
         const allNetworks = networksData?.networks || networksData || [];
         const network = pickYellowCardNetwork(allNetworks, { accountType: targetType, provider: destination?.network });
+        if (!network && destination?.network) {
+            logger.warn("YellowCard: chosen network unavailable, collection refused", { senderCountry, fromCurrency, network: destination.network });
+            throw errorResponseMessage.createError(400, networkUnavailable(destination.network), ErrorSeverity.LOW, { code: "NETWORK_UNAVAILABLE" });
+        }
 
         const sequenceId = this.generateYellowCardSequenceId();
 

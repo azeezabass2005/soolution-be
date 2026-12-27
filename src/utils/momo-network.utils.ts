@@ -49,29 +49,41 @@ const isType = (network: any, accountType: string) => {
 };
 
 /**
- * Best active network for this account type and provider. Falls back to the
- * first active network of the right type, then to the first active network,
- * so an unknown provider never blocks a payment that worked before.
+ * The network the user chose, or nothing when it can't be used.
+ *
+ * A chosen network that YellowCard lists as inactive is refused, never swapped
+ * for another one: a phone number registered with MTN can't receive on
+ * Airtel, and the money would sit stuck (Congo-Brazzaville, 27 Dec, MTN was
+ * inactive and sends went out as Airtel). A name we don't recognise only falls
+ * back when the country has a single network of that type, so there is no
+ * other network it could mean. With no choice at all, the first active
+ * network of the type is used, as before.
  */
 export const pickYellowCardNetwork = (
     networks: any[],
     options: { accountType: string; provider?: string },
 ): any | undefined => {
-    const active = (networks || []).filter((n) => n?.status === "active");
-    const ofType = active.filter((n) => isType(n, options.accountType));
+    const all = (networks || []).filter(Boolean);
+    const isActive = (n: any) => n?.status === "active";
+    const allOfType = all.filter((n) => isType(n, options.accountType));
+    const active = all.filter(isActive);
+    const ofType = allOfType.filter(isActive);
 
-    // A bank picked from our list sends YellowCard's network id itself
-    const byId = options.provider ? active.find((n) => String(n.id) === options.provider) : undefined;
-    if (byId) return byId;
+    if (!options.provider) return ofType[0] || active[0];
 
-    if (options.provider) {
-        const aliases = aliasesFor(options.provider);
-        const named = (n: any) => {
-            const name = squash(n?.name) + "|" + squash(n?.code);
-            return aliases.some((alias) => name.includes(alias));
-        };
-        const match = ofType.find(named) || active.find(named);
-        if (match) return match;
-    }
-    return ofType[0] || active[0];
+    // A bank or network picked from our list sends YellowCard's network id itself
+    const byId = all.find((n) => String(n.id) === options.provider);
+    if (byId) return isActive(byId) ? byId : undefined;
+
+    const aliases = aliasesFor(options.provider);
+    const named = (n: any) => {
+        const name = squash(n?.name) + "|" + squash(n?.code);
+        return aliases.some((alias) => name.includes(alias));
+    };
+    const matches = allOfType.filter(named);
+    const matchesAny = matches.length ? matches : all.filter(named);
+    if (matchesAny.length) return matchesAny.find(isActive);
+
+    // Not a name we know: only safe when there's no other network it could be
+    return allOfType.length === 1 && isActive(allOfType[0]) ? allOfType[0] : undefined;
 };
