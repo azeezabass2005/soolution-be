@@ -1,4 +1,5 @@
 import { and, desc, eq, sql } from "drizzle-orm";
+import userActivityService from "./user-activity.service";
 import { adjustUserRate } from "../common/user-rates";
 import { accountNameRequests, ghanaAccountRequests, receiveAccounts, users } from "../db/schema";
 import { INDUSTRIES } from "../common/kyc.constants";
@@ -40,6 +41,14 @@ export type ReceiveAccount = typeof receiveAccounts.$inferSelect;
 type Who = { id: string; role?: number; betaTester?: boolean | null; featureGrants?: string[] | null; firstName?: string | null; lastName?: string | null };
 
 /** Letters (any language), spaces and the usual business punctuation; 3 to 60 characters */
+/** The provider's own words for a refusal (its message, then any field errors) */
+export function providerReason(error: any): string {
+    const body = error?.spotflow ?? error?.response?.data;
+    const parts = [body?.errorMessage, body?.message, body?.error, body?.detail, ...(Array.isArray(body?.errors) ? body.errors.map((e: any) => e?.message ?? e) : [])]
+        .filter((p) => typeof p === "string" && p.trim());
+    return [...new Set(parts.length ? parts : [error?.message || "no reason given"])].join("; ").slice(0, 400);
+}
+
 export function cleanAccountName(raw: unknown): string {
     const name = String(raw ?? "").replace(/\s+/g, " ").trim();
     if (name.length < 3) throw errorResponseMessage.payloadIncorrect("Enter the name for the account (at least 3 characters)");
@@ -204,7 +213,10 @@ class GhanaAccountService {
         try {
             opened = await this.openAtProvider(name);
         } catch (error: any) {
-            logger.error("Ghana account could not be opened", { userId: user.id, error: error?.message });
+            const reason = providerReason(error);
+            logger.error("Ghana account could not be opened", { userId: user.id, error: reason, status: error?.status });
+            // Kept on the customer's activity timeline for admins: the log rolls over within hours
+            void userActivityService.record({ userId: user.id, method: "POST", path: "/ghana-account", status: Number(error?.status) || 502, message: `Provider refused: ${reason}` });
             throw errorResponseMessage.createError(503, "We couldn't create your account number right now. Please try again in a few minutes.", ErrorSeverity.HIGH);
         }
         try {

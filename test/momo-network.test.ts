@@ -30,3 +30,13 @@ describe("pickYellowCardNetwork", () => {
         expect(pickYellowCardNetwork(congo, { accountType: "momo" })?.id).toBe("airtel-cg");
     });
 });
+
+import { providerReason } from "../src/services/ghana-account.service";
+
+describe("providerReason", () => {
+    it("keeps the provider's own message and field errors", () => {
+        const err = Object.assign(new Error("Request failed with status code 400"), { spotflow: { message: "Validation failed", errors: [{ message: "accountName is invalid" }] } });
+        expect(providerReason(err)).toBe("Validation failed; accountName is invalid");
+        expect(providerReason(new Error("timeout of 15000ms exceeded"))).toBe("timeout of 15000ms exceeded");
+    });
+});
