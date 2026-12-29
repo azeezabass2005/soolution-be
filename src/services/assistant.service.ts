@@ -10,7 +10,9 @@ export const wordsOf = (text: string): string[] => {
     const raw = String(text || "").toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/).filter(Boolean);
     // Plurals count as the word ("links" is "link"), then synonyms fold in
     const single = (w: string) => (w.length > 4 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
-    return raw.map((w) => SYNONYMS[w] ?? SYNONYMS[single(w)] ?? single(w)).flatMap((w) => w.split(" ")).filter((w) => w.length > 1 && !STOP_WORDS.has(w));
+    // Own keys only: "constructor" or "toString" must not reach Object's built-ins
+    const synonym = (w: string) => (Object.prototype.hasOwnProperty.call(SYNONYMS, w) ? SYNONYMS[w] : undefined);
+    return raw.map((w) => synonym(w) ?? synonym(single(w)) ?? single(w)).flatMap((w) => w.split(" ")).filter((w) => w.length > 1 && !STOP_WORDS.has(w));
 };
 
 /** Words that appear in almost every question: alone they barely say what it's about */

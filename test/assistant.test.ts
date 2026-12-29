@@ -29,6 +29,11 @@ describe("support assistant", () => {
         expect(() => top("")).toThrow();
     });
 
+    it("doesn't crash on words that are built-in object names (29 Dec probing)", () => {
+        expect(() => wordsOf("how do I add money constructor toString __proto__")).not.toThrow();
+        expect(wordsOf("constructor")).toEqual(["constructor"]);
+    });
+
     it("folds synonyms and drops filler words", () => {
         expect(wordsOf("I deposited via MoMo please")).toEqual(["fund", "via", "mobile", "money"]);
     });
