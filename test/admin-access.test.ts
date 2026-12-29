@@ -47,14 +47,14 @@ describe("admin roles and permissions", () => {
     /** A staff account with a new role holding `permissions` */
     const staffWith = async (name: string, permissions: string[]) => {
         const role = await adminAccessService.createRole({ name, permissions }, superAdmin.id);
-        const user = await createUser({ email: `${name.toLowerCase().replace(/\W+/g, "-")}@example.test`, role: ROLE_MAP.ADMIN, adminRoleId: role.id } as any);
+        const user = await createUser({ email: `${name.toLowerCase().replace(/\W+/g, "-")}@tests.solutionpay.co`, role: ROLE_MAP.ADMIN, adminRoleId: role.id } as any);
         return { user, role };
     };
 
     beforeAll(async () => {
         await startTestDatabase();
         await bootstrapLedger();
-        superAdmin = await createUser({ email: "boss@example.test", role: ROLE_MAP.ADMIN } as any);
+        superAdmin = await createUser({ email: "boss@tests.solutionpay.co", role: ROLE_MAP.ADMIN } as any);
         const app = new App();
         server = app.app.listen(0);
         await new Promise((resolve) => server.once("listening", resolve));
@@ -88,7 +88,7 @@ describe("admin roles and permissions", () => {
         const ok = await adminAccessService.createRole({ name: "Support only", permissions: ["support"] }, manager.id);
         expect(ok.permissions).toEqual(["support"]);
         // No super admins, and super admins are out of reach
-        await expect(adminAccessService.invite({ email: "x@example.test", role: "super_admin" }, manager.id)).rejects.toMatchObject({ response_code: 403 });
+        await expect(adminAccessService.invite({ email: "x@tests.solutionpay.co", role: "super_admin" }, manager.id)).rejects.toMatchObject({ response_code: 403 });
         await expect(adminAccessService.changeRole(superAdmin.id, { role: ok.id }, manager.id)).rejects.toMatchObject({ response_code: 403 });
         await expect(adminAccessService.removeFromTeam(superAdmin.id, manager.id)).rejects.toMatchObject({ response_code: 403 });
     });
@@ -216,7 +216,7 @@ describe("admin roles and permissions", () => {
     it("never leaves the team without a super admin, and nobody changes their own access", async () => {
         await expect(adminAccessService.removeFromTeam(superAdmin.id, superAdmin.id)).rejects.toMatchObject({ response_code: 400 });
         const { role } = await staffWith("Treasury", ["dashboard"]);
-        const second = await createUser({ email: "second-boss@example.test", role: ROLE_MAP.ADMIN } as any);
+        const second = await createUser({ email: "second-boss@tests.solutionpay.co", role: ROLE_MAP.ADMIN } as any);
         // Two super admins: one can move the other to a role
         await adminAccessService.changeRole(second.id, { role: role.id }, superAdmin.id);
         expect((await adminAccessService.accessFor(await userRepository.findById(second.id))).superAdmin).toBe(false);
@@ -227,17 +227,17 @@ describe("admin roles and permissions", () => {
 
     it("invites by email: the invited account joins with the role, nobody else can use the link", async () => {
         const { role } = await staffWith("Accountant", ["dashboard", "profit_balances"]);
-        const invited = await createUser({ email: "new.hire@example.test" });
-        const stranger = await createUser({ email: "someone.else@example.test" });
+        const invited = await createUser({ email: "new.hire@tests.solutionpay.co" });
+        const stranger = await createUser({ email: "someone.else@tests.solutionpay.co" });
 
-        const invite = await adminAccessService.invite({ email: "New.Hire@example.test", role: role.id }, superAdmin.id);
-        expect(sentEmails.at(-1)).toMatchObject({ to: "new.hire@example.test", data: { buttonText: "Accept invitation" } });
+        const invite = await adminAccessService.invite({ email: "New.Hire@tests.solutionpay.co", role: role.id }, superAdmin.id);
+        expect(sentEmails.at(-1)).toMatchObject({ to: "new.hire@tests.solutionpay.co", data: { buttonText: "Accept invitation" } });
         const token = invite.link.split("/admin-invite/")[1];
 
         // The public page shows the role and a masked email only
         const described = await call("GET", `/public/admin-invites/${token}`);
         expect(described.body.data).toMatchObject({ roleName: "Accountant", superAdmin: false });
-        expect(described.body.data.email).toMatch(/^ne•+@example\.test$/);
+        expect(described.body.data.email).toMatch(/^ne•+@tests\.solutionpay\.co$/);
 
         expect((await call("POST", `/protected/admin-invites/${token}/accept`, stranger)).status).toBe(403);
         const accepted = await call("POST", `/protected/admin-invites/${token}/accept`, invited);
@@ -251,22 +251,22 @@ describe("admin roles and permissions", () => {
 
     it("lets someone without an account create a team account from the invitation, with no customer onboarding", async () => {
         const { role } = await staffWith("Invited treasury", ["dashboard", "profit_balances"]);
-        const invite = await adminAccessService.invite({ email: "fresh.staff@example.test", role: role.id }, superAdmin.id);
+        const invite = await adminAccessService.invite({ email: "fresh.staff@tests.solutionpay.co", role: role.id }, superAdmin.id);
         const token = invite.link.split("/admin-invite/")[1];
 
         const weak = await call("POST", `/public/admin-invites/${token}/register`, undefined, { firstName: "Tobi", lastName: "Ade", password: "password" });
         expect(weak.status).toBe(400);
         const created = await call("POST", `/public/admin-invites/${token}/register`, undefined, { firstName: "Tobi", lastName: "Ade", password: "Gr33n-Plantain!77" });
         expect(created.status).toBe(201);
-        expect(created.body.data).toMatchObject({ email: "fresh.staff@example.test", superAdmin: false });
-        const account = await userRepository.findByEmail("fresh.staff@example.test");
+        expect(created.body.data).toMatchObject({ email: "fresh.staff@tests.solutionpay.co", superAdmin: false });
+        const account = await userRepository.findByEmail("fresh.staff@tests.solutionpay.co");
         expect(account).toMatchObject({ role: ROLE_MAP.ADMIN, adminRoleId: role.id, isVerified: true, isCompleted: true, firstName: "Tobi" });
         // Used up
         expect((await call("POST", `/public/admin-invites/${token}/register`, undefined, { firstName: "Tobi", lastName: "Ade", password: "Gr33n-Plantain!77" })).status).toBe(409);
 
         // Already has an account: told to sign in and accept instead
-        await createUser({ email: "has.account@example.test" });
-        const second = await adminAccessService.invite({ email: "has.account@example.test", role: role.id }, superAdmin.id);
+        await createUser({ email: "has.account@tests.solutionpay.co" });
+        const second = await adminAccessService.invite({ email: "has.account@tests.solutionpay.co", role: role.id }, superAdmin.id);
         const other = await call("POST", `/public/admin-invites/${second.link.split("/admin-invite/")[1]}/register`, undefined, { firstName: "Has", lastName: "Account", password: "Gr33n-Plantain!77" });
         expect(other.status).toBe(409);
         expect(other.body.message).toContain("Sign in to accept");
@@ -308,7 +308,7 @@ describe("admin roles and permissions", () => {
     it("shows a user's payment links to staff whose role includes them, and nobody else", async () => {
         const { exec } = await import("../src/repositories/utils");
         const { paymentLinks, transactions } = await import("../src/db/schema");
-        const owner = await createUser({ email: "links.owner@example.test" });
+        const owner = await createUser({ email: "links.owner@tests.solutionpay.co" });
         const [link] = await exec().insert(paymentLinks).values({ user: owner.id, slug: "adminView001", currency: "KES", title: "Shoes", amount: 1500 } as any).returning();
         await exec().insert(transactions).values({ user: owner.id, reference: "LINKPAY-1", amount: 1500, currency: "NGN", fromCurrency: "KES", detailType: "yellowcard" as any, status: "completed" as any, paymentLink: link.id });
 

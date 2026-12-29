@@ -54,7 +54,7 @@ describe("in-app notifications", () => {
     it("keeps a user's own news, newest first, and pages back", async () => {
         const user = await createUser();
         for (let i = 1; i <= 3; i++) {
-            await inboxService.toUser(user.id, { type: "transaction.completed", title: `✅ Payment ${i}`, body: `<strong>Done</strong> ${i}`, link: `https://app.example.test/dashboard/user/transactions?ref=${i}` });
+            await inboxService.toUser(user.id, { type: "transaction.completed", title: `✅ Payment ${i}`, body: `<strong>Done</strong> ${i}`, link: `https://app.tests.solutionpay.co/dashboard/user/transactions?ref=${i}` });
             await new Promise((r) => setTimeout(r, 5));
         }
         const first = await inboxService.list(user.id, { limit: 2 });

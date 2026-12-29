@@ -161,9 +161,9 @@ describe("KES through Spotflow's checkout, at the admin's own rate", () => {
         const shown: any = await paymentLinkService.getPublic(link.slug);
         expect(shown).toMatchObject({ checkout: true, methods: ["momo"] });
         const init = opens();
-        const payment: any = await paymentLinkService.pay(link.slug, { method: "checkout", momoName: "Wanjiku Payer", momoNumber: "0712345678", email: "w@example.test" } as any);
+        const payment: any = await paymentLinkService.pay(link.slug, { method: "checkout", momoName: "Wanjiku Payer", momoNumber: "0712345678", email: "w@tests.solutionpay.co" } as any);
         expect(payment.checkoutUrl).toBe("https://checkout.spotflow.co/abc");
-        expect(init).toHaveBeenCalledWith(expect.objectContaining({ currency: "KES", amount: 2000, customer: expect.objectContaining({ name: "Wanjiku Payer", email: "w@example.test", phoneNumber: "+254712345678" }) }));
+        expect(init).toHaveBeenCalledWith(expect.objectContaining({ currency: "KES", amount: 2000, customer: expect.objectContaining({ name: "Wanjiku Payer", email: "w@tests.solutionpay.co", phoneNumber: "+254712345678" }) }));
     });
 });
 

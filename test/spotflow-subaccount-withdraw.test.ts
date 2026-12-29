@@ -44,7 +44,7 @@ describe("withdrawing Ghana account balances from the mini dashboard", () => {
         await startTestDatabase();
         await bootstrapLedger();
         Object.assign(config, { SPOTFLOW_SECRET_KEY: "sk_test_spotflow" });
-        admin = await createUser({ email: "boss@example.test", role: ROLE_MAP.ADMIN } as any);
+        admin = await createUser({ email: "boss@tests.solutionpay.co", role: ROLE_MAP.ADMIN } as any);
         server = new App().app.listen(0);
         await new Promise((resolve) => server.once("listening", resolve));
         base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -65,7 +65,7 @@ describe("withdrawing Ghana account balances from the mini dashboard", () => {
         // It moves money: Move money only
         const { user: viewer } = await (async () => {
             const role = await adminAccessService.createRole({ name: "Viewer", permissions: ["treasury.moves"] } as any, admin.id);
-            return { user: await createUser({ email: "viewer@example.test", role: ROLE_MAP.ADMIN, adminRoleId: role.id } as any) };
+            return { user: await createUser({ email: "viewer@tests.solutionpay.co", role: ROLE_MAP.ADMIN, adminRoleId: role.id } as any) };
         })();
         expect((await call("/protected/admin/providers/spotflow/sub-accounts/withdraw", viewer, body)).status).toBe(403);
         expect((await call("/protected/admin/providers/spotflow/sub-accounts/withdraw", admin, { ...body, confirm: false })).status).toBe(400);

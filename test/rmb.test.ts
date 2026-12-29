@@ -33,7 +33,7 @@ describe("RMB sends", () => {
 
     const send = (userId: string, amount: number) => new TransactionService().createAlipayTransaction(
         { amount, fromCurrency: "NGN", paymentMethod: "alipay", platform: "alipay", alipayNo: "13800138000", alipayName: "Li Wei", pin: TEST_PIN } as any,
-        { qrCodeUrl: "https://example.test/qr.png" },
+        { qrCodeUrl: "https://tests.solutionpay.co/qr.png" },
         userId,
     );
 

@@ -71,7 +71,7 @@ describe("HTTP API", () => {
 
     it("registers, completes sign-up and signs in", async () => {
         const registered = await call("POST", "/public/auth/register", {
-            email: "grace@example.test",
+            email: "grace@tests.solutionpay.co",
             password: "correct-horse-battery",
             firstName: "Grace",
             lastName: "Hopper",
@@ -79,17 +79,17 @@ describe("HTTP API", () => {
         });
         expect(registered.status).toBe(201);
         // Sign-up stops at "check your email": no way into step 2 yet
-        expect(registered.body.data).toMatchObject({ verificationRequired: true, email: "gr•••@example.test" });
+        expect(registered.body.data).toMatchObject({ verificationRequired: true, email: "gr•••@tests.solutionpay.co" });
         expect(registered.body.data.registrationToken).toBeUndefined();
 
         // Signing in before verifying sends a fresh link instead of a code
-        const early = await call("POST", "/public/auth/login", { email: "grace@example.test", password: "correct-horse-battery" });
+        const early = await call("POST", "/public/auth/login", { email: "grace@tests.solutionpay.co", password: "correct-horse-battery" });
         expect(early.status).toBe(403);
         expect(early.body.details?.code ?? early.body.data?.code ?? JSON.stringify(early.body)).toContain("EMAIL_NOT_VERIFIED");
-        expect(sentCodes.has("grace@example.test")).toBe(false);
+        expect(sentCodes.has("grace@tests.solutionpay.co")).toBe(false);
 
         // The emailed link verifies the address and opens step 2
-        const link = new URL(sentLinks.get("grace@example.test")!);
+        const link = new URL(sentLinks.get("grace@tests.solutionpay.co")!);
         expect(link.pathname).toBe("/auth/verify-email");
         const bad = await call("POST", "/public/auth/verify-email", { token: "not-a-token" });
         expect(bad.status).toBe(400);
@@ -106,21 +106,21 @@ describe("HTTP API", () => {
             ["Password123!", "That password is too easy to guess. Choose something less common."],
             ["Hopper#2024x", "Don't use your name or email in your password."],
         ]) {
-            const weak = await call("POST", "/public/auth/register", { email: "weak@example.test", password, firstName: "Grace", lastName: "Hopper", acceptedTerms: true });
+            const weak = await call("POST", "/public/auth/register", { email: "weak@tests.solutionpay.co", password, firstName: "Grace", lastName: "Hopper", acceptedTerms: true });
             expect(weak.status).toBe(400);
             expect(JSON.stringify(weak.body)).toContain(message);
         }
 
         const duplicate = await call("POST", "/public/auth/register", {
-            email: "GRACE@example.test", password: "correct-horse-battery", firstName: "Grace", lastName: "Hopper", acceptedTerms: true,
+            email: "GRACE@tests.solutionpay.co", password: "correct-horse-battery", firstName: "Grace", lastName: "Hopper", acceptedTerms: true,
         });
         expect(duplicate.status).toBe(409);
 
         // The Terms of Service and Privacy Policy must be accepted
-        const unaccepted = await call("POST", "/public/auth/register", { email: "terms@example.test", password: "correct-horse-battery", firstName: "Grace", lastName: "Hopper" });
+        const unaccepted = await call("POST", "/public/auth/register", { email: "terms@tests.solutionpay.co", password: "correct-horse-battery", firstName: "Grace", lastName: "Hopper" });
         expect(unaccepted.status).toBe(400);
         expect(JSON.stringify(unaccepted.body)).toContain("Accept the Terms of Service and Privacy Policy");
-        const saved = await (await import("../src/repositories/user.repository")).default.findByEmail("grace@example.test");
+        const saved = await (await import("../src/repositories/user.repository")).default.findByEmail("grace@tests.solutionpay.co");
         expect(saved?.termsVersion).toBe("2026-12-16");
         expect(saved?.termsAcceptedAt).toBeTruthy();
 
@@ -135,12 +135,12 @@ describe("HTTP API", () => {
         expect(completed.body.data.user.id).toBe(userId);
 
         // The password alone doesn't sign in: it sends a code to the email
-        const login = await call("POST", "/public/auth/login", { email: "grace@example.test", password: "correct-horse-battery" });
+        const login = await call("POST", "/public/auth/login", { email: "grace@tests.solutionpay.co", password: "correct-horse-battery" });
         expect(login.status).toBe(200);
-        expect(login.body.data).toMatchObject({ otpRequired: true, email: "gr•••@example.test" });
+        expect(login.body.data).toMatchObject({ otpRequired: true, email: "gr•••@tests.solutionpay.co" });
         expect(login.body.data.accessToken).toBeUndefined();
         const challengeId = login.body.data.challengeId;
-        const code = sentCodes.get("grace@example.test")!;
+        const code = sentCodes.get("grace@tests.solutionpay.co")!;
         expect(code).toMatch(/^\d{6}$/);
 
         const wrongCode = await call("POST", "/public/auth/login/verify", { challengeId, code: code === "000000" ? "111111" : "000000" });
@@ -156,15 +156,15 @@ describe("HTTP API", () => {
         const again = await call("POST", "/public/auth/login/verify", { challengeId, code });
         expect(again.status).toBe(401);
 
-        const wrong = await call("POST", "/public/auth/login", { email: "grace@example.test", password: "wrong-password!" });
+        const wrong = await call("POST", "/public/auth/login", { email: "grace@tests.solutionpay.co", password: "wrong-password!" });
         expect(wrong.status).toBe(401);
     });
 
     it("locks a code after 5 wrong tries, and only the newest sign-in's code works", async () => {
-        const first = await call("POST", "/public/auth/login", { email: "grace@example.test", password: "correct-horse-battery" });
-        const firstCode = sentCodes.get("grace@example.test")!;
-        const second = await call("POST", "/public/auth/login", { email: "grace@example.test", password: "correct-horse-battery" });
-        const code = sentCodes.get("grace@example.test")!;
+        const first = await call("POST", "/public/auth/login", { email: "grace@tests.solutionpay.co", password: "correct-horse-battery" });
+        const firstCode = sentCodes.get("grace@tests.solutionpay.co")!;
+        const second = await call("POST", "/public/auth/login", { email: "grace@tests.solutionpay.co", password: "correct-horse-battery" });
+        const code = sentCodes.get("grace@tests.solutionpay.co")!;
         expect((await call("POST", "/public/auth/login/verify", { challengeId: first.body.data.challengeId, code: firstCode })).status).toBe(401);
 
         const challengeId = second.body.data.challengeId;
@@ -184,11 +184,11 @@ describe("HTTP API", () => {
     });
 
     it("works when the browser sends an old shared-domain cookie alongside the current one", async () => {
-        const login = await call("POST", "/public/auth/login", { email: "grace@example.test", password: "correct-horse-battery" });
+        const login = await call("POST", "/public/auth/login", { email: "grace@tests.solutionpay.co", password: "correct-horse-battery" });
         const response = await fetch(`${base}/api/v1/public/auth/login/verify`, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ challengeId: login.body.data.challengeId, code: sentCodes.get("grace@example.test") }),
+            body: JSON.stringify({ challengeId: login.body.data.challengeId, code: sentCodes.get("grace@tests.solutionpay.co") }),
         });
         expect(response.status).toBe(200);
         const setCookies = response.headers.getSetCookie();
@@ -211,11 +211,11 @@ describe("HTTP API", () => {
     });
 
     it("signs out just this browser, and its refresh token stops working", async () => {
-        const login = await call("POST", "/public/auth/login", { email: "grace@example.test", password: "correct-horse-battery" });
+        const login = await call("POST", "/public/auth/login", { email: "grace@tests.solutionpay.co", password: "correct-horse-battery" });
         const verified = await fetch(`${base}/api/v1/public/auth/login/verify`, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ challengeId: login.body.data.challengeId, code: sentCodes.get("grace@example.test") }),
+            body: JSON.stringify({ challengeId: login.body.data.challengeId, code: sentCodes.get("grace@tests.solutionpay.co") }),
         });
         const refresh = verified.headers.getSetCookie().find((c) => c.startsWith("refreshToken=") && !/Domain=\.example\.test/i.test(c))!.split(";")[0];
         // Without "keep me signed in" the cookie ends with the browser session
@@ -231,8 +231,8 @@ describe("HTTP API", () => {
     });
 
     it("lets the mobile app refresh and sign out with the refresh token in the body", async () => {
-        const login = await call("POST", "/public/auth/login", { email: "grace@example.test", password: "correct-horse-battery", rememberMe: true });
-        const verified = await call("POST", "/public/auth/login/verify", { challengeId: login.body.data.challengeId, code: sentCodes.get("grace@example.test") });
+        const login = await call("POST", "/public/auth/login", { email: "grace@tests.solutionpay.co", password: "correct-horse-battery", rememberMe: true });
+        const verified = await call("POST", "/public/auth/login/verify", { challengeId: login.body.data.challengeId, code: sentCodes.get("grace@tests.solutionpay.co") });
         expect(verified.status).toBe(200);
         const { refreshToken } = verified.body.data;
         expect(refreshToken).toBeTruthy();
@@ -261,11 +261,11 @@ describe("HTTP API", () => {
             return (exp - iat) / 86400;
         };
         const signIn = async (headers: Record<string, string>) => {
-            const login = await call("POST", "/public/auth/login", { email: "grace@example.test", password: "correct-horse-battery" });
+            const login = await call("POST", "/public/auth/login", { email: "grace@tests.solutionpay.co", password: "correct-horse-battery" });
             return fetch(`${base}/api/v1/public/auth/login/verify`, {
                 method: "POST",
                 headers: { "content-type": "application/json", ...headers },
-                body: JSON.stringify({ challengeId: login.body.data.challengeId, code: sentCodes.get("grace@example.test") }),
+                body: JSON.stringify({ challengeId: login.body.data.challengeId, code: sentCodes.get("grace@tests.solutionpay.co") }),
             });
         };
 
@@ -309,7 +309,7 @@ describe("HTTP API", () => {
 
         // A reset link works once
         expect((await call("POST", "/protected/pin/forgot", {}, token)).status).toBe(200);
-        const resetToken = new URL(sentLinks.get("pin:grace@example.test")!).searchParams.get("token");
+        const resetToken = new URL(sentLinks.get("pin:grace@tests.solutionpay.co")!).searchParams.get("token");
         expect((await call("POST", "/public/auth/reset-pin", { token: resetToken, newPin: "3690" })).status).toBe(200);
         expect((await call("POST", "/protected/pin/verify", { pin: "3690" }, token)).status).toBe(200);
         expect((await call("POST", "/public/auth/reset-pin", { token: resetToken, newPin: "1470" })).status).toBe(401);
@@ -321,7 +321,7 @@ describe("HTTP API", () => {
         const user = me.body.data.user;
         expect(user.id).toBe(userId);
         expect(user._id).toBe(userId);
-        expect(user.email).toBe("grace@example.test");
+        expect(user.email).toBe("grace@tests.solutionpay.co");
         expect(user.role).toBe("USER");
         expect(user.identity).toEqual({ status: "unverified" });
         expect(user.password).toBeUndefined();
@@ -361,8 +361,8 @@ describe("HTTP API", () => {
     });
 
     it("changes the password with the current one, then signs out everywhere", async () => {
-        const login = await call("POST", "/public/auth/login", { email: "grace@example.test", password: "correct-horse-battery" });
-        const verified = await call("POST", "/public/auth/login/verify", { challengeId: login.body.data.challengeId, code: sentCodes.get("grace@example.test")! });
+        const login = await call("POST", "/public/auth/login", { email: "grace@tests.solutionpay.co", password: "correct-horse-battery" });
+        const verified = await call("POST", "/public/auth/login/verify", { challengeId: login.body.data.challengeId, code: sentCodes.get("grace@tests.solutionpay.co")! });
         const token = verified.body.data.accessToken;
 
         const wrong = await call("POST", "/protected/users/change-password", { currentPassword: "not-my-password", newPassword: "N3w-Secure!Pass" }, token);
@@ -377,7 +377,7 @@ describe("HTTP API", () => {
         expect(changed.status).toBe(200);
         await new Promise((resolve) => setTimeout(resolve, 1100));
         expect((await call("GET", "/protected/users/current", undefined, token)).status).toBe(401);
-        expect((await call("POST", "/public/auth/login", { email: "grace@example.test", password: "correct-horse-battery" })).status).toBe(401);
-        expect((await call("POST", "/public/auth/login", { email: "grace@example.test", password: "N3w-Secure!Pass" })).status).toBe(200);
+        expect((await call("POST", "/public/auth/login", { email: "grace@tests.solutionpay.co", password: "correct-horse-battery" })).status).toBe(401);
+        expect((await call("POST", "/public/auth/login", { email: "grace@tests.solutionpay.co", password: "N3w-Secure!Pass" })).status).toBe(200);
     });
 });

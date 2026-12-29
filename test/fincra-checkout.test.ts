@@ -3,7 +3,7 @@ import fincraService, { FINCRA_CHECKOUT_METHODS, FincraError } from "../src/serv
 
 describe("Fincra checkout", () => {
     const input = {
-        currency: "GHS" as const, amount: 40, customer: { name: "Christabel Assuming", email: "c@example.test" },
+        currency: "GHS" as const, amount: 40, customer: { name: "Christabel Assuming", email: "c@tests.solutionpay.co" },
         feeBearer: "business" as const, reference: "GHS-1",
     };
 

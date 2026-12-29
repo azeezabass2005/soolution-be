@@ -32,8 +32,8 @@ describe("payment links through YellowCard and OGateway: editable and reusable",
             const owner = await createUser();
             const link: any = await paymentLinkService.create(owner.id, { currency, amount: 1000, usage: "single", collect: ["email"], ...(country ? { country } : {}) } as any);
             expect(link).toMatchObject({ usage: "reusable", collect: [] });
-            const edited = await paymentLinkService.update(owner.id, link.id, { amount: 1500, title: "Edited", collect: ["name"], redirectUrl: "https://shop.example.test/ok" });
-            expect(edited).toMatchObject({ slug: link.slug, amount: 1500, title: "Edited", collect: ["name"], redirectUrl: "https://shop.example.test/ok", currency, country: country ?? null });
+            const edited = await paymentLinkService.update(owner.id, link.id, { amount: 1500, title: "Edited", collect: ["name"], redirectUrl: "https://shop.tests.solutionpay.co/ok" });
+            expect(edited).toMatchObject({ slug: link.slug, amount: 1500, title: "Edited", collect: ["name"], redirectUrl: "https://shop.tests.solutionpay.co/ok", currency, country: country ?? null });
             expect((await paymentLinkService.list(owner.id))[0]).toMatchObject({ amount: 1500, title: "Edited" });
         });
     }

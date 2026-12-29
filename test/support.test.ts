@@ -57,7 +57,7 @@ describe("support and disputes", () => {
         const boss = await createUser({ role: ROLE_MAP.ADMIN } as any);
         const role = await adminAccessService.createRole({ name: "Support desk", permissions: ["support"] }, boss.id);
         const agent = await createUser({ role: ROLE_MAP.ADMIN, adminRoleId: role.id } as any);
-        const user = await createUser({ email: "help.me@example.test" });
+        const user = await createUser({ email: "help.me@tests.solutionpay.co" });
 
         const opened = await call("POST", "/protected/support", user, { subject: "Can't add money", body: "My transfer hasn't shown up." });
         expect(opened.status).toBe(201);
@@ -69,7 +69,7 @@ describe("support and disputes", () => {
 
         const replied = await call("POST", `/protected/admin/support/${id}/messages`, agent, { body: "We've found it, it lands in 10 minutes." });
         expect(replied.body.data).toMatchObject({ status: "answered", assignedTo: agent.id });
-        expect(sentToUsers.at(-1)).toMatchObject({ to: "help.me@example.test", title: "New reply: Can't add money" });
+        expect(sentToUsers.at(-1)).toMatchObject({ to: "help.me@tests.solutionpay.co", title: "New reply: Can't add money" });
         // The user sees the team's reply, not who wrote it
         const mine = (await call("GET", `/protected/support/${id}`, user)).body.data;
         expect(mine.messages.map((m: any) => m.fromTeam)).toEqual([false, true]);
@@ -89,10 +89,10 @@ describe("support and disputes", () => {
         const boss = await createUser({ role: ROLE_MAP.ADMIN } as any);
         const role = await adminAccessService.createRole({ name: "Support desk 2", permissions: ["support"] }, boss.id);
         const agent = await createUser({ role: ROLE_MAP.ADMIN, adminRoleId: role.id } as any);
-        const user = await createUser({ email: "reach.out@example.test" });
+        const user = await createUser({ email: "reach.out@tests.solutionpay.co" });
         const started = await call("POST", "/protected/admin/support", agent, { userId: user.id, subject: "About your top-up", body: "Your top-up is held for a quick check." });
         expect(started.body.data).toMatchObject({ kind: "support", status: "answered", messages: [{ fromTeam: true, body: "Your top-up is held for a quick check." }] });
-        expect(sentToUsers.at(-1)).toMatchObject({ to: "reach.out@example.test", title: "Message from SolutionPay: About your top-up" });
+        expect(sentToUsers.at(-1)).toMatchObject({ to: "reach.out@tests.solutionpay.co", title: "Message from SolutionPay: About your top-up" });
         const id = started.body.data.id;
         expect((await call("POST", `/protected/support/${id}/messages`, user, { body: "Okay, thanks" })).body.data.status).toBe("open");
         // Someone without support access can't

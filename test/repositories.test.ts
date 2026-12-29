@@ -54,10 +54,10 @@ describe("repositories", () => {
         });
 
         it("allows one account per email (case-insensitive) and per BVN", async () => {
-            await createUser({ email: "Same@Example.test", identityBvnHash: "bvn-x" });
+            await createUser({ email: "Same@Tests.solutionpay.co", identityBvnHash: "bvn-x" });
             const service = new UserService();
-            await expect(service.register({ email: "same@example.test", password: "x", firstName: "A", lastName: "B" })).rejects.toMatchObject({ response_code: 409 });
-            expect((await service.findByEmail("SAME@example.TEST"))?.email).toBe("Same@Example.test");
+            await expect(service.register({ email: "same@tests.solutionpay.co", password: "x", firstName: "A", lastName: "B" })).rejects.toMatchObject({ response_code: 409 });
+            expect((await service.findByEmail("SAME@tests.SOLUTIONPAY.co"))?.email).toBe("Same@Tests.solutionpay.co");
 
             const other = await createUser();
             await expect(userRepository.updateIdentity(other.id, { bvnHash: "bvn-x" })).rejects.toSatisfy((error) => isUniqueViolation(error, "users_identity_bvn_hash_key"));

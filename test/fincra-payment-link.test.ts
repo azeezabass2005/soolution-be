@@ -110,11 +110,11 @@ describe("payment links paid on Fincra's page (XOF, KES, XAF…)", () => {
             const link = await linkFor(currency, country);
             expect((await paymentLinkService.getPublic(link.slug) as any).checkout).toBe(true);
             fincra.createCheckout.mockResolvedValue({ link: "https://checkout.fincra.com/pay/x", reference: "fcr-1" });
-            const payment: any = await paymentLinkService.pay(link.slug, { method: "checkout", momoNetwork: "mtn", momoName: "Ama Payer", momoNumber: typed, email: "ama@example.test" } as any);
+            const payment: any = await paymentLinkService.pay(link.slug, { method: "checkout", momoNetwork: "mtn", momoName: "Ama Payer", momoNumber: typed, email: "ama@tests.solutionpay.co" } as any);
             expect(payment.checkoutUrl).toBe("https://checkout.fincra.com/pay/x");
             expect(fincra.createCheckout).toHaveBeenLastCalledWith(expect.objectContaining({
                 currency, amount: 5000,
-                customer: { name: "Ama Payer", email: "ama@example.test", phoneNumber: expected },
+                customer: { name: "Ama Payer", email: "ama@tests.solutionpay.co", phoneNumber: expected },
             }));
         });
     }
@@ -122,7 +122,7 @@ describe("payment links paid on Fincra's page (XOF, KES, XAF…)", () => {
     it("gives Fincra the mobile money number (with its country's code), not a contact phone typed another way", async () => {
         const link = await linkFor("XOF", "SN");
         fincra.createCheckout.mockResolvedValue({ link: "https://checkout.fincra.com/pay/z", reference: "fcr-3" });
-        await paymentLinkService.pay(link.slug, { method: "checkout", momoNetwork: "orange", momoName: "Awa Payer", momoNumber: "77 123 45 67", payerPhone: "+229 01 97 00 00 00", email: "awa@example.test" } as any);
+        await paymentLinkService.pay(link.slug, { method: "checkout", momoNetwork: "orange", momoName: "Awa Payer", momoNumber: "77 123 45 67", payerPhone: "+229 01 97 00 00 00", email: "awa@tests.solutionpay.co" } as any);
         expect(fincra.createCheckout).toHaveBeenLastCalledWith(expect.objectContaining({ customer: expect.objectContaining({ phoneNumber: "+221771234567" }) }));
     });
 

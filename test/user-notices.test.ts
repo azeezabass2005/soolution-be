@@ -70,7 +70,7 @@ describe("user notices and the inbox", () => {
     };
 
     it("tells the user once how each send and receive ended, and nothing for a receive the payer abandoned", async () => {
-        const user = await createUser({ email: "ada.notices@example.test" });
+        const user = await createUser({ email: "ada.notices@tests.solutionpay.co" });
         await send(user.id, "SEND-OK", "completed", { completedAt: new Date() });
         await send(user.id, "SEND-BAD", "failed", { failedAt: new Date(), cancelReason: "The recipient's account is closed" });
         await send(user.id, "SEND-CANCEL", "cancelled");

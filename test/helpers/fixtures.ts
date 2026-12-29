@@ -19,7 +19,7 @@ let pinHash: string | undefined;
 export async function createUser(overrides: Partial<Parameters<typeof userRepository.create>[0]> = {}): Promise<User> {
     pinHash ??= (await HashService.hashPassword(TEST_PIN)).password;
     const user = await userRepository.create({
-        email: `user-${crypto.randomUUID()}@example.test`,
+        email: `user-${crypto.randomUUID()}@tests.solutionpay.co`,
         password: "hashed",
         firstName: "Ada",
         lastName: "Lovelace",

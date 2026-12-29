@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from "express";
+import { DISPOSABLE_EMAIL_MESSAGE, isBlockedEmail } from "../services/email-policy.service";
 import platformSettingsService from "../services/platform-settings.service";
 import errorResponseMessage, { ErrorSeverity } from "../common/messages/error-response-message";
 import { ROLE_MAP } from "../common/constant";
@@ -39,9 +40,14 @@ export const loginsPausedError = (note?: string) =>
  * Why `user` can't be signed in right now, or null: a suspended or
  * deactivated account, or sign-ins paused (admins can always sign in).
  */
-export async function signInBlock(user: { status?: string; role?: number }) {
+export async function signInBlock(user: { status?: string; role?: number; email?: string | null }) {
     if (user.status && user.status !== "active") {
         return errorResponseMessage.createError(401, `Your account has been ${user.status}. ${contact}`, ErrorSeverity.LOW, { code: "ACCOUNT_SUSPENDED" });
+    }
+    // A temporary or fake email address (guerrillamail, example.com, ...) can't use an account,
+    // including ones opened before sign-up refused them
+    if (user.role !== ROLE_MAP.ADMIN && isBlockedEmail(user.email)) {
+        return errorResponseMessage.createError(403, DISPOSABLE_EMAIL_MESSAGE, ErrorSeverity.LOW, { code: "DISPOSABLE_EMAIL" });
     }
     if (user.role !== ROLE_MAP.ADMIN) {
         const { pause } = await platformSettingsService.getOperations();

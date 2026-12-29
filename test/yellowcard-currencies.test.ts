@@ -98,7 +98,7 @@ describe("which ways money moves, per direction", () => {
         expect(config).toMatchObject({ send: true, receive: false, channels: { send: ["bank"], receive: [] } });
         await yellowCardService.submitPaymentRequest({
             channelType: "bank", country: "ZA", currency: "ZAR", sequenceId: "s1", localAmount: 100,
-            sender: { name: "Ada Obi", email: "ada@example.test" } as any,
+            sender: { name: "Ada Obi", email: "ada@tests.solutionpay.co" } as any,
             destination: { accountName: "Thabo", accountNumber: "123", accountType: "bank", networkId: "absa", country: "ZA" },
         });
         expect(posted[0].channelType).toBe("bank");
@@ -128,7 +128,7 @@ describe("YellowCard collections always carry a return address", () => {
         const post = vi.spyOn(svc, "post").mockImplementation(async (_path: any, body: any) => { posted.push(body); return { id: "c1" }; });
         const send = (redirectUrl?: string) => yellowCardService.submitCollectionRequest({
             channelType: "momo", country: "CM", currency: "XAF", sequenceId: "s1", localAmount: 1000,
-            sender: { name: "Ada Obi", email: "ada@example.test" } as any, redirectUrl,
+            sender: { name: "Ada Obi", email: "ada@tests.solutionpay.co" } as any, redirectUrl,
         });
         await send();
         await send(`${base}/pay/abc`);

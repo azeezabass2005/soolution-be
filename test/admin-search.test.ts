@@ -48,7 +48,7 @@ describe("Admin search and the full user list", () => {
     });
 
     it("lists every user, not just the newest 300", async () => {
-        for (let i = 0; i < 305; i++) await userRepository.create({ email: `bulk-${i}-${Math.random()}@example.test`, password: "x", firstName: "B", lastName: "U" } as any);
+        for (let i = 0; i < 305; i++) await userRepository.create({ email: `bulk-${i}-${Math.random()}@tests.solutionpay.co`, password: "x", firstName: "B", lastName: "U" } as any);
         const all = await userRepository.listAll();
         expect(all.length).toBeGreaterThan(305);
         expect(all.some((u) => u.id === userId)).toBe(true);

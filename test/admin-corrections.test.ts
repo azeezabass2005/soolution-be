@@ -74,11 +74,11 @@ describe("admin corrections", () => {
 
     it("shows the team which admin replied, and never the customer", async () => {
         const user = await createUser();
-        const admin = await createUser({ role: ROLE_MAP.ADMIN as any, email: "agent.one@example.test" } as any);
+        const admin = await createUser({ role: ROLE_MAP.ADMIN as any, email: "agent.one@tests.solutionpay.co" } as any);
         const ticket: any = await supportService.open(user.id, { kind: "support", subject: "Help", body: "My payment is stuck" });
         const team: any = await supportService.replyAsTeam(["support"], admin.id, ticket.id, "Looking into it");
         const reply = team.messages.find((m: any) => m.fromTeam);
-        expect(reply.by).toMatchObject({ email: "agent.one@example.test" });
+        expect(reply.by).toMatchObject({ email: "agent.one@tests.solutionpay.co" });
         const mine: any = await supportService.getMine(user.id, ticket.id);
         expect(mine.messages.find((m: any) => m.fromTeam).by).toBeUndefined();
     });

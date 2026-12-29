@@ -1,4 +1,5 @@
 import { LEGAL_TERMS_VERSION } from "../../../common/legal";
+import emailPolicy, { DISPOSABLE_EMAIL_MESSAGE, isBlockedEmail } from "../../../services/email-policy.service";
 import userRepository from "../../../repositories/user.repository";
 import inboxService from "../../../services/inbox.service";
 import {NextFunction, Request, Response} from "express";
@@ -165,6 +166,9 @@ class AuthController extends BaseController {
             const phone = typeof phoneNumber === "string" && phoneNumber.trim() ? phoneNumber.trim() : undefined;
             // An older client's single number is the WhatsApp number (and the phone, as before)
             const whatsapp = typeof whatsappNumber === "string" && whatsappNumber.trim() ? whatsappNumber.trim() : phone;
+
+            // No temporary or fake addresses (a list, reserved test names, and where the domain's mail goes)
+            await emailPolicy.assertCanRegister(email);
 
             // One account per email and per phone number
             const existingUser = await this.userService.findByEmail(String(email ?? "").trim());
@@ -613,6 +617,8 @@ class AuthController extends BaseController {
             if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
                 return next(errorResponseMessage.payloadIncorrect("Enter a valid email address"));
             }
+            // No reset emails to temporary inboxes
+            if (isBlockedEmail(email)) return next(errorResponseMessage.createError(403, DISPOSABLE_EMAIL_MESSAGE, ErrorSeverity.LOW, { code: "DISPOSABLE_EMAIL" }));
 
             // Same answer whether or not the account exists, so this can't be used to find accounts
             this.sendSuccess(res, {

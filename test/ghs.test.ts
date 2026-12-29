@@ -389,7 +389,7 @@ describe("GHS through Fincra", () => {
             const link = await paymentLinkService.create(owner.id, { currency: "GHS", amount: 100, usage: "reusable" });
             fincra.createCheckout.mockResolvedValue({ link: "https://checkout.fincra.com/pay/abc", reference: "fcr-p-1" });
             const payment: any = await paymentLinkService.pay(link.slug, {
-                method: "momo", momoNetwork: "MTN Momo", momoNumber: "0241234567", momoName: "Kwame Asante", email: "kwame@example.test",
+                method: "momo", momoNetwork: "MTN Momo", momoNumber: "0241234567", momoName: "Kwame Asante", email: "kwame@tests.solutionpay.co",
             });
             return { owner, link, payment };
         };
@@ -472,7 +472,7 @@ describe("GHS through Fincra", () => {
         });
 
         describe("charging the payer's phone directly", () => {
-            const payer = { method: "momo", momoNetwork: "MTN Momo", momoNumber: "0241234567", momoName: "Kwame Asante", email: "kwame@example.test" };
+            const payer = { method: "momo", momoNetwork: "MTN Momo", momoNumber: "0241234567", momoName: "Kwame Asante", email: "kwame@tests.solutionpay.co" };
             const link = async () => paymentLinkService.create((await createUser()).id, { currency: "GHS", amount: 100, usage: "reusable" });
 
             it("prompts the payer's phone instead of sending them to a second form, and credits when Fincra confirms", async () => {
@@ -519,7 +519,7 @@ describe("GHS through Fincra", () => {
             const owner = await createUser();
             const link = await paymentLinkService.create(owner.id, { currency: "GHS", usage: "reusable" });
             expect((await paymentLinkService.getPublic(link.slug)).limits).toEqual({ min: 50, max: 1_000 });
-            const payer = { method: "momo", momoNetwork: "MTN Momo", momoNumber: "0241234567", momoName: "Kwame Asante", email: "kwame@example.test" };
+            const payer = { method: "momo", momoNetwork: "MTN Momo", momoNumber: "0241234567", momoName: "Kwame Asante", email: "kwame@tests.solutionpay.co" };
             await expect(paymentLinkService.pay(link.slug, { ...payer, amount: 2_000 } as any)).rejects.toMatchObject({ message: "The most this link accepts in one payment is GHS 1,000." });
             await expect(paymentLinkService.pay(link.slug, { ...payer, amount: 10 } as any)).rejects.toMatchObject({ message: "The smallest amount per transaction is GHS 50." });
             expect(fincra.createCheckout).not.toHaveBeenCalled();
@@ -533,7 +533,7 @@ describe("GHS through Fincra", () => {
                 amount: 100,
                 reference: payment.reference,
                 // The payer's number prefills Fincra's page
-                customer: { name: "Kwame Asante", email: "kwame@example.test", phoneNumber: "+233241234567" },
+                customer: { name: "Kwame Asante", email: "kwame@tests.solutionpay.co", phoneNumber: "+233241234567" },
                 redirectUrl: expect.stringContaining(`/pay/${link.slug}`),
             }));
 
@@ -722,20 +722,20 @@ describe("GHS through Fincra", () => {
             const owner = await createUser();
             const link = await paymentLinkService.create(owner.id, {
                 currency: "GHS", amount: 100, usage: "reusable",
-                redirectUrl: "https://shop.example.test/thanks?order=42", collect: ["name", "email", "phone", "email"],
+                redirectUrl: "https://shop.tests.solutionpay.co/thanks?order=42", collect: ["name", "email", "phone", "email"],
             });
             // Email isn't a separate ask: the payment page always has an email field
-            expect(link).toMatchObject({ redirectUrl: "https://shop.example.test/thanks?order=42", collect: ["name", "phone"] });
+            expect(link).toMatchObject({ redirectUrl: "https://shop.tests.solutionpay.co/thanks?order=42", collect: ["name", "phone"] });
             expect(await paymentLinkService.getPublic(link.slug)).toMatchObject({ collect: ["name", "phone"], redirects: true });
 
             const momo = { method: "momo", momoNetwork: "MTN Momo", momoNumber: "0241234567", momoName: "Kwame Asante" };
-            await expect(paymentLinkService.pay(link.slug, { ...momo, email: "kwame@example.test" }))
+            await expect(paymentLinkService.pay(link.slug, { ...momo, email: "kwame@tests.solutionpay.co" }))
                 .rejects.toMatchObject({ response_code: 400, details: { issues: expect.arrayContaining([expect.objectContaining({ path: "payerName" }), expect.objectContaining({ path: "payerPhone" })]) } });
 
             fincra.createCheckout.mockResolvedValue({ link: "https://checkout.fincra.com/pay/abc", reference: "fcr-p-9" });
-            const payment: any = await paymentLinkService.pay(link.slug, { ...momo, email: "kwame@example.test", payerName: "Kwame A. Asante", payerPhone: "+233 24 123 4567" });
+            const payment: any = await paymentLinkService.pay(link.slug, { ...momo, email: "kwame@tests.solutionpay.co", payerName: "Kwame A. Asante", payerPhone: "+233 24 123 4567" });
             const stored = await transactionRepository.findByReference(payment.reference);
-            expect(stored?.payer).toMatchObject({ name: "Kwame A. Asante", email: "kwame@example.test", phone: "+233 24 123 4567" });
+            expect(stored?.payer).toMatchObject({ name: "Kwame A. Asante", email: "kwame@tests.solutionpay.co", phone: "+233 24 123 4567" });
 
             // Not until it's paid
             fincra.getCheckout.mockResolvedValue({ status: "pending", amount: 100, currency: "GHS" });
@@ -745,7 +745,7 @@ describe("GHS through Fincra", () => {
             const done: any = await paymentLinkService.paymentStatus(link.slug, payment.reference);
             expect(done.status).toBe("completed");
             const back = new URL(done.redirectUrl);
-            expect(back.origin + back.pathname).toBe("https://shop.example.test/thanks");
+            expect(back.origin + back.pathname).toBe("https://shop.tests.solutionpay.co/thanks");
             expect(Object.fromEntries(back.searchParams)).toEqual({ order: "42", reference: payment.reference, status: "completed" });
         });
 
@@ -759,9 +759,9 @@ describe("GHS through Fincra", () => {
             const owner = await createUser();
             const link = await paymentLinkService.create(owner.id, { currency: "GHS", amount: 100, title: "Rice" });
             const edited = await paymentLinkService.update(owner.id, link.id, {
-                amount: 250, title: "Beans", collect: ["phone", "email"], redirectUrl: "https://shop.example.test/done",
+                amount: 250, title: "Beans", collect: ["phone", "email"], redirectUrl: "https://shop.tests.solutionpay.co/done",
             });
-            expect(edited).toMatchObject({ slug: link.slug, currency: "GHS", amount: 250, title: "Beans", collect: ["phone"], redirectUrl: "https://shop.example.test/done", active: true });
+            expect(edited).toMatchObject({ slug: link.slug, currency: "GHS", amount: 250, title: "Beans", collect: ["phone"], redirectUrl: "https://shop.tests.solutionpay.co/done", active: true });
             expect(await paymentLinkService.getPublic(link.slug)).toMatchObject({ amount: 250, title: "Beans", collect: ["phone"], redirects: true });
 
             // Clearing: any amount, no title, no thank-you page
@@ -792,7 +792,7 @@ describe("GHS through Fincra", () => {
 
         it("only redirects to a real web address", async () => {
             const owner = await createUser();
-            for (const redirectUrl of ["javascript:alert(1)", "shop.example.test", "http://shop.example.test", "ftp://x.test"]) {
+            for (const redirectUrl of ["javascript:alert(1)", "shop.tests.solutionpay.co", "http://shop.tests.solutionpay.co", "ftp://x.test"]) {
                 await expect(paymentLinkService.create(owner.id, { currency: "GHS", usage: "reusable", redirectUrl })).rejects.toMatchObject({ response_code: 400 });
             }
             await expect(paymentLinkService.create(owner.id, { currency: "GHS", usage: "reusable", collect: ["passport"] })).rejects.toMatchObject({ response_code: 400 });
@@ -953,7 +953,7 @@ describe("GHS through Fincra", () => {
             const { default: userRepository } = await import("../src/repositories/user.repository");
             const owner = await createUser();
             const link = await paymentLinkService.create(owner.id, { currency: "GHS", amount: 100, usage: "reusable" });
-            const payer = { method: "momo", momoNetwork: "MTN Momo", momoNumber: "0241234567", momoName: "Kwame Asante", email: "kwame@example.test" };
+            const payer = { method: "momo", momoNetwork: "MTN Momo", momoNumber: "0241234567", momoName: "Kwame Asante", email: "kwame@tests.solutionpay.co" };
 
             await setPause({ payments: true });
             expect((await paymentLinkService.getPublic(link.slug))).toMatchObject({ available: false, unavailableReason: "paused" });
