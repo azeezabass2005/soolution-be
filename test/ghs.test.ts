@@ -236,8 +236,17 @@ describe("GHS through Fincra", () => {
             expect(waiting.holds[0].payload).toMatchObject({ waitingFor: "liquidity", provider: "fincra" });
         });
 
-        it("pays a Ghana bank by Fincra's code and SWIFT code", async () => {
+        it("keeps Ghana bank sends to beta users: anyone else is refused before anything is charged", async () => {
             const user = await createUser();
+            await fundWallet(user.id, 50_000);
+            await expect(send(user.id, { destination: { accountType: "bank", accountName: "Ama Owusu", accountNumber: "1234567890123", bank: "ABNGGHAC" } }))
+                .rejects.toMatchObject({ details: { code: "FEATURE_UNAVAILABLE", feature: "ghs_bank_send" } });
+            expect(fincra.createPayout).not.toHaveBeenCalled();
+            expect(await walletBalance(user.id)).toBe(50_000);
+        });
+
+        it("pays a Ghana bank by Fincra's code and SWIFT code", async () => {
+            const user = await createUser({ betaTester: true } as any);
             await fundWallet(user.id, 50_000);
             fincra.createPayout.mockResolvedValue({ reference: "FP_GH_3", status: "processing" });
             await send(user.id, { destination: { accountType: "bank", accountName: "Ama Owusu", accountNumber: "1234567890123", bank: "ABNGGHAC" } });
@@ -248,7 +257,7 @@ describe("GHS through Fincra", () => {
         });
 
         it("finds a bank picked from the built-in Ghana list by name", async () => {
-            const user = await createUser();
+            const user = await createUser({ betaTester: true } as any);
             await fundWallet(user.id, 50_000);
             fincra.createPayout.mockResolvedValue({ reference: "FP_GH_4", status: "processing" });
             await send(user.id, { destination: { accountType: "bank", accountName: "Ama Owusu", accountNumber: "1234567890123", bank: "Access Bank Ghana Limited" } });

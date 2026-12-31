@@ -50,6 +50,14 @@ export const FEATURES: FeatureDef[] = [
         defaultMode: "beta",
     },
     {
+        key: "ghs_bank_send",
+        label: "Ghana bank sends",
+        description: "Sending cedis to a Ghana bank account (paid out by Fincra). Beta users only until you open it.",
+        // Checked where the send is made (a bank destination), not by route
+        routes: [],
+        defaultMode: "beta",
+    },
+    {
         key: "marketplace",
         label: "Marketplace",
         description: "The Marketplace page in the user's menu.",

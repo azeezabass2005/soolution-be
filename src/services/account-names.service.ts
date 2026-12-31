@@ -1,7 +1,9 @@
 import { and, eq, sql } from "drizzle-orm";
 import { knownAccounts, transactionDetails, transactions } from "../db/schema";
 import { exec } from "../repositories/utils";
-import { COUNTRY_DIAL_CODE, CURRENCY_COUNTRY } from "../common/payment-link.constants";
+import { COUNTRY_DIAL_CODE, CURRENCY_COUNTRY, YELLOWCARD_FLOW_CURRENCIES, ycCountryFor } from "../common/payment-link.constants";
+import yellowCardService from "./yellowcard.service";
+import { pickYellowCardNetwork } from "../utils/momo-network.utils";
 import fincraService from "./fincra.service";
 import logger from "../utils/logger.utils";
 
@@ -33,8 +35,8 @@ const cleanName = (name: unknown) => String(name ?? "").replace(/\s+/g, " ").tri
 
 /**
  * The name on a mobile money wallet (or bank account) when it's typed:
- * first from Fincra's live lookup where it offers one (mobile money), then
- * from accounts paid or paid from successfully before. The
+ * first from the providers' live lookups (Fincra, then YellowCard, mobile
+ * money), then from accounts paid or paid from successfully before. The
  * app fills the name in and lets the user change it.
  */
 class AccountNamesService {
@@ -61,12 +63,36 @@ class AccountNamesService {
             }
         }
 
+        // Then YellowCard's wallet check, for its countries (Botswana, Malawi, DR Congo… and where Fincra had no name)
+        if (kind === "momo" && input.network && (YELLOWCARD_FLOW_CURRENCIES as readonly string[]).includes(currency)) {
+            const name = await this.yellowCardName(currency, accountNumber, input.network, input.country);
+            if (name) return { accountName: name, source: "provider" };
+        }
+
         // No live answer: the name from an earlier successful payment to or from this account
         const [known] = await exec().select().from(knownAccounts)
             .where(and(eq(knownAccounts.currency, currency), eq(knownAccounts.kind, kind), eq(knownAccounts.accountNumber, accountNumber)))
             .limit(1);
         if (known) return { accountName: known.accountName, source: "history" };
         return null;
+    }
+
+    /** The wallet's name from YellowCard, by the network's YellowCard id; null when it has none (never throws) */
+    private async yellowCardName(currency: string, accountNumber: string, network: string, country?: string | null): Promise<string | null> {
+        try {
+            const where = ycCountryFor(currency, country);
+            if (!where) return null;
+            const data: any = await yellowCardService.getNetworks(where);
+            const networks: any[] = Array.isArray(data?.networks) ? data.networks : Array.isArray(data) ? data : [];
+            const picked = pickYellowCardNetwork(networks, { accountType: "momo", provider: network });
+            if (!picked?.id) return null;
+            const result: any = await yellowCardService.resolveMobileMoneyAccount(`+${accountNumber}`, String(picked.id), where, { quiet: true });
+            return cleanName(result?.accountName ?? result?.account_name ?? result?.name) || null;
+        } catch (error: any) {
+            // Not found, or YellowCard doesn't name wallets there: the user types the name
+            logger.info("Account name lookup: none from YellowCard", { currency, status: error?.response?.status, error: error?.response?.data?.message || error?.message });
+            return null;
+        }
     }
 
     /**

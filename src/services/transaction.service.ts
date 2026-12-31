@@ -2213,6 +2213,11 @@ class TransactionService {
         await this.pinService.verifyPin(userId, pin);
 
         const isMomo = destination.accountType !== 'bank';
+        // Ghana bank accounts: open to beta users (and anyone an admin turns it on for) until it's opened to all
+        if (currency === 'GHS' && !isMomo) {
+            const sender = await userRepository.findById(userId);
+            await featuresService.assert('ghs_bank_send', sender ?? {});
+        }
         // Where the money goes, checked before anything is charged
         const beneficiaryTarget = await this.fincraPayoutTarget(currency, country, destination);
 

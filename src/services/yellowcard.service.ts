@@ -296,7 +296,8 @@ class YellowCardService {
     /**
      * Make an authenticated POST request with retry for transient errors.
      */
-    private async post(path: string, body?: any, retries = 2) {
+    /** `quiet`: a refusal is an expected answer (a name lookup that finds nothing), logged as info, not an error */
+    private async post(path: string, body?: any, retries = 2, quiet = false) {
         let lastError: any;
         for (let attempt = 0; attempt <= retries; attempt++) {
             try {
@@ -329,7 +330,7 @@ class YellowCardService {
                     await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
                     continue;
                 }
-                logger.error("YellowCard POST raw error", {
+                const details = {
                     path,
                     isAxiosError: error?.isAxiosError,
                     responseStatus: error?.response?.status,
@@ -337,7 +338,9 @@ class YellowCardService {
                     errorName: error?.name,
                     errorMessage: error?.message,
                     errorCode: error?.code,
-                });
+                };
+                if (quiet && error?.response) logger.info("YellowCard POST raw error", details);
+                else logger.error("YellowCard POST raw error", details);
                 if (error?.response?.data) {
                     const ycData = error.response.data;
                     const enrichedError: any = new Error(
@@ -757,13 +760,15 @@ class YellowCardService {
     /**
      * Resolve/validate a mobile money account before sending payment.
      */
-    public async resolveMobileMoneyAccount(accountNumber: string, networkId: string, country: string) {
+    public async resolveMobileMoneyAccount(accountNumber: string, networkId: string, country: string, options: { quiet?: boolean } = {}) {
         try {
-            const data = await this.post("/details/momo", { accountNumber, networkId, country });
+            const data = await this.post("/details/momo", { accountNumber, networkId, country }, 2, options.quiet);
             logger.info("YellowCard: resolveMobileMoneyAccount success");
             return data;
         } catch (error: any) {
-            logger.error("YellowCard: resolveMobileMoneyAccount failed", { error: error?.response?.data || error?.message || error });
+            const details = { error: error?.response?.data || error?.message || error };
+            if (options.quiet) logger.info("YellowCard: resolveMobileMoneyAccount failed", details);
+            else logger.error("YellowCard: resolveMobileMoneyAccount failed", details);
             throw error;
         }
     }

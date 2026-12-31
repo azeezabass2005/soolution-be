@@ -80,7 +80,7 @@ describe("beta features", () => {
         expect((await call("PUT", `/protected/features/admin/users/${tester.id}`, boss, { beta: true })).body.data).toMatchObject({ id: tester.id, beta: true });
 
         expect((await call("GET", "/protected/features", user)).body.data.features).toMatchObject({ payment_links: false, marketplace: false });
-        expect((await call("GET", "/protected/features", tester)).body.data).toMatchObject({ beta: true, features: { payment_links: true, marketplace: false }, betaFeatures: ["payment_links", "ghana_account"] });
+        expect((await call("GET", "/protected/features", tester)).body.data).toMatchObject({ beta: true, features: { payment_links: true, marketplace: false }, betaFeatures: ["payment_links", "ghana_account", "ghs_bank_send"] });
         expect((await call("GET", "/protected/features", boss)).body.data.features).toMatchObject({ payment_links: true, marketplace: true });
         // A feature turned on for one user reaches them whatever its mode (unless off)
         await exec().update(users).set({ featureGrants: ["payment_links"] }).where(eq(users.id, user.id));
@@ -129,7 +129,7 @@ describe("beta features", () => {
         expect(await gated("POST", "/protected/yellowcard", user)).toBe(true);
         expect(await gated("POST", "/protected/yellowcard/collect", user)).toBe(false);
         expect(await gated("POST", "/protected/wallet/exchange/quote", user)).toBe(false);
-        expect((await call("GET", "/protected/features", user)).body.data.features).toEqual({ payment_links: true, african_sends: false, african_receives: true, wallet_exchange: true, ghana_account: false, marketplace: true });
+        expect((await call("GET", "/protected/features", user)).body.data.features).toEqual({ payment_links: true, african_sends: false, african_receives: true, wallet_exchange: true, ghana_account: false, ghs_bank_send: false, marketplace: true });
 
         // Receives off: the reverse
         await setModes(boss, { african_sends: "on", african_receives: "off" });

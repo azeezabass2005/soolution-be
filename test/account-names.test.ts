@@ -9,6 +9,17 @@ vi.mock("../src/services/fincra.service", async (importOriginal) => {
     } };
 });
 
+vi.mock("../src/services/yellowcard.service", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("../src/services/yellowcard.service")>();
+    return { ...actual, default: {
+        getNetworks: vi.fn(async () => ({ networks: [
+            { id: "orange-bw", name: "Orange Money", status: "active", accountNumberType: "phone" },
+            { id: "1d6a7158-ba12-4db4-9ffe-9b2d3de79ea0", name: "Mobile Money", status: "active", accountNumberType: "phone" },
+        ] })),
+        resolveMobileMoneyAccount: vi.fn(async () => ({ accountName: "NEO  MOLEFE" })),
+    } };
+});
+
 import { resetTestDatabase, startTestDatabase, stopTestDatabase } from "./helpers/db";
 import { bootstrapLedger, createUser } from "./helpers/fixtures";
 import { eq } from "drizzle-orm";
@@ -62,6 +73,14 @@ describe("names on accounts", () => {
         expect(await accountNamesService.lookup({ currency: "XAF", number: "671234567", network: "MTN", country: "CM" })).toBeNull();
         // Not where Fincra doesn't name wallets
         expect(await accountNamesService.lookup({ currency: "ZAR", number: "0711111111", network: "x" })).toBeNull();
+    });
+
+    it("asks YellowCard for a wallet in its countries (Botswana's Mascom by its id), quietly, and never errors", async () => {
+        const yc: any = (await import("../src/services/yellowcard.service")).default;
+        expect(await accountNamesService.lookup({ currency: "BWP", number: "71234567", network: "Mascom MyZaka" })).toEqual({ accountName: "NEO MOLEFE", source: "provider" });
+        expect(yc.resolveMobileMoneyAccount).toHaveBeenCalledWith("+26771234567", "1d6a7158-ba12-4db4-9ffe-9b2d3de79ea0", "BW", { quiet: true });
+        yc.resolveMobileMoneyAccount.mockRejectedValueOnce(new Error("not found"));
+        expect(await accountNamesService.lookup({ currency: "BWP", number: "71234568", network: "Orange Money" })).toBeNull();
     });
 
     it("prefers the provider's live name over a past payment's, and falls back to the past one", async () => {
