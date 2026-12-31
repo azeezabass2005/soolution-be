@@ -111,52 +111,58 @@ class TreasuryService {
     }
 
     /**
-     * Revenue and profit from the profit rows, less recorded expenses:
-     *   revenue      = fees charged + spread
-     *   providerFees = the providers' part of the fees (passed on to users)
-     *   gross        = revenue − provider fees (what we keep per transaction)
-     *   net          = gross − the cost of moving money (expenses)
+     * Revenue and profit from the profit rows, less recorded expenses. Only our
+     * side counts as revenue; what providers charged is shown on its own:
+     *   ourFees      = our part of the fees charged
+     *   spread       = what we made on the rate
+     *   revenue      = our fees + spread (what we keep per transaction)
+     *   providerFees = the providers' charges, passed on to users (not ours)
+     *   net          = revenue − the cost of moving money (expenses)
      * Transactions whose profit isn't known yet are left out (and counted).
      */
     summarize(rows: ProfitRow[], expensesNgn: number, usd?: { toUsd: (ngn: number, at: Date | string) => number; expensesUsd: number }) {
-        let fees = 0, spread = 0, gross = 0, volume = 0, pending = 0;
+        let ourFees = 0, providerFees = 0, spread = 0, volume = 0, pending = 0;
         // In USD, each row at the rate of its own day (so past figures don't move with today's rate)
-        let feesUsd = 0, spreadUsd = 0, grossUsd = 0, volumeUsd = 0;
+        let ourFeesUsd = 0, providerFeesUsd = 0, spreadUsd = 0, volumeUsd = 0;
         for (const r of rows) {
             if (r.profitNgn === null || r.spreadNgn === null) { pending += 1; continue; }
-            fees += r.feeNgn;
+            const ours = r.profitNgn - r.spreadNgn;
+            const theirs = r.feeNgn - ours;
+            ourFees += ours;
+            providerFees += theirs;
             spread += r.spreadNgn;
-            gross += r.profitNgn;
             volume += r.volumeNgn ?? 0;
             if (usd) {
-                feesUsd += usd.toUsd(r.feeNgn, r.at);
+                ourFeesUsd += usd.toUsd(ours, r.at);
+                providerFeesUsd += usd.toUsd(theirs, r.at);
                 spreadUsd += usd.toUsd(r.spreadNgn, r.at);
-                grossUsd += usd.toUsd(r.profitNgn, r.at);
                 volumeUsd += usd.toUsd(r.volumeNgn ?? 0, r.at);
             }
         }
-        const revenue = r2(fees + spread);
+        const revenue = r2(ourFees + spread);
+        const revenueUsd = r2(ourFeesUsd + spreadUsd);
         return {
             ...(usd ? {
                 usd: {
                     amountTransacted: r2(volumeUsd),
-                    revenue: r2(feesUsd + spreadUsd),
-                    fees: r2(feesUsd),
+                    revenue: revenueUsd,
+                    fees: r2(ourFeesUsd),
                     spread: r2(spreadUsd),
-                    providerFees: r2(feesUsd + spreadUsd - grossUsd),
-                    grossProfit: r2(grossUsd),
+                    providerFees: r2(providerFeesUsd),
+                    grossProfit: revenueUsd,
                     expenses: r2(usd.expensesUsd),
-                    netProfit: r2(grossUsd - usd.expensesUsd),
+                    netProfit: r2(revenueUsd - usd.expensesUsd),
                 },
             } : {}),
             amountTransactedNgn: r2(volume),
             revenueNgn: revenue,
-            feesNgn: r2(fees),
+            /** Our part of the fees only */
+            feesNgn: r2(ourFees),
             spreadNgn: r2(spread),
-            providerFeesNgn: r2(revenue - gross),
-            grossProfitNgn: r2(gross),
+            providerFeesNgn: r2(providerFees),
+            grossProfitNgn: revenue,
             expensesNgn: r2(expensesNgn),
-            netProfitNgn: r2(gross - expensesNgn),
+            netProfitNgn: r2(revenue - expensesNgn),
             notKnownYet: pending,
         };
     }

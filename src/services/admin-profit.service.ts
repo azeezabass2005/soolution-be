@@ -27,6 +27,10 @@ export interface ProfitRow {
     currency: string;
     /** Fee the user was charged (all of it, including any provider fee passed on) */
     feeNgn: number;
+    /** Our part of that fee (the rest went to the provider); null while profit is unknown */
+    ourFeeNgn?: number | null;
+    /** What the provider charged us for it; null while profit is unknown */
+    providerFeeNgn?: number | null;
     /** What we made on the rate; null when it can't be known yet */
     spreadNgn: number | null;
     /** What SolutionPay keeps: our share of the fee plus the spread; null while unknown */
@@ -315,23 +319,30 @@ class AdminProfitService {
         for (const r of out) {
             Object.assign(r, { userName: person(r.userId).name, userEmail: person(r.userId).email });
             r.profitPercent = r.profitNgn !== null && r.volumeNgn ? Math.round((r.profitNgn / r.volumeNgn) * 100 * 100) / 100 : null;
+            // Every row's profit is our part of the fee plus the spread, so our fee is what's left
+            // of the profit after the spread, and the provider's is the rest of what was charged
+            const known = r.profitNgn !== null && r.spreadNgn !== null;
+            r.ourFeeNgn = known ? r2(r.profitNgn! - r.spreadNgn!) : null;
+            r.providerFeeNgn = known ? r2(r.feeNgn - r.ourFeeNgn!) : null;
         }
         return out.sort((a, b) => b.at.getTime() - a.at.getTime());
     }
 
     /** Per user: Fund + Send and Receive + Withdraw, with their combined fees, spread and profit */
     flows(rows: ProfitRow[]) {
-        type Flow = { userId: string; userName: string; userEmail: string; flow: "fund_send" | "receive_withdraw"; count: number; volumeNgn: number; feeNgn: number; spreadNgn: number; profitNgn: number; pending: number };
+        type Flow = { userId: string; userName: string; userEmail: string; flow: "fund_send" | "receive_withdraw"; count: number; volumeNgn: number; feeNgn: number; ourFeeNgn: number; providerFeeNgn: number; spreadNgn: number; profitNgn: number; pending: number };
         const map = new Map<string, Flow>();
         for (const r of rows) {
             // Exchanges are neither flow
             if (r.kind === "exchange") continue;
             const flow = r.kind === "fund" || r.kind === "send" ? "fund_send" : "receive_withdraw";
             const key = `${r.userId}:${flow}`;
-            const f = map.get(key) ?? { userId: r.userId, userName: r.userName, userEmail: r.userEmail, flow, count: 0, volumeNgn: 0, feeNgn: 0, spreadNgn: 0, profitNgn: 0, pending: 0 };
+            const f = map.get(key) ?? { userId: r.userId, userName: r.userName, userEmail: r.userEmail, flow, count: 0, volumeNgn: 0, feeNgn: 0, ourFeeNgn: 0, providerFeeNgn: 0, spreadNgn: 0, profitNgn: 0, pending: 0 };
             f.count += 1;
             f.volumeNgn = r2(f.volumeNgn + (r.currency === "NGN" ? r.amount : 0));
             f.feeNgn = r2(f.feeNgn + r.feeNgn);
+            f.ourFeeNgn = r2(f.ourFeeNgn + (r.ourFeeNgn ?? 0));
+            f.providerFeeNgn = r2(f.providerFeeNgn + (r.providerFeeNgn ?? 0));
             f.spreadNgn = r2(f.spreadNgn + (r.spreadNgn ?? 0));
             f.profitNgn = r2(f.profitNgn + (r.profitNgn ?? 0));
             if (r.profitNgn === null) f.pending += 1;

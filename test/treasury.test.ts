@@ -43,11 +43,11 @@ describe("treasury", () => {
         alerts.length = 0;
     });
 
-    it("splits revenue into fees and spread, gross after provider fees, net after recorded expenses", async () => {
+    it("counts only our side as revenue (our fee + spread), the provider's fees apart, net after recorded expenses", async () => {
         const row = (fee: number, spread: number | null, profit: number | null, volume: number) => ({ id: String(Math.random()), kind: "send" as const, userId: "u", userName: "", userEmail: "", reference: "r", at: new Date(), amount: 0, currency: "GHS", feeNgn: fee, spreadNgn: spread, profitNgn: profit, volumeNgn: volume });
         // Fee ₦150 of which the provider kept ₦30, spread ₦400 → keeps ₦520
         const summary = treasuryService.summarize([row(150, 400, 520, 10_000), row(50, null, null, 0)], 120);
-        expect(summary).toMatchObject({ revenueNgn: 550, feesNgn: 150, spreadNgn: 400, providerFeesNgn: 30, grossProfitNgn: 520, expensesNgn: 120, netProfitNgn: 400, amountTransactedNgn: 10_000, notKnownYet: 1 });
+        expect(summary).toMatchObject({ revenueNgn: 520, feesNgn: 120, spreadNgn: 400, providerFeesNgn: 30, grossProfitNgn: 520, expensesNgn: 120, netProfitNgn: 400, amountTransactedNgn: 10_000, notKnownYet: 1 });
 
         const e = await treasuryService.addExpense({ amountNgn: 2500, category: "Rebalancing", occurredOn: "2026-11-20", note: "Moved NGN to YellowCard" }, ADMIN);
         await treasuryService.addExpense({ amountNgn: "800", category: "Bank charges", occurredOn: "2026-11-22" }, ADMIN);
