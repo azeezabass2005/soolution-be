@@ -34,6 +34,24 @@ const PROVIDER_ALIASES: Record<string, string[]> = {
     "airtel money": ["airtel"],
 };
 
+/**
+ * Networks YellowCard lists under a generic name, so they can't be found by
+ * name. Botswana: Mascom MyZaka is listed as just "Mobile Money" (next to
+ * Orange); YellowCard gave us its id (Dec 2026). Used for send and receive.
+ */
+const KNOWN_NETWORK_IDS: Record<string, { ids: string[]; label: string }> = {
+    "mascom myzaka": { ids: ["1d6a7158-ba12-4db4-9ffe-9b2d3de79ea0"], label: "Mascom MyZaka" },
+};
+
+const knownFor = (provider?: string) => (provider ? KNOWN_NETWORK_IDS[provider.trim().toLowerCase()] : undefined);
+
+/** What to call the network on receipts: our name for one YellowCard lists generically */
+export const yellowCardNetworkLabel = (network: any): string | undefined => {
+    const id = String(network?.id || "");
+    const known = Object.values(KNOWN_NETWORK_IDS).find((k) => k.ids.includes(id));
+    return known?.label || network?.name;
+};
+
 const squash = (value: unknown) => String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
 const aliasesFor = (provider: string) => {
@@ -74,6 +92,11 @@ export const pickYellowCardNetwork = (
     // A bank or network picked from our list sends YellowCard's network id itself
     const byId = all.find((n) => String(n.id) === options.provider);
     if (byId) return isActive(byId) ? byId : undefined;
+
+    // A network YellowCard lists under a generic name: found by the id they gave us
+    const known = knownFor(options.provider);
+    const byKnownId = known && all.find((n) => known.ids.includes(String(n.id)));
+    if (byKnownId) return isActive(byKnownId) ? byKnownId : undefined;
 
     const aliases = aliasesFor(options.provider);
     const named = (n: any) => {

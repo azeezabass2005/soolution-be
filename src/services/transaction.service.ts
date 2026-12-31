@@ -99,7 +99,7 @@ import walletSendService from "./wallet-send.service";
 import { BASE_WALLET_CURRENCY, MANUAL_GHS_SEND, MANUAL_PAYOUT_CURRENCIES, MANUAL_RMB_MIN_NGN, MANUAL_SEND_MIN_NGN } from "../common/wallet.constants";
 import PinService from "./pin.service";
 import ledgerService from "./ledger.service";
-import { pickYellowCardNetwork } from "../utils/momo-network.utils";
+import { pickYellowCardNetwork, yellowCardNetworkLabel } from "../utils/momo-network.utils";
 
 /** What the user sees when the mobile money network they chose is down */
 const networkUnavailable = (network: string) =>
@@ -1270,7 +1270,7 @@ class TransactionService {
                 institutionType: destination.accountType,
                 country: destination.country,
                 // Shown as the bank on receipts and transaction details
-                ...(destination.accountType === "bank" ? { bankName: network.name } : { momoNetwork: network.name }),
+                ...(destination.accountType === "bank" ? { bankName: network.name } : { momoNetwork: yellowCardNetworkLabel(network) }),
             });
         } catch (dbError: any) {
             logger.error("Failed to create YellowCard transaction detail", {
