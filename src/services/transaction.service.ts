@@ -22,7 +22,7 @@ import RateUtils from "../utils/rate.utils";
 import BankAccountDetailsService from "./bank-account-details.service";
 import NotificationService from "../utils/notification.utils";
 import config from "../config/env.config";
-import { receiveReturnUrl } from "../utils/return-url.utils";
+import { receiveReturnUrl, withPaymentRef } from "../utils/return-url.utils";
 import { StorageService } from "./storage.service";
 import logger from "../utils/logger.utils";
 import crypto from "crypto";
@@ -1816,7 +1816,7 @@ class TransactionService {
                 localAmount: amount,
                 sender: kycPerson,
                 // Always sent: YellowCard's mobile money collections fail without a return address
-                redirectUrl: receiveReturnUrl({ redirectUrl: params.redirectUrl, topUp }),
+                redirectUrl: receiveReturnUrl({ redirectUrl: withPaymentRef(params.redirectUrl, sequenceId), topUp }),
                 destination: destination ? {
                     accountName: destination.accountName,
                     accountNumber: destination.accountNumber,
@@ -2857,7 +2857,7 @@ class TransactionService {
                 paymentMethods: FINCRA_CHECKOUT_METHODS.GHS,
                 feeBearer: 'business',
                 reference,
-                redirectUrl: params.redirectUrl,
+                redirectUrl: withPaymentRef(params.redirectUrl, reference),
                 metadata: { reference, transactionId: transaction.id },
             });
             await transactionDetailRepository.updateByTransactionId(transaction.id, {
@@ -3013,7 +3013,7 @@ class TransactionService {
                 paymentMethods: checkoutMethods,
                 feeBearer: 'business',
                 reference,
-                redirectUrl: params.redirectUrl,
+                redirectUrl: withPaymentRef(params.redirectUrl, reference),
                 metadata: { reference, transactionId: transaction.id },
             });
             await transactionDetailRepository.updateByTransactionId(transaction.id, {
@@ -3145,7 +3145,7 @@ class TransactionService {
                 currency: cur,
                 amount,
                 customer: { email: payerEmail, name: payerName, ...(params.payer?.phone ? { phoneNumber: params.payer.phone } : {}) },
-                ...(params.redirectUrl ? { callBackUrl: params.redirectUrl } : {}),
+                ...(params.redirectUrl ? { callBackUrl: withPaymentRef(params.redirectUrl, reference) } : {}),
                 metadata: { reference, transactionId: transaction.id, productName: params.topUp ? 'Wallet top-up' : 'Payment' },
             });
             await transactionDetailRepository.updateByTransactionId(transaction.id, {
