@@ -151,8 +151,18 @@ function fundingAsRow(row: WalletTransaction): HistoryRow {
         status,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
+        ...finishedAt(row, status),
         isFunding: true,
     };
+}
+
+/** When a wallet entry finished, as the admin's details show it ("Completed" or "Failed") */
+function finishedAt(row: WalletTransaction, status: string): { completedAt?: Date; failedAt?: Date } {
+    const at = (row as any).completedAt as Date | undefined;
+    if (!at) return {};
+    if (status === "completed") return { completedAt: at };
+    if (status === "failed" || status === "reversed") return { failedAt: at };
+    return {};
 }
 
 /** A withdrawal to the user's bank, in the same shape (shown with their sends) */
@@ -179,6 +189,7 @@ function withdrawalAsRow(row: WalletTransaction): HistoryRow {
         status,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
+        ...finishedAt(row, status),
         // A wallet entry, not a transaction: no transaction receipt or status checks
         isFunding: true,
         isWithdrawal: true,

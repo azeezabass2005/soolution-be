@@ -103,6 +103,8 @@ export const walletTransactions = pgTable(
         paystackRecipientCode: text("paystack_recipient_code"),
 
         failureReason: text("failure_reason"),
+        /** When it reached a final status (successful, failed or reversed), for the admin's details */
+        completedAt: timestamptz("completed_at"),
         /** The last status the user was told about (the notifier tells them once per final status) */
         notifiedStatus: text("notified_status"),
         reversedTransactionId: uuid("reversed_transaction_id"),

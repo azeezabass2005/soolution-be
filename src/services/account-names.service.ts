@@ -33,8 +33,8 @@ const cleanName = (name: unknown) => String(name ?? "").replace(/\s+/g, " ").tri
 
 /**
  * The name on a mobile money wallet (or bank account) when it's typed:
- * first from accounts paid or paid from successfully before, then from
- * Fincra's account lookup where it offers one (mobile money). The
+ * first from Fincra's live lookup where it offers one (mobile money), then
+ * from accounts paid or paid from successfully before. The
  * app fills the name in and lets the user change it.
  */
 class AccountNamesService {
@@ -44,11 +44,7 @@ class AccountNamesService {
         const accountNumber = normalizeAccountNumber(currency, kind, input.number, input.country);
         if (accountNumber.length < 6) return null;
 
-        const [known] = await exec().select().from(knownAccounts)
-            .where(and(eq(knownAccounts.currency, currency), eq(knownAccounts.kind, kind), eq(knownAccounts.accountNumber, accountNumber)))
-            .limit(1);
-        if (known) return { accountName: known.accountName, source: "history" };
-
+        // The provider's live answer first: it's the name on the account today
         // Fincra names mobile money wallets (OGateway, which did Ghana, has stopped trading)
         if (kind === "momo" && FINCRA_MOMO_NAMES.has(currency) && input.network) {
             try {
@@ -64,6 +60,12 @@ class AccountNamesService {
                 logger.info("Account name lookup: none from Fincra", { currency, status: error?.status, error: error?.message });
             }
         }
+
+        // No live answer: the name from an earlier successful payment to or from this account
+        const [known] = await exec().select().from(knownAccounts)
+            .where(and(eq(knownAccounts.currency, currency), eq(knownAccounts.kind, kind), eq(knownAccounts.accountNumber, accountNumber)))
+            .limit(1);
+        if (known) return { accountName: known.accountName, source: "history" };
         return null;
     }
 

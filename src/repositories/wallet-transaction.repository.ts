@@ -12,7 +12,25 @@ export type WalletTransactionUpdate = Partial<
     Omit<NewWalletTransaction, "id" | "wallet" | "user" | "reference" | "createdAt" | "updatedAt">
 >;
 
-const normalise = (data: NewWalletTransaction): NewWalletTransaction => ({
+const FINAL_STATUSES: WalletTransactionStatus[] = ["successful", "failed", "reversed"];
+
+/** A new entry that starts final (most deposits) is complete when it's recorded */
+const stampNew = (values: NewWalletTransaction): NewWalletTransaction =>
+    values.status && FINAL_STATUSES.includes(values.status) && values.completedAt === undefined
+        ? { ...values, completedAt: new Date() }
+        : values;
+
+/**
+ * Stamps when an entry reaches a final status, unless the caller gave the
+ * time. Setting the same final status again (a repeated webhook) keeps the
+ * first time; moving to another one (successful → reversed) takes the new time.
+ */
+const withCompletedAt = (values: WalletTransactionUpdate): WalletTransactionUpdate =>
+    values.status && FINAL_STATUSES.includes(values.status) && values.completedAt === undefined
+        ? { ...values, completedAt: sql`CASE WHEN ${walletTransactions.status} = ${values.status} THEN COALESCE(${walletTransactions.completedAt}, now()) ELSE now() END` as any }
+        : values;
+
+const normalise = (data: NewWalletTransaction): NewWalletTransaction => stampNew({
     ...data,
     currency: upper(data.currency ?? undefined),
     counterCurrency: upper(data.counterCurrency ?? undefined),
@@ -66,7 +84,7 @@ class WalletTransactionRepository {
 
     async update(id: string, patch: WalletTransactionUpdate, tx?: Executor): Promise<WalletTransaction | undefined> {
         if (!isUuid(id)) return undefined;
-        const values = definedOnly(patch as Record<string, unknown>);
+        const values = withCompletedAt(definedOnly(patch as Record<string, unknown>) as WalletTransactionUpdate);
         if (!Object.keys(values).length) return this.findById(id, tx);
         const [row] = await exec(tx).update(walletTransactions).set(values).where(eq(walletTransactions.id, id)).returning();
         return row ? stripNulls(row) : undefined;
@@ -85,7 +103,7 @@ class WalletTransactionRepository {
         if (!isUuid(id)) return undefined;
         const [row] = await tx
             .update(walletTransactions)
-            .set(definedOnly(patch as Record<string, unknown>))
+            .set(withCompletedAt(definedOnly(patch as Record<string, unknown>) as WalletTransactionUpdate))
             .where(and(eq(walletTransactions.id, id), notInArray(walletTransactions.status, notIn)))
             .returning();
         return row ? stripNulls(row) : undefined;
@@ -110,7 +128,7 @@ class WalletTransactionRepository {
         if (!pending) return undefined;
         const [row] = await tx
             .update(walletTransactions)
-            .set(definedOnly(patch as Record<string, unknown>))
+            .set(withCompletedAt(definedOnly(patch as Record<string, unknown>) as WalletTransactionUpdate))
             .where(and(eq(walletTransactions.id, pending.id), eq(walletTransactions.status, "pending")))
             .returning();
         return row ? stripNulls(row) : undefined;

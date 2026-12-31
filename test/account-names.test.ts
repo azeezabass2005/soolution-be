@@ -63,6 +63,15 @@ describe("names on accounts", () => {
         // Not where Fincra doesn't name wallets
         expect(await accountNamesService.lookup({ currency: "ZAR", number: "0711111111", network: "x" })).toBeNull();
     });
+
+    it("prefers the provider's live name over a past payment's, and falls back to the past one", async () => {
+        const user = await createUser();
+        const done = await payment(user.id, "completed", { institutionType: "momo", accountName: "Old Name", accountNumber: "+254722000001", momoNetwork: "Mpesa", country: "KE" });
+        await accountNamesService.learnFromTransaction(done);
+        expect(await accountNamesService.lookup({ currency: "KES", number: "0722000001", network: "Mpesa" })).toEqual({ accountName: "KOFI MENSAH", source: "provider" });
+        fincra.resolveAccount.mockRejectedValueOnce(new Error("not found"));
+        expect(await accountNamesService.lookup({ currency: "KES", number: "0722000001", network: "Mpesa" })).toEqual({ accountName: "Old Name", source: "history" });
+    });
 });
 
 describe("names typed for a number (any currency)", () => {
