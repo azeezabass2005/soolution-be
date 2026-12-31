@@ -5,15 +5,20 @@ import zodErrorHandler from "./zod.error";
 import { passwordProblem } from "../common/password-policy";
 
 const ZRegister = z.object({
+    // One letter is a name too (some people's legal names are)
     firstName: z
         .string()
-        .min(3, "First name must be at least 3 characters")
+        .trim()
+        .min(1, "First name is required")
+        .max(60, "First name is too long")
         .refine((val) => val !== undefined && val !== null, {
             message: "First name is required"
         }),
     lastName: z
         .string()
-        .min(3, "Last name must be at least 3 characters")
+        .trim()
+        .min(1, "Last name is required")
+        .max(60, "Last name is too long")
         .refine((val) => val !== undefined && val !== null, {
             message: "Last name is required"
         }),

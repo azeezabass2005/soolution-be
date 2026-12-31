@@ -6,6 +6,7 @@ import identityService from "../../../services/identity.service";
 import errorResponseMessage, { ErrorSeverity } from "../../../common/messages/error-response-message";
 import { ROLE_MAP } from "../../../common/constant";
 import adminActionCodesService from "../../../services/admin-action-codes.service";
+import nameChangeService from "../../../services/name-change.service";
 
 /**
  * BVN verification (Smile ID) that unlocks Tier 1.
@@ -34,6 +35,8 @@ class IdentityController extends BaseController {
         this.router.get("/users/:userId", this.requireAdmin, this.getUserIdentity.bind(this));
         this.router.post("/users/:userId/reset-attempts", this.requireAdmin, this.resetAttempts.bind(this));
         this.router.post("/users/:userId/reset-verification", this.requireAdmin, this.resetVerification.bind(this));
+        // Correcting a user's name (with a reason; audit-logged, and the user is told)
+        this.router.post("/users/:userId/name", this.requireAdmin, this.changeName.bind(this));
     }
 
     /** Identity verification inside user management (the "users.identity" permission) */
@@ -106,6 +109,15 @@ class IdentityController extends BaseController {
             // Only with the code emailed to this admin, so it isn't done by mistake
             await adminActionCodesService.consume(res.locals.user.id, "reset_verification", user.id, req.body?.challengeId, req.body?.code);
             this.sendSuccess(res, { message: "Verification reset", ...(await identityService.adminResetVerification(res.locals.user, user.id, reason.slice(0, 500))) });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    private async changeName(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const result = await nameChangeService.adminChange(res.locals.user.id, String(req.params.userId), req.body ?? {});
+            this.sendSuccess(res, { message: result.changed ? "Name updated" : "That's already their name", ...result });
         } catch (error) {
             next(error);
         }

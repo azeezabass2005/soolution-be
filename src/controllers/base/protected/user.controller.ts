@@ -27,6 +27,7 @@ import adminUsersService from "../../../services/admin-users.service";
 import userRepository from "../../../repositories/user.repository";
 import { cleanCurrencyList } from "../../../common/operations";
 import tierUpgradeService from "../../../services/tier-upgrade.service";
+import nameChangeService from "../../../services/name-change.service";
 
 /**
  * Controller handling authentication-related operations
@@ -62,6 +63,9 @@ class UserController extends BaseController {
             message: { message: "Too many attempts. Please wait a few minutes and try again." },
         });
         this.router.post("/change-password", changeLimiter, this.changePassword.bind(this));
+        // Their own name: whether they can change it, and changing it (unverified, no account number yet)
+        this.router.get("/name", this.handleName("get"));
+        this.router.patch("/name", changeLimiter, this.handleName("patch"));
         // Get All Users route
         this.router.get("/", RoleMiddleware.can("users.directory", "users.stats"), this.getAllUsers.bind(this));
         // Naira account numbers given out (Fincra), with when each was issued
@@ -147,6 +151,18 @@ class UserController extends BaseController {
         } catch (error) {
             return next(error);
         }
+    }
+
+    private handleName(kind: "get" | "patch") {
+        return async (req: Request, res: Response, next: NextFunction) => {
+            try {
+                const userId = res.locals.user.id;
+                if (kind === "get") return this.sendSuccess(res, await nameChangeService.selfEditable(userId));
+                return this.sendSuccess(res, { message: "Name updated", ...(await nameChangeService.changeOwn(userId, req.body ?? {})) });
+            } catch (error) {
+                return next(error);
+            }
+        };
     }
 
     /**
